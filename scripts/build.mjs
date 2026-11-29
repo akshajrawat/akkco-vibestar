@@ -11,6 +11,7 @@ await mkdir("out/electron", { recursive: true });
 
 await build({
   entryPoints: ["apps/core/main.ts"],
+  loader: { ".md": "text" },
   outfile: "out/core/core.cjs",
   bundle: true,
   platform: "node",

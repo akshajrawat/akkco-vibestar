@@ -2,7 +2,7 @@ import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts
 import { gitChecked } from "../../workspace/git-command";
 import { homedir } from "node:os";
 import { dirname, join, isAbsolute, resolve } from "node:path";
-import { mkdir, realpath, lstat, readlink, writeFile } from "node:fs/promises";
+import { mkdir, realpath, lstat, readlink, readFile, writeFile } from "node:fs/promises";
 import { AdeError, type WorkspaceAssignment } from "../../domain";
 import { exists, taskRoot, inside, managedPath } from "../../workspace/paths";
 import type { Database } from "../../storage/database";
@@ -13,7 +13,7 @@ import { taskRuntime } from "../../workspace/runtime";
 import { assertManagedWorkspace } from "../../workspace/managed";
 import { ViberSessionStore } from "../../vibers/store";
 import { GitWorkspace } from "../../workspace/git";
-import { readToolSocketMount, type ReadToolAttachment } from "../providers/contracts";
+import { nativeToolSocketMount, type NativeToolAttachment } from "../providers/contracts";
 
 export const sandboxInvocation = async (
   root: string,
@@ -34,7 +34,8 @@ export const sandboxInvocation = async (
   contextPaths: string[] = [],
   viberSessionId?: string,
   sharedComputer?: { files: string; socket?: string; useAsCwd?: boolean },
-  readTool?: ReadToolAttachment,
+  nativeTools?: NativeToolAttachment,
+  background = false,
 ) => {
   if (process.platform !== "linux") {
     throw new AdeError("sandbox", "The execution core must run inside Linux/WSL.");
@@ -66,6 +67,13 @@ export const sandboxInvocation = async (
 
   if (!task && !viberSessionId && !inside(join(root, "cache", "utility"), cwd)) {
     throw new AdeError("isolation", "PR analysis workspace is outside the managed root");
+  }
+
+  if (background && (!readOnly || sharedComputer || !nativeTools)) {
+    throw new AdeError(
+      "isolation",
+      "Background runs require mediated tools and a read-only workspace.",
+    );
   }
 
   if (sharedComputer) {
@@ -259,7 +267,7 @@ export const sandboxInvocation = async (
 
     // Keep authentication and CLI state without loading ambient tool configuration.
     const mountedState =
-      provider === "antigravity" && readTool ? join(state, "antigravity-cli") : state;
+      provider === "antigravity" && background ? join(state, "antigravity-cli") : state;
 
     if (await exists(mountedState)) {
       args.push("--bind", await realpath(mountedState), mountedState);
@@ -432,51 +440,103 @@ export const sandboxInvocation = async (
     }
   }
 
-  if (readTool) {
-    const directory = await managedPath(root, readTool.directory);
-    if (
-      !readOnly ||
-      !inside(join(root, "cache"), directory) ||
-      (await realpath(directory)) !== directory
-    ) {
-      throw new AdeError(
-        "isolation",
-        "Read-only tool attachments must use their managed directory.",
-      );
+  if (nativeTools) {
+    const directory = await managedPath(root, nativeTools.directory);
+    if (!inside(join(root, "cache"), directory) || (await realpath(directory)) !== directory) {
+      throw new AdeError("isolation", "Native tool attachments must use their managed directory.");
     }
 
     if (
-      !/^\/tmp\/vibestar-read-[\w]{6}\/tool\.sock$/.test(readTool.socket) ||
-      (await realpath(readTool.socket)) !== readTool.socket ||
-      !(await lstat(readTool.socket)).isSocket()
+      !/^\/tmp\/vibestar-tool-[\w]{6}\/tool\.sock$/.test(nativeTools.socket) ||
+      (await realpath(nativeTools.socket)) !== nativeTools.socket ||
+      !(await lstat(nativeTools.socket)).isSocket()
     ) {
-      throw new AdeError("isolation", "Read-only tools require a private socket.");
+      throw new AdeError("isolation", "Native tools require a private socket.");
     }
 
-    args.push("--ro-bind", directory, directory, "--ro-bind", readTool.socket, readToolSocketMount);
+    args.push(
+      "--ro-bind",
+      directory,
+      directory,
+      "--ro-bind",
+      nativeTools.socket,
+      nativeToolSocketMount,
+    );
+
     if (provider === "antigravity") {
-      const config = join(directory, "mcp_config.json");
+      const configs = [
+        join(home, ".gemini", "config", "mcp_config.json"),
+        join(home, ".gemini", "antigravity-cli", "mcp_config.json"),
+      ];
+
+      const settings = join(home, ".gemini", "antigravity-cli", "settings.json");
       const empty = join(directory, "no-customizations");
 
-      await Promise.all([
-        mkdir(empty, { mode: 0o700 }),
-        writeFile(config, JSON.stringify({ mcpServers: { vibestar: readTool.server } }), {
-          mode: 0o600,
+      const loadConfig = async (path: string) => {
+        if (background) {
+          return {};
+        }
+
+        const value = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") {
+            throw error;
+          }
+
+          return "{}";
+        });
+
+        return JSON.parse(value.trim() || "{}");
+      };
+
+      if (background) {
+        args.push("--tmpfs", join(home, ".gemini", "config"));
+        await mkdir(empty, { recursive: true, mode: 0o700 });
+      }
+
+      for (const [index, target] of configs.entries()) {
+        const existing = await loadConfig(target);
+        const config = join(directory, `mcp-${index}.json`);
+
+        await writeFile(
+          config,
+          JSON.stringify({
+            ...existing,
+            mcpServers: {
+              ...existing.mcpServers,
+              vibestar: { ...nativeTools.server, timeoutSeconds: 1800 },
+            },
+          }),
+          { mode: 0o600 },
+        );
+
+        args.push("--ro-bind", config, target);
+      }
+
+      const existing = await loadConfig(settings);
+      const scopedSettings = join(directory, "settings.json");
+
+      await writeFile(
+        scopedSettings,
+        JSON.stringify({
+          ...existing,
+          permissions: {
+            ...existing.permissions,
+            allow: [...(existing.permissions?.allow ?? []), "mcp(vibestar/*)"],
+            deny: [
+              ...(existing.permissions?.deny ?? []),
+              ...(readOnly ? ["write_file(*)"] : []),
+              ...(background
+                ? ["command(*)", "unsandboxed(*)", "read_url(*)", "execute_url(*)"]
+                : []),
+            ],
+          },
         }),
-      ]);
-
-      // The CLI creates temporary project metadata in config even in plan mode.
-      const scopedConfig = join(home, ".gemini", "config");
-
-      args.push(
-        "--tmpfs",
-        scopedConfig,
-        "--ro-bind",
-        config,
-        join(scopedConfig, "mcp_config.json"),
+        { mode: 0o600 },
       );
 
-      for (const folder of [".agents", ".agent", ".gemini"]) {
+      args.push("--ro-bind", scopedSettings, settings);
+
+      for (const folder of background ? [".agents", ".agent", ".gemini"] : []) {
         const path = join(cwd, folder);
 
         const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {

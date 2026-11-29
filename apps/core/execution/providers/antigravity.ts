@@ -4,6 +4,7 @@ import {
   parseLine,
   verifyFlags,
   withMemoryReference,
+  withSystemInstructions,
   type AgentProvider,
   type AgentRunRequest,
   type ProviderDetection,
@@ -120,7 +121,7 @@ export class AntigravityProvider implements AgentProvider {
       event: "user",
       message: {
         content: withMemoryReference({
-          prompt: r.prompt,
+          prompt: withSystemInstructions(r.prompt, r.systemInstructions),
           memory: r.viberMemory?.recall ? r.viberMemory.recall(r.conversation?.threadId) : r.memory,
         }),
       },
@@ -128,7 +129,7 @@ export class AntigravityProvider implements AgentProvider {
 
     const args = [
       "--mode",
-      r.access === "workspace-write" ? "accept-edits" : "plan",
+      r.nativeTools || r.access === "workspace-write" ? "accept-edits" : "plan",
       "--sandbox",
       ...sharedDirectories,
       "--input-format",
@@ -139,7 +140,6 @@ export class AntigravityProvider implements AgentProvider {
       ...(r.config.model ? ["--model", r.config.model] : []),
       ...(r.conversation?.threadId ? ["--conversation", r.conversation.threadId] : []),
       ...(r.conversation ? [] : ["--json-schema", r.schemaPath]),
-      ...(r.interpretSchedule || r.readTool ? ["--disable-slash-commands"] : []),
     ];
 
     if (!r.conversation?.threadId && r.viberMemory?.recall) {

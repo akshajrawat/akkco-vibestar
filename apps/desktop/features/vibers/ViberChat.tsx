@@ -36,11 +36,13 @@ export const ViberChat = ({
   revision,
   computerSupported = false,
   settings,
+  openComputer,
 }: {
   profile: AgentProfile;
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
+  openComputer?: () => void;
 }) => {
   const [sessionId, setSessionId] = useState<string | null>();
   const [lookupError, setLookupError] = useState<string>();
@@ -307,6 +309,7 @@ export const ViberChat = ({
           revision={revision}
           computerSupported={computerSupported}
           settings={settings}
+          openComputer={openComputer}
         />
       ) : sessionId === null ? (
         <ChatSurface

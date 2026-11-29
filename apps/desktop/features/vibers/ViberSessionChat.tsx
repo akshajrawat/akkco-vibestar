@@ -23,7 +23,11 @@ import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
 import { configurationError } from "../../../core/execution/providers/contracts";
 
-type SessionDetail = ViberSessionDetail & { runs: Run[]; events: AgentEvent[] };
+type SessionDetail = ViberSessionDetail & {
+  runs: Run[];
+  events: AgentEvent[];
+  user_actions?: { id: string; hostname: string }[];
+};
 
 export const ViberSessionChat = (props: {
   sessionId: string;
@@ -31,6 +35,7 @@ export const ViberSessionChat = (props: {
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
+  openComputer?: () => void;
 }) => <SessionChat key={props.sessionId} {...props} />;
 
 const SessionChat = ({
@@ -39,12 +44,14 @@ const SessionChat = ({
   revision,
   computerSupported = false,
   settings,
+  openComputer,
 }: {
   sessionId: string;
   profile: AgentProfile;
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
+  openComputer?: () => void;
 }) => {
   const id = `viber-session:${sessionId}`;
   const view = useTaskView(id);
@@ -315,10 +322,8 @@ const SessionChat = ({
       pendingLabel={
         data.queued
           ? "Waiting for an execution slot…"
-          : data.messages.some(
-                ({ status, local_schedule }) => status === "pending" && local_schedule,
-              )
-            ? "Checking schedule request…"
+          : data.user_actions?.length
+            ? "Waiting for sign-in…"
             : "Working…"
       }
       messages={
@@ -340,6 +345,38 @@ const SessionChat = ({
           <>
             {data && <ViberGreeting name={profile.name} />}
             {timeline}
+            {data?.user_actions?.map(({ id: actionId, hostname }) => {
+              const scope = { session_id: sessionId, profile_id: profile.id, action_id: actionId };
+
+              const settle = (dismiss: boolean) =>
+                void rpc("viber.userAction.resolve", { ...scope, dismiss })
+                  .then(refresh)
+                  .catch((reason) => setError({ message: errorMessage(reason) }));
+
+              return (
+                <div key={actionId} className="my-3 rounded-lg bg-surface-hover p-3 text-sm">
+                  <p>Sign in to {hostname} on Shared Computer to continue.</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        void rpc("viber.userAction.takeControl", scope)
+                          .then(() => openComputer?.())
+                          .catch((reason) => setError({ message: errorMessage(reason) }));
+                      }}
+                    >
+                      Take control
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => settle(false)}>
+                      Continue after sign-in
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => settle(true)}>
+                      Dismiss
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
             {(visibleError || composerInvalid) && (
               <RunError error={visibleError || composerInvalid!} />
             )}

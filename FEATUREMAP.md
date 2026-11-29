@@ -223,15 +223,15 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Chat["Selected Viber chat"] -->|Ask to create, list, edit, pause, resume or cancel| Schedules["Viber-owned schedules · SQLite"]
-    Schedules -->|Only due schedules| Backend["Local backend · Awake and running"]
-    Schedules --> Setup["Saved instruction · Verify connector access"]
-    Setup -->|Sign-in needed| Providers
-    Backend --> Reminder["Reminder"]
-    Backend --> Instruction["Read-only Viber instruction · Authorized read tools"]
-    Instruction -->|Result or observed change| Chat
-    Instruction -->|Access required| Providers["Blocked · Connect account in Providers"]
-    Providers -->|Connected| Instruction
-    Reminder --> Chat
-    Schedules --> Panel["Below the Computer screen · Status, cadence and next run"]
+    Chat["Viber chat"] --> Provider["Codex or Antigravity"]
+    Provider --> Skill["Read built-in scheduling skill"]
+    Provider --> Tools["List, create, update or delete via native tools"]
+    Tools --> Schedules["Viber schedules · SQLite"]
+    Schedules -->|Due| Runtime["Local scheduler · Claim occurrence"]
+    Runtime -->|Reminder| Chat
+    Runtime -->|Instruction| Run["Isolated provider run with scoped browser tools"]
+    Run -->|Result or meaningful change| Chat
+    Run -->|Sign-in needed| Takeover["Chat card · Take control and sign in on Shared Computer"]
+    Takeover -->|Resume and verify| Runtime
+    Schedules --> Panel["Computer panel · Collapsible status, cadence, timezone and results"]
 ```

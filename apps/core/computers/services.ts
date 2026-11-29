@@ -243,6 +243,7 @@ export const openComputerServices = async (
   target: Target,
   signal: AbortSignal,
   verify: Verify,
+  available = () => true,
 ) => {
   const directory = await mkdtemp("/tmp/vibestar-services-");
   const socket = join(directory, "http.sock");
@@ -261,7 +262,7 @@ export const openComputerServices = async (
   const server = createServer(
     { maxHeaderSize: 8192, requestTimeout: 30000, headersTimeout: 10000 },
     (incoming, response) => {
-      if (active.size >= 8 || lifetime.aborted) {
+      if (active.size >= 8 || lifetime.aborted || !available()) {
         response.writeHead(503).end();
         return;
       }

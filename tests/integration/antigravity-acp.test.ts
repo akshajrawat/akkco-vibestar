@@ -26,6 +26,7 @@ const hasAgy = () => {
 describe("Antigravity ACP Integration", () => {
   it("executes full synthetic ACP lifecycle with streaming tool loop and resume", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "vibestar-acp-test-"));
+    const tools = { command: "node", args: ["/private/stdio.cjs", "/mnt/vibestar-tool/tool.sock"] };
     const acceptedIds: string[] = [];
     const recalledIds: string[] = [];
 
@@ -40,6 +41,13 @@ describe("Antigravity ACP Integration", () => {
       rl.on('line', line => {
         let req;
         try { req = JSON.parse(line); } catch { return; }
+
+        if (["session/new", "session/resume"].includes(req.method)) {
+          const expected = ${JSON.stringify([{ name: "vibestar", ...tools, env: [] }])};
+          if (JSON.stringify(req.params.mcpServers) !== JSON.stringify(expected)) {
+            throw new Error("Missing scoped native tool server");
+          }
+        }
 
         if (req.method === 'initialize') {
           emit({
@@ -143,6 +151,7 @@ describe("Antigravity ACP Integration", () => {
       // First turn: New session
       const runRequest1: AgentRunRequest = {
         runId: "run-turn-1",
+        nativeTools: tools,
         cwd: tempDir,
         stage: 1,
         access: "workspace-write",
@@ -204,6 +213,7 @@ describe("Antigravity ACP Integration", () => {
       // Second turn: Resume existing session
       const runRequest2: AgentRunRequest = {
         runId: "run-turn-2",
+        nativeTools: tools,
         cwd: tempDir,
         stage: 1,
         access: "read-only",
@@ -625,3 +635,60 @@ it.each(["missing", "unavailable"])(
     }
   },
 );
+
+it("authorizes only registered native tools for the active ACP turn", () => {
+  const { inputProtocol } = antigravityAcpConversation({
+    runId: "background",
+    cwd: "/work",
+    stage: 0,
+    access: "read-only",
+    config: { model: "", effort: "default", timeout_secs: 60 },
+    prompt: "Run one check",
+    schemaPath: "",
+    schema: {},
+    conversation: { protocol: "acp" },
+    background: true,
+    nativeTools: { command: "node", args: ["stdio.cjs"] },
+    nativeToolNames: ["read_skill"],
+  });
+
+  const outbound: unknown[] = [];
+  const receive = (raw: unknown) => inputProtocol.receive?.(JSON.stringify(raw));
+
+  inputProtocol.start(
+    (message) => outbound.push(message),
+    () => {},
+  );
+
+  receive({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } });
+  receive({ jsonrpc: "2.0", id: 2, result: { sessionId: "current" } });
+  receive({ jsonrpc: "2.0", id: 3, result: {} });
+
+  const check = (title: string, sessionId = "current") =>
+    receive({
+      jsonrpc: "2.0",
+      id: 15,
+      method: "session/request_permission",
+      params: {
+        sessionId,
+        toolCall: { title, toolCallId: "one" },
+        options: [
+          { optionId: "always", kind: "allow_always" },
+          { optionId: "once", kind: "allow_once" },
+        ],
+      },
+    });
+
+  check("mcp_vibestar_read_skill");
+
+  expect(outbound.at(-1)).toMatchObject({
+    result: { outcome: { outcome: "selected", optionId: "once" } },
+  });
+
+  check("run_command");
+  expect(outbound.at(-1)).toMatchObject({ result: { outcome: { outcome: "cancelled" } } });
+  check("mcp_vibestar_trigger");
+  expect(outbound.at(-1)).toMatchObject({ result: { outcome: { outcome: "cancelled" } } });
+  check("mcp_vibestar_read_skill", "other");
+  expect(outbound.at(-1)).toMatchObject({ error: { code: -32601 } });
+});

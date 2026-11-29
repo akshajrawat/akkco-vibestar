@@ -12,10 +12,31 @@ CREATE TABLE IF NOT EXISTS viber_schedules(
   status TEXT NOT NULL CHECK(status IN ('pending','active','blocked_sign_in','retrying','paused','completed','cancelled')),
   revision INTEGER NOT NULL DEFAULT 0,
   last_run_at INTEGER,
+  last_result TEXT,
   cursor TEXT CHECK(cursor IS NULL OR json_valid(cursor)),
   error TEXT,
   CHECK((next_run_at IS NULL) = (status IN ('paused','completed','cancelled')))
 );
+CREATE TABLE IF NOT EXISTS viber_schedule_runs(
+  id TEXT PRIMARY KEY,
+  schedule_id TEXT NOT NULL REFERENCES viber_schedules(id) ON DELETE CASCADE,
+  profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  status TEXT NOT NULL,
+  result TEXT
+);
+CREATE INDEX IF NOT EXISTS viber_schedule_run_profile ON viber_schedule_runs(profile_id,started_at);
+CREATE TABLE IF NOT EXISTS viber_user_actions(
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES viber_sessions(id) ON DELETE CASCADE,
+  schedule_id TEXT REFERENCES viber_schedules(id) ON DELETE CASCADE,
+  hostname TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  ready INTEGER NOT NULL,
+  resolved INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS viber_user_action_session ON viber_user_actions(session_id, resolved);
 CREATE INDEX IF NOT EXISTS viber_schedule_profile ON viber_schedules(profile_id);
 CREATE INDEX IF NOT EXISTS viber_schedule_due ON viber_schedules(next_run_at) WHERE next_run_at IS NOT NULL;
 `;

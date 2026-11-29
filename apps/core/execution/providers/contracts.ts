@@ -4,10 +4,11 @@ import type { NormalizedEvent, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
-export const readToolSocketMount = "/mnt/vibestar-read/tool.sock";
+export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
 
-export interface ReadToolAttachment {
+export interface NativeToolAttachment {
   directory: string;
+  names: string[];
   socket: string;
   server: { command: string; args: string[] };
 }
@@ -80,8 +81,10 @@ export interface AgentRunRequest {
   prompt: string;
   memory?: string[];
   schemaPath: string;
-  interpretSchedule?: boolean;
-  readTool?: ReadToolAttachment["server"];
+  nativeTools?: NativeToolAttachment["server"];
+  nativeToolNames?: readonly string[];
+  systemInstructions?: string;
+  background?: boolean;
   schema: Record<string, unknown>;
   workspaceType?: "task" | "utility";
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };
@@ -99,6 +102,9 @@ export interface AgentRunRequest {
     onInjected?: (threadId: string) => void;
   };
 }
+
+export const withSystemInstructions = (prompt: string, instructions?: string) =>
+  instructions ? `${instructions}\n\n${prompt}` : prompt;
 
 export const withMemoryReference = ({
   prompt,

@@ -407,8 +407,7 @@ it("confirms a Retry Reset and sends reset instead of starting", async () => {
   ]);
 });
 
-it("renders schedules with active indicator, blocked Providers action, and expandable overflow", async () => {
-  const openProviders = vi.fn();
+it("renders schedules, collapses the section and refreshes results when the runtime changes", async () => {
   const now = Date.now() + 300_000;
 
   const rows = [
@@ -444,7 +443,7 @@ it("renders schedules with active indicator, blocked Providers action, and expan
       task: { kind: "instruction" },
       cadence: { kind: "interval", minutes: 15 },
       timezone: "UTC",
-      error: "Connect GitHub in Providers.",
+      error: "Sign in on Shared Computer to continue.",
       last_run_at: null,
       next_run_at: now,
       status: "blocked_sign_in",
@@ -479,13 +478,8 @@ it("renders schedules with active indicator, blocked Providers action, and expan
     method === "viber.schedule.list" ? Promise.resolve(rows) : Promise.resolve({}),
   );
 
-  render(
-    <ComputerPanel
-      supported
-      status={{ ...stopped, status: "ready" }}
-      profileId="profile-1"
-      openProviders={openProviders}
-    />,
+  const { rerender } = render(
+    <ComputerPanel supported status={{ ...stopped, status: "ready" }} profileId="profile-1" />,
   );
 
   expect(await screen.findByText("Monitor my PRs")).toBeTruthy();
@@ -493,9 +487,27 @@ it("renders schedules with active indicator, blocked Providers action, and expan
   expect(screen.getByText("2 active")).toBeTruthy();
   expect(screen.queryByText("Old check")).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "Open Providers" }));
-  expect(openProviders).toHaveBeenCalledOnce();
+  expect(screen.getByText("Sign in on Shared Computer to continue.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Collapse schedules" }));
+
+  expect(
+    screen.getByRole("button", { name: "Expand schedules" }).getAttribute("aria-expanded"),
+  ).toBe("false");
+
+  fireEvent.click(screen.getByRole("button", { name: "Expand schedules" }));
 
   fireEvent.click(screen.getByRole("button", { name: /Show 1 more/ }));
   expect(screen.getByText("Old check")).toBeTruthy();
+  rows.shift();
+
+  rerender(
+    <ComputerPanel
+      supported
+      status={{ ...stopped, status: "ready" }}
+      profileId="profile-1"
+      revision={1}
+    />,
+  );
+
+  await waitFor(() => expect(screen.queryByText("Monitor my PRs")).toBeNull());
 });

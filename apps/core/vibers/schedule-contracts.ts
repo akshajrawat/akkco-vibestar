@@ -5,11 +5,8 @@ export type Cadence =
   | { kind: "interval"; minutes: number }
   | { kind: "clock"; hour: number; minute: number; day?: number; weekdays?: true };
 
-export type ScheduleConnector = "github";
-
 export type ScheduleTask =
-  | { kind: "reminder" }
-  | { kind: "instruction"; changes_only?: true; connector?: ScheduleConnector };
+  { kind: "reminder" } | { kind: "instruction"; changes_only?: true; browser_origins?: string[] };
 
 export type ScheduleStatus =
   "pending" | "active" | "blocked_sign_in" | "retrying" | "paused" | "completed" | "cancelled";
@@ -26,6 +23,7 @@ export interface ViberSchedule {
   next_run_at: number | null;
   status: ScheduleStatus;
   running?: true;
+  last_result?: string | null;
 }
 
 export const scheduleStatusLabel: Record<ScheduleStatus, string> = {

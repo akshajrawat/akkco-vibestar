@@ -116,6 +116,10 @@ export class Database {
       );
     }
 
+    if (!columns.has("last_result")) {
+      this.run("ALTER TABLE viber_schedules ADD COLUMN last_result TEXT");
+    }
+
     if (!columns.has("claim")) {
       this.run("ALTER TABLE viber_schedules ADD COLUMN claim TEXT");
     }
@@ -172,9 +176,12 @@ export class Database {
               WHEN 'changes_requested' THEN char(10) || 'Only notify for newly requested changes.'
               ELSE '' END,
           task='{"kind":"instruction","changes_only":true}',cursor=NULL,claim=NULL,
-          error=CASE WHEN status='blocked_sign_in' THEN 'The next check needs access through Providers.' ELSE error END
+          error=CASE WHEN status='blocked_sign_in' THEN 'Sign in on Shared Computer before resuming.' ELSE error END
       WHERE json_extract(task,'$.kind')='github'
     `);
+
+    this.run(`UPDATE viber_schedules SET task=json_remove(task,'$.connector')
+      WHERE json_type(task,'$.connector') IS NOT NULL`);
 
     if (columns.has("account")) {
       this.run("ALTER TABLE viber_schedules DROP COLUMN account");

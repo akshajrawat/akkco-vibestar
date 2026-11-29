@@ -229,29 +229,23 @@ it("resumes only the explicit Antigravity conversation identity supplied by the 
   expect(agy.invocation(request).args).not.toContain("--continue");
 });
 
-it("configures scheduled runs for ephemeral Codex and plan-mode Antigravity", () => {
-  const readTool = { command: "node", args: ["/tmp/stdio.cjs", "/tmp/tool.sock"] };
-
-  const request = {
+it("configures scheduled Codex turns with scoped native tools and without shell", () => {
+  const invocation = codex.invocation({
     runId: "scheduled",
     cwd: "/worktree",
     stage: 0,
-    access: "read-only" as const,
+    access: "read-only",
     config: { model: "chosen", effort: "high", timeout_secs: 60 },
-    prompt: "Check my PRs",
+    prompt: "Check the target",
     schemaPath: "/schema.json",
     schema: {},
-    readTool,
-  };
+    background: true,
+    conversation: {},
+    nativeTools: { command: "node", args: ["/tmp/stdio.cjs", "/tmp/tool.sock"] },
+  });
 
-  const invocation = codex.invocation(request);
-  const codexArgs = invocation.args;
-  expect(invocation.isolateProviderConfig).toBe(true);
-  expect(codexArgs).toContain("--ephemeral");
-  expect(codexArgs.join(" ")).toContain("mcp_servers.vibestar.command=");
-
-  const agyArgs = agy.invocation(request).args;
-  expect(agyArgs.slice(0, 2)).toEqual(["--mode", "plan"]);
-  expect(agyArgs).toContain("--disable-slash-commands");
-  expect(agyArgs).not.toContain("--settings");
+  expect(invocation).toMatchObject({ isolateProviderConfig: true });
+  expect(invocation.args).toContain("features.shell_tool=false");
+  expect(invocation.args).toContain("features.unified_exec=false");
+  expect(invocation.args.join(" ")).toContain("mcp_servers.vibestar.command=");
 });

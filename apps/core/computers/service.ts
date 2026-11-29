@@ -19,6 +19,7 @@ import { ComputerDesktop } from "./desktop";
 import { desktopSeccomp } from "./seccomp";
 import { openComputerServices, verifiedBootFile } from "./services";
 import type { ComputerStatus } from "./contracts";
+import { browserScript } from "../tools/computer/browser";
 
 type Binding = Daemon & { reset_pending: number; workspace_root: string };
 
@@ -732,12 +733,66 @@ export class Computers {
     };
   };
 
+  runBrowser = async (args: string[], signal: AbortSignal, insideTurn = false) => {
+    signal.throwIfAborted();
+    if (!insideTurn) {
+      if (this.clients) {
+        throw new AdeError("busy", "Shared Computer is in use by another execution.");
+      }
+
+      if (args[0] !== "close") {
+        await this.operation;
+        const current = await this.running().catch(() => undefined);
+        if (!current) {
+          const state = await (this.operation ?? this.control("start"));
+          if (state.status !== "ready") {
+            throw new AdeError(
+              "computer_stopped",
+              state.error ?? "Shared Computer is unavailable.",
+            );
+          }
+        }
+      }
+
+      if (this.clients || this.operation) {
+        throw new AdeError("busy", "Shared Computer is in use by another execution.");
+      }
+
+      this.clients++;
+    }
+
+    const operation = (async () => {
+      const target = await this.running();
+      return this.docker.command(
+        target.socket,
+        ["exec", target.id, "node", "-e", browserScript, "--", ...args],
+        {
+          signal,
+          timeoutMs: 12000,
+          rawStdoutForIntegrity: true,
+        },
+      );
+    })();
+
+    this.turns.add(operation);
+
+    try {
+      return await operation;
+    } finally {
+      this.turns.delete(operation);
+      if (!insideTurn) {
+        this.clients--;
+      }
+    }
+  };
+
   withTurn = async <T>(
     readOnly: boolean,
     signal: AbortSignal,
     run: (mount: { files: string; socket?: string }) => Promise<T>,
+    servicesAvailable?: () => boolean,
   ) => {
-    if (this.operation) {
+    if (this.operation || this.clients) {
       throw new AdeError("busy", "Wait for the Shared Computer operation to finish.");
     }
 
@@ -748,10 +803,17 @@ export class Computers {
 
       const services = readOnly
         ? undefined
-        : await openComputerServices(this.engine.root, this.docker, running, signal, async () => {
-            const current = await this.running().catch(() => undefined);
-            return current?.bootToken === running.bootToken;
-          });
+        : await openComputerServices(
+            this.engine.root,
+            this.docker,
+            running,
+            signal,
+            async () => {
+              const current = await this.running().catch(() => undefined);
+              return current?.bootToken === running.bootToken;
+            },
+            servicesAvailable,
+          );
 
       try {
         if ((await this.filesIdentity()) !== running.filesIdentity) {

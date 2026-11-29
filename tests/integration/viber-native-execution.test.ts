@@ -83,7 +83,11 @@ it.each(["codex", "antigravity"] as const)(
             const mode = ${JSON.stringify(mode)};
             const answer = ${JSON.stringify(answerText)};
             const toolLoop = prompt => {
-              if (prompt !== ${JSON.stringify(request.prompt)}) throw Error('Wrong native prompt');
+              if (prompt !== ${JSON.stringify(
+                name === "antigravity" && request.systemInstructions
+                  ? `${request.systemInstructions}\n\n${request.prompt}`
+                  : request.prompt,
+              )}) throw Error('Wrong native prompt');
               if (mode === 'wait') { setInterval(() => {}, 1000); return; }
               for (const path of ${JSON.stringify(
                 [join(directory, "private.txt"), snapshotKey, sourcePath, otherWorkspace].filter(

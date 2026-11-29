@@ -51,7 +51,7 @@ const historyItems = (history: HistoryMessage[], limit?: number) => {
   return items.reverse().join("\n\n");
 };
 
-export const scheduleRequestDigest = (input: z.output<typeof ViberSessionSendSchema>) =>
+const scheduleRequestDigest = (input: z.output<typeof ViberSessionSendSchema>) =>
   createHash("sha256").update(JSON.stringify(input)).digest("hex");
 
 const buildHandoffPrompt = (
@@ -520,7 +520,7 @@ export class ViberSessionStore {
     return ViberMessageSchema.parse(row);
   };
 
-  writableSession = (sessionId: string, profileId: string) => {
+  activeSession = (sessionId: string, profileId: string) => {
     const session = this.session(sessionId, profileId);
     if (
       this.db.all("SELECT profile_id FROM retired_viber_profiles WHERE profile_id=?", profileId)
@@ -529,6 +529,11 @@ export class ViberSessionStore {
       throw new AdeError("not_found", "This Viber was deleted.");
     }
 
+    return session;
+  };
+
+  writableSession = (sessionId: string, profileId: string) => {
+    const session = this.activeSession(sessionId, profileId);
     if (
       this.db.all(
         "SELECT id FROM viber_messages WHERE session_id=? AND status='pending'",

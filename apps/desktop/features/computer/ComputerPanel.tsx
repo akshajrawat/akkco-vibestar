@@ -24,14 +24,12 @@ export const ComputerPanel = ({
   reset,
   profileId,
   revision = 0,
-  openProviders,
 }: {
   supported: boolean;
   status?: ComputerStatus;
   reset?: () => Promise<void>;
   profileId?: string;
   revision?: number;
-  openProviders?: () => void;
 }) => {
   const [confirming, setConfirming] = useState(false);
   const state = supported ? (status?.status ?? "starting") : "error";
@@ -91,14 +89,7 @@ export const ComputerPanel = ({
       ) : (
         <div className="aspect-[25/16] rounded-xl border border-border-default bg-surface-hover" />
       )}
-      {profileId && (
-        <ViberSchedules
-          key={profileId}
-          profileId={profileId}
-          revision={revision}
-          openProviders={openProviders}
-        />
-      )}
+      {profileId && <ViberSchedules key={profileId} profileId={profileId} revision={revision} />}
     </aside>
   );
 };

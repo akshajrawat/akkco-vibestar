@@ -19,11 +19,10 @@ import { processIdentity, terminateGroup } from "./runtime/process";
 import { AntigravityProvider } from "./providers/antigravity";
 import { CodexProvider } from "./providers/codex";
 import type { AgentProvider } from "./providers/contracts";
-import { ViberSessions, type ScheduleInterpreter } from "./engine/viber-sessions";
+import { ViberSessions } from "./engine/viber-sessions";
 import { ViberStore } from "../vibers/store";
 import { Computers } from "../computers/service";
-import { GitHubClient } from "../github/client";
-import { ViberSchedules } from "../vibers/schedules";
+import { ViberSchedules } from "../runtime/scheduler/schedules";
 
 export class Engine extends EventEmitter {
   private readonly state = new ExecutionState();
@@ -90,8 +89,6 @@ export class Engine extends EventEmitter {
     database: Database,
     providers?: (stage: number, provider?: "codex" | "antigravity") => AgentProvider,
     gitTransport?: (url: string) => string,
-    gitHubClient?: GitHubClient,
-    scheduleInterpreter?: ScheduleInterpreter | false,
   ) {
     super();
     this.db = database;
@@ -138,27 +135,18 @@ export class Engine extends EventEmitter {
       (...args) => this.viberSessions.runScheduledInstruction(...args),
     );
 
-    this.viberSessions = new ViberSessions(
-      this,
-      this.state,
-      this.runner,
-      gitHubClient ?? new GitHubClient(root),
-      {
-        withExecutionSlot: this.withExecutionSlot,
-        queueExecution: this.scheduling.queueExecution,
-        isQueued: this.scheduling.isQueued,
-        stopActivity: this.stopActivity,
-      },
-      scheduleInterpreter,
-    );
+    this.viberSessions = new ViberSessions(this, this.state, this.runner, {
+      withExecutionSlot: this.withExecutionSlot,
+      queueExecution: this.scheduling.queueExecution,
+      isQueued: this.scheduling.isQueued,
+      stopActivity: this.stopActivity,
+    });
   }
 
   static create = async (
     root: string,
     providers?: (stage: number, provider?: "codex" | "antigravity") => AgentProvider,
     gitTransport?: (url: string) => string,
-    gitHubClient?: GitHubClient,
-    scheduleInterpreter?: ScheduleInterpreter | false,
   ) => {
     root = await createLayout(root);
     const path = join(root, "state", "core.lock");
@@ -174,15 +162,7 @@ export class Engine extends EventEmitter {
     try {
       database = await Database.open(join(root, "state", VIBESTAR_DB_NAME));
 
-      const engine = new Engine(
-        root,
-        release,
-        database,
-        providers,
-        gitTransport,
-        gitHubClient,
-        scheduleInterpreter,
-      );
+      const engine = new Engine(root, release, database, providers, gitTransport);
 
       for (const run of engine.db.all<{
         pid: number;
