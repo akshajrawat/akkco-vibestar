@@ -2,7 +2,7 @@ import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts
 import { gitChecked } from "../../workspace/git-command";
 import { homedir } from "node:os";
 import { dirname, join, isAbsolute, resolve } from "node:path";
-import { realpath, lstat, readlink, writeFile } from "node:fs/promises";
+import { mkdir, realpath, lstat, readlink, writeFile } from "node:fs/promises";
 import { AdeError, type WorkspaceAssignment } from "../../domain";
 import { exists, taskRoot, inside, managedPath } from "../../workspace/paths";
 import type { Database } from "../../storage/database";
@@ -13,6 +13,7 @@ import { taskRuntime } from "../../workspace/runtime";
 import { assertManagedWorkspace } from "../../workspace/managed";
 import { ViberSessionStore } from "../../vibers/store";
 import { GitWorkspace } from "../../workspace/git";
+import { readToolSocketMount, type ReadToolAttachment } from "../providers/contracts";
 
 export const sandboxInvocation = async (
   root: string,
@@ -33,6 +34,7 @@ export const sandboxInvocation = async (
   contextPaths: string[] = [],
   viberSessionId?: string,
   sharedComputer?: { files: string; socket?: string; useAsCwd?: boolean },
+  readTool?: ReadToolAttachment,
 ) => {
   if (process.platform !== "linux") {
     throw new AdeError("sandbox", "The execution core must run inside Linux/WSL.");
@@ -254,8 +256,13 @@ export const sandboxInvocation = async (
   const configurationMounts: string[] = [];
   if (provider) {
     const state = join(home, provider === "antigravity" ? ".gemini" : ".codex");
-    if (await exists(state)) {
-      args.push("--bind", await realpath(state), state);
+
+    // Keep authentication and CLI state without loading ambient tool configuration.
+    const mountedState =
+      provider === "antigravity" && readTool ? join(state, "antigravity-cli") : state;
+
+    if (await exists(mountedState)) {
+      args.push("--bind", await realpath(mountedState), mountedState);
     }
 
     if (provider === "antigravity") {
@@ -422,6 +429,72 @@ export const sandboxInvocation = async (
     args.push(readOnly ? "--ro-bind" : "--bind", sharedComputer.files, sharedFilesMount);
     if (!readOnly && sharedComputer.socket) {
       args.push("--ro-bind", sharedComputer.socket, sharedServicesMount);
+    }
+  }
+
+  if (readTool) {
+    const directory = await managedPath(root, readTool.directory);
+    if (
+      !readOnly ||
+      !inside(join(root, "cache"), directory) ||
+      (await realpath(directory)) !== directory
+    ) {
+      throw new AdeError(
+        "isolation",
+        "Read-only tool attachments must use their managed directory.",
+      );
+    }
+
+    if (
+      !/^\/tmp\/vibestar-read-[\w]{6}\/tool\.sock$/.test(readTool.socket) ||
+      (await realpath(readTool.socket)) !== readTool.socket ||
+      !(await lstat(readTool.socket)).isSocket()
+    ) {
+      throw new AdeError("isolation", "Read-only tools require a private socket.");
+    }
+
+    args.push("--ro-bind", directory, directory, "--ro-bind", readTool.socket, readToolSocketMount);
+    if (provider === "antigravity") {
+      const config = join(directory, "mcp_config.json");
+      const empty = join(directory, "no-customizations");
+
+      await Promise.all([
+        mkdir(empty, { mode: 0o700 }),
+        writeFile(config, JSON.stringify({ mcpServers: { vibestar: readTool.server } }), {
+          mode: 0o600,
+        }),
+      ]);
+
+      // The CLI creates temporary project metadata in config even in plan mode.
+      const scopedConfig = join(home, ".gemini", "config");
+
+      args.push(
+        "--tmpfs",
+        scopedConfig,
+        "--ro-bind",
+        config,
+        join(scopedConfig, "mcp_config.json"),
+      );
+
+      for (const folder of [".agents", ".agent", ".gemini"]) {
+        const path = join(cwd, folder);
+
+        const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") {
+            return undefined;
+          }
+
+          throw error;
+        });
+
+        if (entry && !entry.isDirectory()) {
+          throw new AdeError("isolation", "Project provider configuration must be a directory.");
+        }
+
+        if (entry) {
+          args.push("--ro-bind", empty, path);
+        }
+      }
     }
   }
 

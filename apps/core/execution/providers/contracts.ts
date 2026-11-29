@@ -4,6 +4,14 @@ import type { NormalizedEvent, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
+export const readToolSocketMount = "/mnt/vibestar-read/tool.sock";
+
+export interface ReadToolAttachment {
+  directory: string;
+  socket: string;
+  server: { command: string; args: string[] };
+}
+
 export const VerificationCheckSchema = z
   .object({
     name: z.string().min(1).max(1000),
@@ -73,6 +81,7 @@ export interface AgentRunRequest {
   memory?: string[];
   schemaPath: string;
   interpretSchedule?: boolean;
+  readTool?: ReadToolAttachment["server"];
   schema: Record<string, unknown>;
   workspaceType?: "task" | "utility";
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };

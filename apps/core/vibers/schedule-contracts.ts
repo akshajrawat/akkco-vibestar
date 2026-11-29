@@ -5,15 +5,7 @@ export type Cadence =
   | { kind: "interval"; minutes: number }
   | { kind: "clock"; hour: number; minute: number; day?: number; weekdays?: true };
 
-export type ScheduleTask =
-  | { kind: "reminder" }
-  | { kind: "instruction" }
-  | {
-      kind: "github";
-      pull?: string;
-      repository?: string;
-      events?: "changes_requested" | "review_requested" | "all";
-    };
+export type ScheduleTask = { kind: "reminder" } | { kind: "instruction"; changes_only?: true };
 
 export type ScheduleStatus =
   "pending" | "active" | "blocked_sign_in" | "retrying" | "paused" | "completed" | "cancelled";
@@ -26,14 +18,16 @@ export interface ViberSchedule {
   cadence: Cadence;
   timezone: string;
   error: string | null;
+  last_run_at: number | null;
   next_run_at: number | null;
   status: ScheduleStatus;
+  running?: true;
 }
 
 export const scheduleStatusLabel: Record<ScheduleStatus, string> = {
-  pending: "Checking GitHub access",
+  pending: "Scheduled",
   active: "Active",
-  blocked_sign_in: "Blocked · GitHub sign-in",
+  blocked_sign_in: "Needs access",
   retrying: "Retrying",
   paused: "Paused",
   completed: "Completed",
@@ -41,14 +35,12 @@ export const scheduleStatusLabel: Record<ScheduleStatus, string> = {
 };
 
 export const scheduleCadenceLabel = (schedule: Pick<ViberSchedule, "task" | "cadence">) => {
-  const { cadence, task } = schedule;
+  const { cadence } = schedule;
   switch (cadence.kind) {
     case "once":
       return "Once";
     case "interval":
-      return task.kind === "github"
-        ? `GitHub poll every ${cadence.minutes} min`
-        : `Every ${cadence.minutes} min`;
+      return `Every ${cadence.minutes} min`;
     case "clock": {
       const time = new Date(2000, 0, 1, cadence.hour, cadence.minute).toLocaleTimeString(
         undefined,

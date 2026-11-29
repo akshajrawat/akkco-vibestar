@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   continueLabel,
+  pendingViberMessage,
+  type ViberMessage,
   type AgentProfile,
   type ViberSessionDetail,
 } from "../../../core/vibers/contracts";
@@ -48,6 +50,7 @@ const SessionChat = ({
   const { providers } = useProviders();
   const [data, setData] = useState<SessionDetail>();
   const [error, setError] = useState<{ message: string; requestId?: string }>();
+  const [submitted, setSubmitted] = useState<ViberMessage>();
   const [busy, setBusy] = useState<"sending" | "preparing">();
   const [stopping, setStopping] = useState(false);
   const [recovery, setRecovery] = useState<{ content: string; continueMessageId?: string }>();
@@ -208,6 +211,9 @@ const SessionChat = ({
     setBusy("sending");
     setError(undefined);
     let requestId: string | undefined;
+    let accepted = false;
+    const previousDraft = getTaskView(id);
+    const clearDraft = !continueMessageId && composerContent(previousDraft) === content;
     try {
       const signature = JSON.stringify(input);
       let request = saved;
@@ -217,19 +223,30 @@ const SessionChat = ({
       }
 
       requestId = request.id;
+      setSubmitted(pendingViberMessage(request.id, sessionId, content));
+      if (clearDraft) {
+        updateTaskView(id, { draft: "", draftContext: [] });
+      }
+
       await rpc("viber.session.send", { ...input, request_id: request.id });
-
-      updateTaskView(id, {
-        ...(!continueMessageId && composerContent(getTaskView(id)) === content
-          ? { draft: "", draftContext: [] }
-          : {}),
-        messageRequest: null,
-      });
-
+      accepted = true;
+      updateTaskView(id, { messageRequest: null });
       await refresh();
     } catch (reason) {
-      setError({ message: errorMessage(reason), requestId });
+      if (reason && typeof reason === "object" && "kind" in reason && reason.kind === "cancelled") {
+        updateTaskView(id, { messageRequest: null });
+      } else {
+        if (clearDraft && !accepted && !composerContent(getTaskView(id))) {
+          updateTaskView(id, {
+            draft: previousDraft.draft,
+            draftContext: previousDraft.draftContext,
+          });
+        }
+
+        setError({ message: errorMessage(reason), requestId });
+      }
     } finally {
+      setSubmitted(undefined);
       sending.current = false;
       setBusy(undefined);
     }
@@ -291,7 +308,15 @@ const SessionChat = ({
   };
 
   const timeline = data ? (
-    <AgentTimeline runs={data.runs} events={data.events} messages={data.messages} />
+    <AgentTimeline
+      runs={data.runs}
+      events={data.events}
+      messages={
+        submitted && !data.messages.some(({ id }) => id === submitted.id)
+          ? [...data.messages, submitted]
+          : data.messages
+      }
+    />
   ) : (
     <p className="px-1.5 py-3 text-[12px] text-ink-muted">Opening conversation…</p>
   );
@@ -300,7 +325,7 @@ const SessionChat = ({
     <>
       <ChatSurface
         id={id}
-        revision={revision}
+        revision={`${revision}:${submitted?.id ?? ""}`}
         conversation={
           <>
             {data && <ViberGreeting name={profile.name} />}
@@ -313,7 +338,11 @@ const SessionChat = ({
                 className="working-shimmer inline-block text-ink-secondary animate-[working-shine_2s_linear_infinite] [@media(prefers-reduced-motion:reduce)]:animate-[none]"
                 role="status"
               >
-                {busy === "preparing" ? "Preparing conversation…" : "Working…"}
+                {busy === "preparing"
+                  ? "Preparing conversation…"
+                  : data?.queued
+                    ? "Waiting for an execution slot…"
+                    : "Working…"}
               </p>
             )}
           </>
@@ -349,7 +378,7 @@ const SessionChat = ({
             ]}
             busy={!!busy || active || stopping}
             disabled={!data || !!composerInvalid}
-            stop={active ? () => void stop() : undefined}
+            stop={active || submitted ? () => void stop() : undefined}
             model={
               <ViberModelPicker
                 execution={{ ...profile.execution, ...selection }}

@@ -32,25 +32,6 @@ export const parsePullRequest = (value: string) => {
   };
 };
 
-export interface CanonicalPullRequestRef {
-  owner: string;
-  repo: string;
-  number: number;
-  url: string;
-}
-
-export const canonicalPullRequest = (value: string): CanonicalPullRequestRef => {
-  const parsed = parsePullRequest(value);
-  const owner = parsed.owner.toLowerCase();
-  const repo = parsed.repo.toLowerCase();
-  return {
-    owner,
-    repo,
-    number: parsed.number,
-    url: `https://github.com/${owner}/${repo}/pull/${parsed.number}`,
-  };
-};
-
 export interface GitHubRepository {
   id: number;
   full_name: string;

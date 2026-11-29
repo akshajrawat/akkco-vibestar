@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { z } from "zod";
 
 import { AdeError, SettingsSchema } from "../domain";
-import { capture, checked } from "../execution/runtime/process";
+import { capture, checked, redact } from "../execution/runtime/process";
 import { Usage } from "../execution/output/usage";
 import { Editors } from "../workspace/editors";
 import type { RpcServices } from "./services";
@@ -112,10 +112,10 @@ export const callSystem = async (
           connected: github.connected,
           accountLabel: github.username ?? undefined,
           version: github.version,
-          error: github.error,
+          error: github.error ? redact(github.error) : null,
           models: [],
           efforts: [],
-          capabilities: ["Read-only PR checks"],
+          capabilities: ["Repository access"],
         },
       ];
     }

@@ -378,6 +378,7 @@ export const App = () => {
                     status={computer.status}
                     supported={computerSupported}
                     reset={computer.reset}
+                    openProviders={() => openTool("Providers")}
                     profileId={chatProfile?.id}
                     revision={revision}
                   />

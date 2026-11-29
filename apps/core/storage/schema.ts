@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS viber_schedules(
   next_run_at INTEGER,
   status TEXT NOT NULL CHECK(status IN ('pending','active','blocked_sign_in','retrying','paused','completed','cancelled')),
   revision INTEGER NOT NULL DEFAULT 0,
-  account TEXT,
+  last_run_at INTEGER,
   cursor TEXT CHECK(cursor IS NULL OR json_valid(cursor)),
   error TEXT,
   CHECK((next_run_at IS NULL) = (status IN ('paused','completed','cancelled')))

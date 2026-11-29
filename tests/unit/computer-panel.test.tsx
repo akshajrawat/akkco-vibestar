@@ -406,3 +406,96 @@ it("confirms a Retry Reset and sends reset instead of starting", async () => {
     ["computer.control", { action: "reset", confirmed: true }],
   ]);
 });
+
+it("renders schedules with active indicator, blocked Providers action, and expandable overflow", async () => {
+  const openProviders = vi.fn();
+  const now = Date.now() + 300_000;
+
+  const rows = [
+    {
+      id: "1",
+      name: "Monitor my PRs",
+      instructions: "Check PRs",
+      task: { kind: "instruction", changes_only: true },
+      cadence: { kind: "interval", minutes: 5 },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: now,
+      status: "active",
+      running: true,
+    },
+    {
+      id: "2",
+      name: "Send the demo",
+      instructions: "Send the demo",
+      task: { kind: "reminder" },
+      cadence: { kind: "once", at: now + 3600_000 },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: now + 3600_000,
+      status: "active",
+    },
+    {
+      id: "3",
+      name: "Check repo issues",
+      instructions: "Check issues",
+      task: { kind: "instruction" },
+      cadence: { kind: "interval", minutes: 15 },
+      timezone: "UTC",
+      error: "Connect GitHub in Providers.",
+      last_run_at: null,
+      next_run_at: now,
+      status: "blocked_sign_in",
+    },
+    {
+      id: "4",
+      name: "Weekly notes",
+      instructions: "Notes",
+      task: { kind: "reminder" },
+      cadence: { kind: "clock", hour: 9, minute: 0 },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: null,
+      status: "paused",
+    },
+    {
+      id: "5",
+      name: "Old check",
+      instructions: "Old",
+      task: { kind: "instruction" },
+      cadence: { kind: "once", at: now },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: null,
+      status: "completed",
+    },
+  ];
+
+  rpc.mockImplementation((method: string) =>
+    method === "viber.schedule.list" ? Promise.resolve(rows) : Promise.resolve({}),
+  );
+
+  render(
+    <ComputerPanel
+      supported
+      status={{ ...stopped, status: "ready" }}
+      profileId="profile-1"
+      openProviders={openProviders}
+    />,
+  );
+
+  expect(await screen.findByText("Monitor my PRs")).toBeTruthy();
+  expect(screen.getByText("Running")).toBeTruthy();
+  expect(screen.getByText("2 active")).toBeTruthy();
+  expect(screen.queryByText("Old check")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Providers" }));
+  expect(openProviders).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("button", { name: /Show 1 more/ }));
+  expect(screen.getByText("Old check")).toBeTruthy();
+});

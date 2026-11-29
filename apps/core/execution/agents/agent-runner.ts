@@ -24,6 +24,7 @@ import {
   type AgentRunRequest,
   configurationError,
   type ProviderDetection,
+  type ReadToolAttachment,
 } from "../providers/contracts";
 
 interface AgentRunOptions {
@@ -33,6 +34,7 @@ interface AgentRunOptions {
   sharedComputer?: { files: string; socket?: string };
   schema?: z.ZodType;
   interpretSchedule?: boolean;
+  readTool?: ReadToolAttachment;
   contextPaths?: string[];
   conversation?: { threadId?: string; instructions?: string; context?: string };
   originalPrompt?: string;
@@ -538,6 +540,7 @@ Use a free port and bind to 127.0.0.1. Ordinary background jobs (including nohup
           schemaPath,
           schema: outputSchema,
           interpretSchedule: options.interpretSchedule,
+          readTool: options.readTool?.server,
           workspaceType: "utility",
           conversation: thread,
           signal: runSignal,
@@ -599,6 +602,7 @@ Use a free port and bind to 127.0.0.1. Ordinary background jobs (including nohup
           contextPaths,
           workspaceSessionId,
           sharedComputer,
+          options.readTool,
         );
       };
 

@@ -801,3 +801,93 @@ it("enforces Viber Workspace sharing permissions after recovery and without re-p
     rpc.mock.calls.find(([method]) => method === "viber.session.send")?.[1].shared_computer,
   ).toBeUndefined();
 });
+
+it("shows one user bubble and a Stop button before the send RPC resolves", async () => {
+  const session = crypto.randomUUID();
+  const detail = { ...stored, session: { ...stored.session, id: session } };
+  let complete!: () => void;
+
+  const sending = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+
+  rpc.mockImplementation(
+    (
+      method: string,
+      input: { request_id: ReturnType<typeof crypto.randomUUID>; content: string },
+    ) => {
+      if (method === "viber.session.send") {
+        return sending.then(() => {
+          detail.messages = [
+            ...detail.messages,
+            {
+              id: input.request_id,
+              role: "user",
+              content: input.content,
+              created_at: createdAt,
+              status: "completed",
+            },
+          ];
+        });
+      }
+
+      return Promise.resolve(detail);
+    },
+  );
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
+  await screen.findByText("Previous answer");
+
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "Remind me tomorrow at nine" },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+  expect(screen.getAllByText("Remind me tomorrow at nine", { selector: "article *" })).toHaveLength(
+    1,
+  );
+
+  expect(screen.getByRole("button", { name: "Stop response" })).toBeTruthy();
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
+  complete();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull());
+  expect(screen.getAllByText("Remind me tomorrow at nine")).toHaveLength(1);
+});
+
+it("clears a stopped send cleanly when Electron rejects with a serialized cancelled error", async () => {
+  const session = crypto.randomUUID();
+  const detail = { ...stored, session: { ...stored.session, id: session } };
+  let rejectSend!: (reason: unknown) => void;
+
+  rpc.mockImplementation((method: string) => {
+    if (method === "viber.session.send") {
+      return new Promise((_, reject) => {
+        rejectSend = reject;
+      });
+    }
+
+    if (method === "viber.session.cancel") {
+      rejectSend({ kind: "cancelled", message: "The message was stopped." });
+      return Promise.resolve(detail);
+    }
+
+    return Promise.resolve(detail);
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
+  await screen.findByText("Previous answer");
+
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "Keep an eye on my PRs" },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Stop response" }));
+
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull());
+  expect(screen.queryByText("The message was stopped.")).toBeNull();
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
+});

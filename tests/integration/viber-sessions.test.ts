@@ -494,9 +494,10 @@ it("enforces shared execution capacity, serializes one session, supports cancell
 
   expect(await messagePreviews()).toEqual([pendingPreview]);
   expect(await send(one, input)).toEqual(pending);
-  await expect(send(one)).rejects.toThrow("execution slots");
-  await expect(send(two)).rejects.toThrow("execution slots");
-  expect((await detail(two)).messages).toEqual([]);
+  await expect(send(one)).rejects.toThrow("Wait for this Viber session");
+  const queued = await send(two);
+  expect((await detail(two)).messages).toEqual([queued]);
+  expect((await detail(two)).runs).toEqual([]);
 
   await expect
     .poll(
@@ -512,14 +513,14 @@ it("enforces shared execution capacity, serializes one session, supports cancell
     true,
   );
 
+  provider.mode = "failure";
+
   const cancelled = await rpc.call("viber.session.cancel", {
     session_id: one.id,
     profile_id: profileId,
   });
 
   expect(cancelled).toEqual(await settled(one, "cancelled"));
-  provider.mode = "failure";
-  await send(two);
   const failed = await settled(two, "failed");
   expect(failed.messages).toHaveLength(1);
 

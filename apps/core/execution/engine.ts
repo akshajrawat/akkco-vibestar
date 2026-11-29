@@ -133,7 +133,6 @@ export class Engine extends EventEmitter {
 
     this.schedules = new ViberSchedules(
       database,
-      gitHubClient ?? new GitHubClient(root),
       () => !this.state.closed && !this.state.maintenance,
       this.changed,
       (...args) => this.viberSessions.runScheduledInstruction(...args),
@@ -143,9 +142,11 @@ export class Engine extends EventEmitter {
       this,
       this.state,
       this.runner,
+      gitHubClient ?? new GitHubClient(root),
       {
         withExecutionSlot: this.withExecutionSlot,
-        assertExecutionSlot: this.scheduling.assertExecutionSlot,
+        queueExecution: this.scheduling.queueExecution,
+        isQueued: this.scheduling.isQueued,
         stopActivity: this.stopActivity,
       },
       scheduleInterpreter,

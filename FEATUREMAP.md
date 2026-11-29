@@ -217,6 +217,7 @@ flowchart LR
     Chat --> Lookup{"Conversation lookup succeeded?"}
     Lookup -->|No| RetryLookup["Retry lookup"] --> Lookup
     Lookup -->|No existing conversation| Greeting["New Viber · Greeting, sidebar preview and timestamp"]
+    Chat -->|Send| Pending["Message appears immediately · Waits if execution slots are occupied"]
     Chat -->|Turn fails| Failure["Red Failed label above message · Plain inline error"]
 ```
 
@@ -225,11 +226,10 @@ flowchart LR
     Chat["Selected Viber chat"] -->|Ask to create, list, edit, pause, resume or cancel| Schedules["Viber-owned schedules · SQLite"]
     Schedules -->|Only due schedules| Backend["Local backend · Awake and running"]
     Backend --> Reminder["Reminder"]
-    Backend --> Instruction["Read-only Viber instruction"]
-    Backend --> Watch["Read-only GitHub check"]
-    Instruction --> Chat
-    Watch -->|New review or PR change| Chat
-    Watch -->|Sign-in required| Providers["Blocked reason · Providers → GitHub"]
+    Backend --> Instruction["Read-only Viber instruction · Authorized read tools"]
+    Instruction -->|Result or observed change| Chat
+    Instruction -->|Access required| Providers["Blocked · Connect account in Providers"]
+    Providers -->|Connected| Instruction
     Reminder --> Chat
-    Schedules --> Panel["Below the Computer screen · Name, cadence, next run and status"]
+    Schedules --> Panel["Below the Computer screen · Status, cadence and next run"]
 ```

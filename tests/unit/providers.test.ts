@@ -228,3 +228,30 @@ it("resumes only the explicit Antigravity conversation identity supplied by the 
   expect(agy.invocation(request).args).not.toContain("--json-schema");
   expect(agy.invocation(request).args).not.toContain("--continue");
 });
+
+it("configures scheduled runs for ephemeral Codex and plan-mode Antigravity", () => {
+  const readTool = { command: "node", args: ["/tmp/stdio.cjs", "/tmp/tool.sock"] };
+
+  const request = {
+    runId: "scheduled",
+    cwd: "/worktree",
+    stage: 0,
+    access: "read-only" as const,
+    config: { model: "chosen", effort: "high", timeout_secs: 60 },
+    prompt: "Check my PRs",
+    schemaPath: "/schema.json",
+    schema: {},
+    readTool,
+  };
+
+  const invocation = codex.invocation(request);
+  const codexArgs = invocation.args;
+  expect(invocation.isolateProviderConfig).toBe(true);
+  expect(codexArgs).toContain("--ephemeral");
+  expect(codexArgs.join(" ")).toContain("mcp_servers.vibestar.command=");
+
+  const agyArgs = agy.invocation(request).args;
+  expect(agyArgs.slice(0, 2)).toEqual(["--mode", "plan"]);
+  expect(agyArgs).toContain("--disable-slash-commands");
+  expect(agyArgs).not.toContain("--settings");
+});

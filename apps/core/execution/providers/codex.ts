@@ -88,12 +88,21 @@ export class CodexProvider implements AgentProvider {
       ? codexConversation(r)
       : {
           program: "codex",
+          ...(r.interpretSchedule || r.readTool ? { isolateProviderConfig: true } : {}),
           args: [
             "--no-daemon",
             "exec",
             "--ignore-user-config",
             "--ignore-rules",
-            ...(r.interpretSchedule ? ["--ephemeral"] : []),
+            ...(r.interpretSchedule || r.readTool ? ["--ephemeral"] : []),
+            ...(r.readTool
+              ? [
+                  "-c",
+                  `mcp_servers.vibestar.command=${JSON.stringify(r.readTool.command)}`,
+                  "-c",
+                  `mcp_servers.vibestar.args=${JSON.stringify(r.readTool.args)}`,
+                ]
+              : []),
             ...(r.workspaceType === "utility" ? ["--skip-git-repo-check"] : []),
             ...(r.sharedComputer && r.access === "workspace-write"
               ? ["--add-dir", sharedFilesMount, "--add-dir", dirname(sharedServicesMount)]

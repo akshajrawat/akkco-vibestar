@@ -136,33 +136,51 @@ export class Database {
       );
     }
 
-    if (
-      !this.all("SELECT name FROM sqlite_schema WHERE type='table' AND name='viber_pr_watches'")
-        .length
-    ) {
-      return;
+    if (!columns.has("last_run_at")) {
+      this.run("ALTER TABLE viber_schedules ADD COLUMN last_run_at INTEGER");
     }
 
-    this.connection.exec(`
-      INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,next_run_at,status,cursor)
-      SELECT watch.id,session.profile_id,lower(watch.owner || '/' || watch.repo) || ' #' || watch.pull_number,
-        'Watch ' || watch.url,json_object('kind','github','pull',lower(watch.url)),
-        '{"kind":"interval","minutes":5}',
-        CASE WHEN watch.status='active' AND retired.profile_id IS NULL THEN
-          max(unixepoch('now') * 1000,coalesce(unixepoch(watch.last_checked_at) * 1000 + 300000,0))
-        END,
-        CASE WHEN retired.profile_id IS NOT NULL THEN 'cancelled'
-          WHEN watch.status='active' THEN 'pending'
-          WHEN watch.status='failed' THEN 'paused'
-          ELSE watch.status
-        END,
-        CASE WHEN json_valid(watch.cursor) THEN json_object('pull',json(watch.cursor)) END
-      FROM viber_pr_watches watch
-      JOIN viber_sessions session ON session.id=watch.session_id
-      LEFT JOIN retired_viber_profiles retired ON retired.profile_id=session.profile_id;
+    if (
+      this.all("SELECT name FROM sqlite_schema WHERE type='table' AND name='viber_pr_watches'")
+        .length
+    ) {
+      this.connection.exec(`
+        INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,next_run_at,status,last_run_at)
+        SELECT watch.id,session.profile_id,lower(watch.owner || '/' || watch.repo) || ' #' || watch.pull_number,
+          'Monitor ' || watch.url || ' for meaningful review, check or mergeability changes.',
+          '{"kind":"instruction","changes_only":true}','{"kind":"interval","minutes":5}',
+          CASE WHEN watch.status='active' AND retired.profile_id IS NULL THEN
+            max(unixepoch('now') * 1000,coalesce(unixepoch(watch.last_checked_at) * 1000 + 300000,0))
+          END,
+          CASE WHEN retired.profile_id IS NOT NULL THEN 'cancelled'
+            WHEN watch.status='failed' THEN 'paused' ELSE watch.status END,
+          unixepoch(watch.last_checked_at) * 1000
+        FROM viber_pr_watches watch JOIN viber_sessions session ON session.id=watch.session_id
+        LEFT JOIN retired_viber_profiles retired ON retired.profile_id=session.profile_id;
+        DROP TABLE viber_pr_watches;
+      `);
+    }
 
-      DROP TABLE viber_pr_watches;
+    // The runner establishes a fresh baseline because old observations use a different format.
+    this.run(`
+      UPDATE viber_schedules
+      SET instructions=instructions || CASE
+            WHEN json_extract(task,'$.pull') IS NOT NULL THEN char(10) || 'Target: ' || json_extract(task,'$.pull')
+            WHEN json_extract(task,'$.repository') IS NOT NULL THEN char(10) || 'Target repository: ' || json_extract(task,'$.repository')
+            ELSE '' END || CASE json_extract(task,'$.events')
+              WHEN 'review_requested' THEN char(10) || 'Only notify for newly requested reviews.'
+              WHEN 'changes_requested' THEN char(10) || 'Only notify for newly requested changes.'
+              ELSE '' END,
+          task='{"kind":"instruction","changes_only":true}',cursor=NULL,claim=NULL,
+          error=CASE WHEN status='blocked_sign_in' THEN 'The next check needs access through Providers.' ELSE error END
+      WHERE json_extract(task,'$.kind')='github'
     `);
+
+    if (columns.has("account")) {
+      this.run("ALTER TABLE viber_schedules DROP COLUMN account");
+    }
+
+    this.run("DELETE FROM settings WHERE key='github_schedule_account'");
   };
 
   private constructor(path: string, initialize: boolean, key?: Buffer) {

@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { appearanceAccent } from "../../../core/vibers/appearance";
-import type { AgentProfile, ViberSession } from "../../../core/vibers/contracts";
+import {
+  pendingViberMessage,
+  type AgentProfile,
+  type ViberMessage,
+  type ViberSession,
+} from "../../../core/vibers/contracts";
 import type { Settings } from "../../lib/types";
 import { rpc, errorMessage } from "../../lib/api";
 import { getTaskView, useTaskView, updateTaskView } from "../../lib/taskView";
 import { Composer, composerContent } from "../chat/Composer";
+import { AgentTimeline } from "../chat/AgentTimeline";
 import { ChatSurface } from "../chat/ChatSurface";
 import { ViberModelPicker } from "./ViberModelPicker";
 import { ViberGreeting } from "./ViberGreeting";
@@ -40,10 +46,13 @@ export const ViberChat = ({
   const [lookupError, setLookupError] = useState<string>();
   const [lookupAttempt, setLookupAttempt] = useState(0);
   const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState<ViberMessage>();
   const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [sharePrompt, setSharePrompt] = useState<{ content: string }>();
   const request = useRef({ signature: "", id: "", session: null as ViberSession | null });
   const starting = useRef(false);
+  const aborted = useRef(false);
   const draftId = `viber:${profile.id}:new-chat`;
   const view = useTaskView(draftId);
   const { providers } = useProviders();
@@ -67,7 +76,7 @@ export const ViberChat = ({
 
     void rpc<ViberSession[]>("viber.session.list", { profile_id: profile.id })
       .then(([session]) => {
-        if (active) {
+        if (active && !starting.current) {
           setSessionId((current) => session?.id ?? current ?? null);
           setLookupError(undefined);
         }
@@ -131,8 +140,11 @@ export const ViberChat = ({
     }
 
     starting.current = true;
+    aborted.current = false;
     setBusy(true);
     setError("");
+    const previousDraft = getTaskView(draftId);
+    const clearDraft = composerContent(previousDraft) === content;
     try {
       const computer = share ? { shared_computer: true as const } : {};
       const signature = signatureFor(share);
@@ -147,6 +159,18 @@ export const ViberChat = ({
         updateTaskView(draftId, { messageRequest: { signature, id: request.current.id } });
       }
 
+      setSubmitted(
+        pendingViberMessage(
+          request.current.id,
+          request.current.session?.id ?? request.current.id,
+          content,
+        ),
+      );
+
+      if (clearDraft) {
+        updateTaskView(draftId, { draft: "", draftContext: [] });
+      }
+
       const session =
         request.current.session ||
         (await rpc<ViberSession>("viber.session.create", {
@@ -156,6 +180,12 @@ export const ViberChat = ({
         }));
 
       request.current.session = session;
+      if (aborted.current) {
+        updateTaskView(draftId, { messageRequest: null });
+        setSessionId(session.id);
+        request.current = { signature: "", id: "", session: null };
+        return;
+      }
 
       await rpc("viber.session.send", {
         session_id: session.id,
@@ -168,8 +198,6 @@ export const ViberChat = ({
       });
 
       updateTaskView(draftId, {
-        draft: "",
-        draftContext: [],
         followupProvider: null,
         followupModel: null,
         followupEffort: null,
@@ -179,10 +207,49 @@ export const ViberChat = ({
       setSessionId(session.id);
       request.current = { signature: "", id: "", session: null };
     } catch (reason) {
+      if (reason && typeof reason === "object" && "kind" in reason && reason.kind === "cancelled") {
+        updateTaskView(draftId, { messageRequest: null });
+        if (request.current.session) {
+          setSessionId(request.current.session.id);
+        }
+
+        request.current = { signature: "", id: "", session: null };
+      } else {
+        if (clearDraft && !composerContent(getTaskView(draftId))) {
+          updateTaskView(draftId, {
+            draft: previousDraft.draft,
+            draftContext: previousDraft.draftContext,
+          });
+        }
+
+        setError(errorMessage(reason));
+      }
+    } finally {
+      setSubmitted(undefined);
+      starting.current = false;
+      aborted.current = false;
+      setBusy(false);
+    }
+  };
+
+  const stop = async () => {
+    if (stopping || !submitted) {
+      return;
+    }
+
+    aborted.current = true;
+    const session = request.current.session;
+    if (!session) {
+      return;
+    }
+
+    setStopping(true);
+    try {
+      await rpc("viber.session.cancel", { session_id: session.id, profile_id: profile.id });
+    } catch (reason) {
       setError(errorMessage(reason));
     } finally {
-      starting.current = false;
-      setBusy(false);
+      setStopping(false);
     }
   };
 
@@ -244,8 +311,13 @@ export const ViberChat = ({
       ) : sessionId === null ? (
         <ChatSurface
           id={draftId}
-          revision={revision}
-          conversation={<ViberGreeting name={profile.name} />}
+          revision={`${revision}:${submitted?.id ?? ""}`}
+          conversation={
+            <>
+              <ViberGreeting name={profile.name} />
+              {submitted && <AgentTimeline runs={[]} events={[]} messages={[submitted]} />}
+            </>
+          }
           composer={
             <Composer
               compact
@@ -261,8 +333,9 @@ export const ViberChat = ({
                   load: async (text) => ({ label: "Attached text", text }),
                 },
               ]}
-              busy={busy}
+              busy={busy || stopping}
               disabled={!!composerInvalid}
+              stop={submitted ? () => void stop() : undefined}
               model={modelControl}
               hint="Each Viber uses its own workspace."
             />
