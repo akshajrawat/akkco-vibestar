@@ -50,6 +50,8 @@ class ScheduleProvider extends CodexProvider {
 
   calls: AgentRunRequest[] = [];
 
+  readGitHub = true;
+
   scheduledOutput: ScheduledOutput | (() => ScheduledOutput) = {
     outcome: "observed",
     summary: "Checked PRs.",
@@ -95,19 +97,30 @@ class ScheduleProvider extends CodexProvider {
         ? "Foreground answer"
         : JSON.stringify(scheduled);
 
+    const events = [
+      { type: "thread.started", thread_id: request.conversation?.threadId ?? request.runId },
+      { type: "item.completed", item: { type: "agent_message", text: reply } },
+      { type: "turn.completed" },
+    ]
+      .map((event) => `console.log(${JSON.stringify(JSON.stringify(event))})`)
+      .join(";");
+
+    const socket = this.readGitHub && request.readTool?.args[1];
+
+    const read = socket
+      ? `const req = require("node:http").request({
+          socketPath: ${JSON.stringify(socket)}, method: "POST", path: "/"
+        }, (response) => {
+          response.resume();
+          response.on("end", () => { ${events} });
+        });
+        req.end(JSON.stringify({ path: "/search/issues?q=is%3Apr" }));`
+      : events;
+
     return {
       program: process.execPath,
       input: "",
-      args: [
-        "-e",
-        [
-          { type: "thread.started", thread_id: request.conversation?.threadId ?? request.runId },
-          { type: "item.completed", item: { type: "agent_message", text: reply } },
-          { type: "turn.completed" },
-        ]
-          .map((event) => `console.log(${JSON.stringify(JSON.stringify(event))})`)
-          .join(";"),
-      ],
+      args: ["-e", read],
     };
   };
 }
@@ -222,6 +235,47 @@ const next = (id: string) =>
     .poll(() => engine.schedules.list(profileId).find((row) => row.id === id)?.next_run_at ?? 0)
     .toBeGreaterThan(Date.now());
 
+it("shows a saved PR watch as blocked when signed out and answers from the Viber's actual schedules", async () => {
+  github.connected = false;
+  await send(monitor);
+  const [watch] = await list();
+
+  expect(watch).toMatchObject({
+    status: "blocked_sign_in",
+    last_run_at: null,
+    error: expect.stringContaining("Providers → GitHub"),
+  });
+
+  expect(messages().at(-1)?.content).toContain("Connect GitHub");
+  expect(provider.calls.filter(({ interpretSchedule }) => !interpretSchedule)).toHaveLength(0);
+
+  await send("What the heck are you watching?");
+  expect(messages().at(-1)?.content).toContain("Needs access");
+  expect(messages().at(-1)?.content).toContain(monitor);
+  expect(await list()).toHaveLength(1);
+  expect(provider.calls).toHaveLength(1);
+
+  github.connected = true;
+  due(watch.id);
+  await expect.poll(async () => (await list())[0].status).toBe("active");
+  expect(notices()).toEqual([]);
+});
+
+it("does not activate a GitHub routine when the model reports success without reading GitHub data", async () => {
+  provider.readGitHub = false;
+  await send(monitor);
+  await expect.poll(async () => (await list())[0].status).toBe("retrying");
+  const [watch] = await list();
+  expect(watch.error).toContain("did not verify any GitHub data");
+
+  expect(engine.db.all("SELECT cursor FROM viber_schedules WHERE id=?", watch.id)).toEqual([
+    { cursor: null },
+  ]);
+
+  expect(notices()).toHaveLength(1);
+  expect(notices()[0].content).toContain("did not verify any GitHub data");
+});
+
 it("runs both PR and non-GitHub instructions through the same runner and delivers reminders without AI", async () => {
   const input = request(monitor);
 
@@ -239,7 +293,7 @@ it("runs both PR and non-GitHub instructions through the same runner and deliver
 
   await send(remind);
   const [review, reminder] = await list();
-  expect(review.task).toEqual({ kind: "instruction", changes_only: true });
+  expect(review.task).toEqual({ kind: "instruction", changes_only: true, connector: "github" });
 
   expect(reminder).toMatchObject({
     name: "Send the demo",
@@ -571,7 +625,10 @@ it("matches exact schedule IDs or names before shorthand and asks when ambiguous
 
   const afterExact = await list();
   expect(afterExact.find(({ name }) => name === "My daily check")?.status).toBe("cancelled");
-  expect(afterExact.find(({ name }) => name === "Daily check")?.status).toBe("active");
+
+  expect(["pending", "active"]).toContain(
+    afterExact.find(({ name }) => name === "Daily check")?.status,
+  );
 
   await send("Schedule weekly sync A");
   await send("Schedule weekly sync B");
@@ -581,7 +638,7 @@ it("matches exact schedule IDs or names before shorthand and asks when ambiguous
   expect(
     (await list())
       .filter(({ name }) => name.toLowerCase().includes("weekly sync"))
-      .every(({ status }) => status === "active"),
+      .every(({ status }) => status === "active" || status === "pending"),
   ).toBe(true);
 
   const weekly = (await list()).find(({ name }) => name === "Weekly sync")!;
@@ -623,7 +680,7 @@ it("enforces the five-minute floor after edit, pause/resume, and retry without d
   const resumeAt = Date.now();
   await send("Resume fresh");
   const resumedFresh = (await list()).find(({ id }) => id === fresh.id)!;
-  expect(resumedFresh.status).toBe("active");
+  expect(resumedFresh.status).toBe("pending");
   expect(resumedFresh.next_run_at!).toBeLessThan(resumeAt + 10_000);
 
   // Wait for fresh to run once (so last_run_at is set), then verify pause/resume & edit enforce >= 5 min floor.
@@ -673,7 +730,7 @@ it("enforces the five-minute floor after edit, pause/resume, and retry without d
   const retried = (await list()).find(({ id }) => id === fresh.id)!;
   expect(retried.next_run_at!).toBeGreaterThanOrEqual(retried.last_run_at! + 5 * 60_000);
 
-  // Editing instructions on a retrying schedule resets cursor and restores active status.
+  // Editing instructions on a retrying schedule queues verification of the updated task.
   provider.proposals.set("Edit fresh instructions", {
     action: "edit",
     target: fresh.id,
@@ -684,7 +741,7 @@ it("enforces the five-minute floor after edit, pause/resume, and retry without d
 
   expect((await list()).find(({ id }) => id === fresh.id)).toMatchObject({
     instructions: "Check updated PRs",
-    status: "active",
+    status: "pending",
     error: null,
   });
 });
@@ -1102,8 +1159,8 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
   const rows = await list();
 
   expect(rows.find(({ id }) => id === active)).toMatchObject({
-    status: "active",
-    task: { kind: "instruction", changes_only: true },
+    status: "pending",
+    task: { kind: "instruction", changes_only: true, connector: "github" },
   });
 
   expect(rows.find(({ id }) => id === cancelled)).toMatchObject({

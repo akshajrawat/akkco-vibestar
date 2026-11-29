@@ -15,6 +15,7 @@ import { Button } from "../../components/ui/button";
 import { Composer, composerContent } from "../chat/Composer";
 import { ChatSurface } from "../chat/ChatSurface";
 import { AgentTimeline } from "../chat/AgentTimeline";
+import { WorkLog } from "../chat/WorkLog";
 import { RunError } from "../chat/RunError";
 import { ViberModelPicker } from "./ViberModelPicker";
 import { ViberRecoveryDialog } from "./ViberRecoveryDialog";
@@ -311,6 +312,15 @@ const SessionChat = ({
     <AgentTimeline
       runs={data.runs}
       events={data.events}
+      pendingLabel={
+        data.queued
+          ? "Waiting for an execution slot…"
+          : data.messages.some(
+                ({ status, local_schedule }) => status === "pending" && local_schedule,
+              )
+            ? "Checking schedule request…"
+            : "Working…"
+      }
       messages={
         submitted && !data.messages.some(({ id }) => id === submitted.id)
           ? [...data.messages, submitted]
@@ -333,18 +343,7 @@ const SessionChat = ({
             {(visibleError || composerInvalid) && (
               <RunError error={visibleError || composerInvalid!} />
             )}
-            {(active || busy) && !data?.runs.some((run) => run.status === "running") && (
-              <p
-                className="working-shimmer inline-block text-ink-secondary animate-[working-shine_2s_linear_infinite] [@media(prefers-reduced-motion:reduce)]:animate-[none]"
-                role="status"
-              >
-                {busy === "preparing"
-                  ? "Preparing conversation…"
-                  : data?.queued
-                    ? "Waiting for an execution slot…"
-                    : "Working…"}
-              </p>
-            )}
+            {busy === "preparing" && <WorkLog pendingLabel="Preparing conversation…" />}
           </>
         }
         actions={

@@ -1,3 +1,11 @@
+export const asksAboutMonitoring = (content: string) =>
+  /\b(?:what\b[^?!\n]*\b(?:are|were) you (?:watching|monitoring|tracking)|how can you (?:watch|monitor|track))\b/i.test(
+    content,
+  );
+
+export const requiresGitHub = (content: string) =>
+  /\bgithub\b|\bpull requests?\b|\bPRs?\b(?![-\w])/i.test(content);
+
 // Route likely schedule requests to the typed interpreter. The text alone grants no operation.
 export const mayManageSchedule = (content: string, hasSchedules: boolean) =>
   (hasSchedules &&

@@ -5,7 +5,11 @@ export type Cadence =
   | { kind: "interval"; minutes: number }
   | { kind: "clock"; hour: number; minute: number; day?: number; weekdays?: true };
 
-export type ScheduleTask = { kind: "reminder" } | { kind: "instruction"; changes_only?: true };
+export type ScheduleConnector = "github";
+
+export type ScheduleTask =
+  | { kind: "reminder" }
+  | { kind: "instruction"; changes_only?: true; connector?: ScheduleConnector };
 
 export type ScheduleStatus =
   "pending" | "active" | "blocked_sign_in" | "retrying" | "paused" | "completed" | "cancelled";

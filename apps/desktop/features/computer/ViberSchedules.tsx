@@ -21,10 +21,10 @@ import { errorMessage, rpc } from "../../lib/api";
 
 const visibleLimit = 4;
 
-const isActiveStatus = (status: ScheduleStatus) => status === "active" || status === "pending";
+const isActiveStatus = (status: ScheduleStatus) => status === "active";
 
 const statusStyle: Record<ScheduleStatus, string> = {
-  pending: "bg-accent-green/12 text-accent-green",
+  pending: "bg-surface-hover text-ink-secondary",
   active: "bg-accent-green/12 text-accent-green",
   blocked_sign_in: "bg-accent-amber/12 text-accent-amber",
   retrying: "bg-accent-amber/12 text-accent-amber",
@@ -34,7 +34,7 @@ const statusStyle: Record<ScheduleStatus, string> = {
 };
 
 const iconContainerStyle: Record<ScheduleStatus, string> = {
-  pending: "bg-accent-green/12 text-accent-green ring-1 ring-accent-green/25",
+  pending: "bg-surface-hover text-ink-secondary",
   active: "bg-accent-green/12 text-accent-green ring-1 ring-accent-green/25",
   blocked_sign_in: "bg-accent-amber/12 text-accent-amber ring-1 ring-accent-amber/25",
   retrying: "bg-accent-amber/12 text-accent-amber ring-1 ring-accent-amber/25",
@@ -209,6 +209,15 @@ export const ViberSchedules = ({
                       </>
                     )}
                   </p>
+
+                  {schedule.status !== "cancelled" && schedule.instructions !== schedule.name && (
+                    <details className="mt-1 text-xs text-ink-secondary">
+                      <summary className="cursor-pointer">Instructions</summary>
+                      <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words">
+                        {schedule.instructions}
+                      </p>
+                    </details>
+                  )}
 
                   {schedule.error && (
                     <p className="mb-0 mt-1 text-xs leading-relaxed text-ink-secondary">

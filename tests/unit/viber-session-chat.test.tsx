@@ -856,6 +856,41 @@ it("shows one user bubble and a Stop button before the send RPC resolves", async
   expect(screen.getAllByText("Remind me tomorrow at nine")).toHaveLength(1);
 });
 
+it("keeps the same expandable activity row as the provider starts", async () => {
+  const turn = {
+    id: crypto.randomUUID(),
+    role: "user",
+    content: "Check my workspace",
+    status: "pending",
+    created_at: createdAt,
+  };
+
+  const runId = crypto.randomUUID();
+
+  rpc.mockResolvedValueOnce({ ...stored, queued: true, messages: [turn] }).mockResolvedValueOnce({
+    ...stored,
+    messages: [{ ...turn, run_id: runId }],
+    runs: [{ id: runId, provider: "codex", started_at: createdAt, status: "running" }],
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+
+  const view = render(
+    <ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />,
+  );
+
+  const pending = await screen.findByText("Waiting for an execution slot…");
+  const activity = pending.closest("details")!;
+  expect(activity.querySelector("summary svg")).toBeTruthy();
+  activity.open = true;
+
+  view.rerender(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={1} />);
+  const working = await screen.findByText("Working…");
+  expect(working.closest("details")).toBe(activity);
+  expect(activity.open).toBe(true);
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+});
+
 it("clears a stopped send cleanly when Electron rejects with a serialized cancelled error", async () => {
   const session = crypto.randomUUID();
   const detail = { ...stored, session: { ...stored.session, id: session } };

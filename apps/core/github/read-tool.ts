@@ -138,6 +138,7 @@ export const openGitHubReadTool = async (
   const controller = new AbortController();
   const runSignal = AbortSignal.any([controller.signal, signal]);
   const active = new Set<Promise<void>>();
+  let dataRead = false;
 
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
     try {
@@ -153,13 +154,17 @@ export const openGitHubReadTool = async (
         chunks.push(chunk);
       }
 
-      const data = await read(
-        client,
-        JSON.parse(Buffer.concat(chunks).toString("utf8")),
-        runSignal,
-      );
+      const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const data = await read(client, value, runSignal);
 
       const body = JSON.stringify(data);
+      if (
+        data.outcome === "observed" &&
+        body.length <= 1_000_000 &&
+        new URL(input.parse(value).path, "https://api.github.com").pathname !== "/user"
+      ) {
+        dataRead = true;
+      }
 
       response.end(
         body.length > 1_000_000
@@ -210,6 +215,7 @@ export const openGitHubReadTool = async (
       directory,
       socket,
       server: { command: "node", args: [script, readToolSocketMount] },
+      hasDataRead: () => dataRead,
       close,
     };
   } catch (error) {

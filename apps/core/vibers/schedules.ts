@@ -11,12 +11,14 @@ import {
   scheduleCadenceLabel,
   scheduleStatusLabel,
   type Cadence,
+  type ScheduleConnector,
   type ScheduleStatus,
   type ScheduleTask,
   type ViberSchedule,
 } from "./schedule-contracts";
 import { scheduledChanges, type ScheduledOutput } from "./scheduled-output";
 import type { ScheduleProposal } from "./schedule-operation";
+import { requiresGitHub } from "./schedule-routing";
 import { nextScheduleRun, scheduleTimezone } from "./schedule-time";
 import { scheduleRequestDigest, ViberSessionStore } from "./store";
 
@@ -42,6 +44,11 @@ interface ScheduleOutcome {
 interface ScheduleReply {
   message: string;
   clarify?: boolean;
+}
+
+export interface ScheduleSetupIssue {
+  status: "blocked_sign_in" | "retrying";
+  message: string;
 }
 
 const minDelay = minimumScheduleMinutes * 60000;
@@ -214,6 +221,7 @@ export class ViberSchedules {
       changesOnly: boolean,
       baseline: string | null,
       signal: AbortSignal,
+      connector?: ScheduleConnector,
     ) => Promise<ScheduledOutput>,
   ) {}
 
@@ -225,6 +233,24 @@ export class ViberSchedules {
        WHERE claim IS NOT NULL`,
       minDelay,
     );
+
+    const unverified = this.db.all<Pick<ScheduleRow, "id" | "name" | "instructions">>(
+      `SELECT id,name,instructions FROM viber_schedules
+       WHERE ${runnable} AND json_extract(task,'$.kind')='instruction'
+       AND json_extract(task,'$.connector') IS NULL`,
+    );
+
+    this.db.transaction(() => {
+      for (const { id, name, instructions } of unverified) {
+        if (requiresGitHub(`${name}\n${instructions}`)) {
+          this.db.run(
+            `UPDATE viber_schedules SET task=json_set(task,'$.connector','github'),cursor=NULL,
+             status=CASE WHEN status='active' THEN 'pending' ELSE status END WHERE id=?`,
+            id,
+          );
+        }
+      }
+    });
 
     this.started = true;
     this.wake();
@@ -327,7 +353,7 @@ export class ViberSchedules {
       : undefined;
   };
 
-  apply = (input: SendRequest, proposal: ScheduleProposal) => {
+  apply = (input: SendRequest, proposal: ScheduleProposal, setupIssue?: ScheduleSetupIssue) => {
     const store = new ViberSessionStore(this.db);
     const previous = store.previous(input);
     if (previous) {
@@ -338,7 +364,7 @@ export class ViberSchedules {
       store.writableSession(input.session_id, input.profile_id);
       const timestamp = now();
       const content = redact(input.content);
-      const reply = this.reply(input.profile_id, proposal);
+      const reply = this.reply(input.profile_id, proposal, setupIssue);
 
       this.db.run(
         `INSERT INTO viber_messages(id,session_id,role,content,status,configuration,created_at,effects,timeline_kind)
@@ -374,7 +400,11 @@ export class ViberSchedules {
     return store.previous(input)!;
   };
 
-  private reply = (profileId: string, proposal: ScheduleProposal): ScheduleReply => {
+  private reply = (
+    profileId: string,
+    proposal: ScheduleProposal,
+    setupIssue?: ScheduleSetupIssue,
+  ): ScheduleReply => {
     const time = Date.now();
     switch (proposal.action) {
       case "clarify":
@@ -383,7 +413,7 @@ export class ViberSchedules {
           clarify: true,
         };
       case "create":
-        return this.create(profileId, proposal, time);
+        return this.create(profileId, proposal, time, setupIssue);
       case "list": {
         const schedules = this.list(profileId);
         return {
@@ -393,12 +423,13 @@ export class ViberSchedules {
                   const details = [
                     scheduleCadenceLabel(schedule),
                     scheduleStatusLabel[schedule.status],
+                    schedule.error,
                     schedule.status !== "blocked_sign_in" && schedule.next_run_at !== null
                       ? `next ${this.formatTime(schedule.next_run_at, schedule.timezone)}`
-                      : schedule.error,
+                      : undefined,
                   ].filter(Boolean);
 
-                  return `- **${schedule.name}** · ${details.join(" · ")}`;
+                  return `- **${schedule.name}** · ${details.join(" · ")} — ${schedule.instructions.slice(0, 300)}`;
                 })
                 .join("\n")
             : "This Viber has no schedules.",
@@ -406,14 +437,19 @@ export class ViberSchedules {
       }
 
       default:
-        return this.change(profileId, proposal, time);
+        return this.change(profileId, proposal, time, setupIssue);
     }
   };
 
   private formatTime = (at: number, timezone: string) =>
     new Date(at).toLocaleString(undefined, { timeZone: timezone, timeZoneName: "short" });
 
-  private create = (profileId: string, proposal: ScheduleProposal, time: number): ScheduleReply => {
+  private create = (
+    profileId: string,
+    proposal: ScheduleProposal,
+    time: number,
+    setupIssue?: ScheduleSetupIssue,
+  ): ScheduleReply => {
     const name = redact(proposal.name?.trim().slice(0, 100) ?? "");
     const instructions = redact(proposal.instructions?.trim().slice(0, 32000) ?? "");
     if (!name || !instructions || !proposal.task) {
@@ -436,9 +472,13 @@ export class ViberSchedules {
     const { cadence, timezone } = timing;
 
     const task: ScheduleTask =
-      proposal.task === "instruction" && proposal.changes_only && cadence.kind !== "once"
-        ? { kind: "instruction", changes_only: true }
-        : { kind: proposal.task };
+      proposal.task === "instruction"
+        ? {
+            kind: "instruction",
+            ...(proposal.changes_only && cadence.kind !== "once" ? { changes_only: true } : {}),
+            ...(proposal.connector ? { connector: proposal.connector } : {}),
+          }
+        : { kind: "reminder" };
 
     const duplicate = this.list(profileId).find(
       (schedule) =>
@@ -451,13 +491,19 @@ export class ViberSchedules {
     );
 
     if (duplicate) {
-      return { message: `“${duplicate.name}” is already saved for this Viber.` };
+      return {
+        message: `“${duplicate.name}” is already saved for this Viber.${duplicate.error ? ` ${duplicate.error}` : ""}`,
+      };
     }
 
-    const dueAt = firstRun(task, cadence, time, timezone);
+    const dueAt = setupIssue
+      ? Math.max(nextScheduleRun(cadence, time, timezone), time + minDelay)
+      : firstRun(task, cadence, time, timezone);
+
+    const status = setupIssue?.status ?? (task.kind === "reminder" ? "active" : "pending");
 
     this.db.run(
-      "INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,timezone,next_run_at,status) VALUES(?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,timezone,next_run_at,status,error) VALUES(?,?,?,?,?,?,?,?,?,?)",
       randomUUID(),
       profileId,
       name,
@@ -466,15 +512,23 @@ export class ViberSchedules {
       JSON.stringify(cadence),
       timezone,
       dueAt,
-      "active",
+      status,
+      setupIssue?.message ?? null,
     );
 
     return {
-      message: `Saved “${name}.” Next run is ${this.formatTime(dueAt, timezone)}. ${runtimeNote}`,
+      message: setupIssue
+        ? `Saved “${name}.” ${setupIssue.message}`
+        : `Saved “${name}.” ${task.kind === "instruction" ? "First run " : "Next run is "}${this.formatTime(dueAt, timezone)}. ${runtimeNote}`,
     };
   };
 
-  private change = (profileId: string, proposal: ScheduleProposal, time: number): ScheduleReply => {
+  private change = (
+    profileId: string,
+    proposal: ScheduleProposal,
+    time: number,
+    setupIssue?: ScheduleSetupIssue,
+  ): ScheduleReply => {
     const target = proposal.target?.trim() ?? "";
 
     const schedules = this.list(profileId).filter(
@@ -542,7 +596,7 @@ export class ViberSchedules {
           return { message: `“${name}” is ${scheduleStatusLabel[status].toLowerCase()}.` };
         }
 
-        status = "active";
+        status = task.kind === "instruction" ? "pending" : "active";
 
         dueAt =
           schedule.last_run_at === null
@@ -578,17 +632,25 @@ export class ViberSchedules {
 
         ({ cadence, timezone } = timing);
 
+        const connector =
+          proposal.connector ??
+          (task.kind === "instruction" && !proposal.instructions ? task.connector : undefined);
+
         const nextTask: ScheduleTask =
-          cadence.kind !== "once" &&
-          task.kind === "instruction" &&
-          (proposal.changes_only ?? task.changes_only)
-            ? { kind: "instruction", changes_only: true }
-            : { kind: task.kind };
+          task.kind === "instruction"
+            ? {
+                kind: "instruction",
+                ...(cadence.kind !== "once" && (proposal.changes_only ?? task.changes_only)
+                  ? { changes_only: true }
+                  : {}),
+                ...(connector ? { connector } : {}),
+              }
+            : task;
 
         const monitoringChanged =
           task.kind === "instruction" &&
           nextTask.kind === "instruction" &&
-          task.changes_only !== nextTask.changes_only;
+          (task.changes_only !== nextTask.changes_only || task.connector !== nextTask.connector);
 
         task = nextTask;
 
@@ -600,19 +662,24 @@ export class ViberSchedules {
 
         const instructionsChanged = nextInstructions !== instructions;
         instructions = nextInstructions;
-        if (
-          dueAt !== null &&
-          (timing.changed ||
-            monitoringChanged ||
-            (instructionsChanged && (status === "retrying" || status === "blocked_sign_in")))
-        ) {
+        if (dueAt !== null && (timing.changed || monitoringChanged || instructionsChanged)) {
           dueAt =
             schedule.last_run_at === null
               ? firstRun(task, cadence, time, timezone)
               : nextScheduleRun(cadence, time, timezone);
 
-          status = "active";
-          error = null;
+          status =
+            setupIssue?.status ??
+            (status === "blocked_sign_in" && !instructionsChanged
+              ? status
+              : task.kind === "instruction"
+                ? "pending"
+                : "active");
+
+          error = setupIssue?.message ?? (status === "blocked_sign_in" ? error : null);
+          if (setupIssue) {
+            dueAt = Math.max(dueAt, time + minDelay);
+          }
         }
 
         break;
@@ -648,7 +715,7 @@ export class ViberSchedules {
     );
 
     return {
-      message: `“${name}” is ${proposal.action === "edit" ? "updated" : scheduleStatusLabel[status].toLowerCase()}.`,
+      message: `“${name}” is ${proposal.action === "edit" ? "updated" : scheduleStatusLabel[status].toLowerCase()}.${error ? ` ${error}` : ""}`,
     };
   };
 
@@ -797,9 +864,14 @@ export class ViberSchedules {
         changesOnly,
         changesOnly ? row.cursor : null,
         signal,
+        schedule.task.connector,
       );
 
       if (result.outcome === "observed") {
+        if (changesOnly && !result.observations.some(({ value }) => value !== null)) {
+          return this.failedRun(row, "retrying", "The Viber could not verify any observations.");
+        }
+
         return changesOnly
           ? { status: nextStatus, ...scheduledChanges(result, row.cursor) }
           : { status: nextStatus, message: result.summary };
@@ -837,7 +909,9 @@ export class ViberSchedules {
       status,
       error,
       message:
-        row.status !== status && status !== "retrying" ? `“${row.name}” · ${error}` : undefined,
+        row.status !== status && (status !== "retrying" || row.status === "pending")
+          ? `“${row.name}” · ${error}`
+          : undefined,
     };
   };
 

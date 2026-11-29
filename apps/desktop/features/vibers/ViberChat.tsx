@@ -315,7 +315,14 @@ export const ViberChat = ({
           conversation={
             <>
               <ViberGreeting name={profile.name} />
-              {submitted && <AgentTimeline runs={[]} events={[]} messages={[submitted]} />}
+              {submitted && (
+                <AgentTimeline
+                  runs={[]}
+                  events={[]}
+                  messages={[submitted]}
+                  pendingLabel="Working…"
+                />
+              )}
             </>
           }
           composer={

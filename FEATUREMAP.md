@@ -225,6 +225,8 @@ flowchart LR
 flowchart LR
     Chat["Selected Viber chat"] -->|Ask to create, list, edit, pause, resume or cancel| Schedules["Viber-owned schedules · SQLite"]
     Schedules -->|Only due schedules| Backend["Local backend · Awake and running"]
+    Schedules --> Setup["Saved instruction · Verify connector access"]
+    Setup -->|Sign-in needed| Providers
     Backend --> Reminder["Reminder"]
     Backend --> Instruction["Read-only Viber instruction · Authorized read tools"]
     Instruction -->|Result or observed change| Chat
