@@ -18,6 +18,10 @@ export const viberSessionMethods = [
   "viber.session.create",
   "viber.session.list",
   "viber.session.detail",
+  "viber.schedule.list",
+  "viber.schedule.approveBrowser",
+  "viber.userAction.takeControl",
+  "viber.userAction.resolve",
   "viber.session.send",
   "viber.session.prepareContinuation",
   "viber.session.cancel",
@@ -78,6 +82,49 @@ export const callViberSessions = async (
       return sessions.store.list(
         z.object({ profile_id: z.string().uuid() }).strict().parse(raw).profile_id,
       );
+
+    case "viber.schedule.list":
+      return engine.schedules.list(
+        z.object({ profile_id: z.string().uuid() }).strict().parse(raw).profile_id,
+      );
+
+    case "viber.schedule.approveBrowser": {
+      engine.assertAvailable();
+
+      const { profile_id, schedule_id, revision } = z
+        .strictObject({
+          profile_id: z.uuid(),
+          schedule_id: z.uuid(),
+          revision: z.number().int().nonnegative(),
+        })
+        .parse(raw);
+
+      return engine.schedules.approveBrowser(profile_id, schedule_id, revision);
+    }
+
+    case "viber.userAction.takeControl": {
+      const input = ViberSessionScopeSchema.extend({ action_id: z.uuid() }).strict().parse(raw);
+      await sessions.takeUserAction(input.session_id, input.profile_id, input.action_id);
+      return null;
+    }
+
+    case "viber.userAction.resolve": {
+      const input = ViberSessionScopeSchema.extend({
+        action_id: z.uuid(),
+        dismiss: z.boolean().default(false),
+      })
+        .strict()
+        .parse(raw);
+
+      sessions.resolveUserAction(
+        input.session_id,
+        input.profile_id,
+        input.action_id,
+        input.dismiss,
+      );
+
+      return null;
+    }
 
     case "viber.session.detail": {
       const input = ViberSessionScopeSchema.parse(raw);

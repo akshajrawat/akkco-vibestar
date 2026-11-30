@@ -21,6 +21,7 @@ export const createFixtureEngine = async (
   providers?: Parameters<typeof Engine.create>[1],
 ) => {
   const engine = await Engine.create(root, providers, fixtureTransport);
+
   createTestProfiles(engine.db);
 
   return engine;

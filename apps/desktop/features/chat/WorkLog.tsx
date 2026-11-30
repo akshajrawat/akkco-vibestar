@@ -6,17 +6,10 @@ import { duration } from "../../lib/format";
 const WorkDuration = ({ run }: { run: Run }) => {
   const running = run.status === "running";
   if (running) {
-    return (
-      <span
-        className="working-shimmer inline-block text-ink-secondary animate-[working-shine_2s_linear_infinite] [@media(prefers-reduced-motion:reduce)]:animate-[none]"
-        role="status"
-      >
-        Working…
-      </span>
-    );
+    return <span role="status">Working…</span>;
   }
 
-  if (!running && !run.ended_at) {
+  if (!run.ended_at) {
     return <>Worked</>;
   }
 
@@ -27,26 +20,30 @@ export const WorkLog = ({
   run,
   children,
   hasActivity,
+  pendingLabel = "Working…",
+  autoExpand = true,
 }: {
-  run: Run;
-  children: React.ReactNode;
-  hasActivity: boolean;
+  run?: Run;
+  children?: React.ReactNode;
+  hasActivity?: boolean;
+  pendingLabel?: string;
+  autoExpand?: boolean;
 }) => {
   return (
     <details
       className="work-log my-[24px_12px] text-ink-muted text-[14px]"
-      open={(run.status === "running" && hasActivity) || undefined}
+      open={(autoExpand && run?.status === "running" && hasActivity) || undefined}
     >
       <summary>
-        <WorkDuration run={run} />
-        <ChevronRight size={14} />
+        {run ? <WorkDuration run={run} /> : <span role="status">{pendingLabel}</span>}
+        <ChevronRight size={14} aria-hidden="true" />
       </summary>
       <div className="work-log-entries mt-3">
         {hasActivity ? (
           children
         ) : (
           <p>
-            {run.status === "running"
+            {!run || run.status === "running"
               ? "Waiting for agent activity…"
               : "No additional activity was reported for this response."}
           </p>

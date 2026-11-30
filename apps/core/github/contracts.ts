@@ -1,7 +1,13 @@
 import { AdeError } from "../domain";
 
 export const parsePullRequest = (value: string) => {
-  const u = new URL(value);
+  let u: URL;
+  try {
+    u = new URL(value.trim());
+  } catch {
+    throw new AdeError("invalid_input", "Use an HTTPS github.com/owner/repository/pull/number URL");
+  }
+
   const match = u.pathname.match(/^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/);
   if (
     u.protocol !== "https:" ||

@@ -16,10 +16,12 @@ export const AgentTimeline = ({
   events,
   runs,
   messages = [],
+  pendingLabel,
 }: {
   events: AgentEvent[];
   runs: Run[];
   messages?: Message[];
+  pendingLabel?: string;
 }) => {
   const entries = useMemo(
     () =>
@@ -238,6 +240,13 @@ export const AgentTimeline = ({
   };
 
   const blocks: { time: string; key: string; content: React.ReactNode }[] = [];
+
+  const runMessages = new Map(
+    messages
+      .filter(({ role, run_id }) => role === "user" && run_id)
+      .map((message) => [message.run_id, message]),
+  );
+
   for (const message of messages.filter(
     (message) => message.role !== "assistant" || !answeredRuns.has(message.run_id || ""),
   )) {
@@ -292,6 +301,18 @@ export const AgentTimeline = ({
         </>
       ),
     });
+
+    if (pendingLabel && message.role === "user" && message.status === "pending" && !linkedRun) {
+      blocks.push({
+        time: message.created_at,
+        key: `work:${message.id}`,
+        content: (
+          <section className="agent-turn m-[12px_0_24px]">
+            <WorkLog pendingLabel={pendingLabel} />
+          </section>
+        ),
+      });
+    }
   }
 
   const groupedRuns = runs.length
@@ -344,13 +365,15 @@ export const AgentTimeline = ({
       return true;
     });
 
+    const linkedMessage = pendingLabel && runMessages.get(run.id);
+
     blocks.push({
-      time: run.started_at,
-      key: run.id || "ungrouped",
+      time: linkedMessage ? linkedMessage.created_at : run.started_at,
+      key: linkedMessage ? `work:${linkedMessage.id}` : run.id || "ungrouped",
       content: (
         <section className="agent-turn m-[12px_0_24px]">
           {run.id ? (
-            <WorkLog run={run} hasActivity={activity.length > 0}>
+            <WorkLog run={run} hasActivity={activity.length > 0} autoExpand={!pendingLabel}>
               {activity.map((row) => renderTool(row))}
             </WorkLog>
           ) : (

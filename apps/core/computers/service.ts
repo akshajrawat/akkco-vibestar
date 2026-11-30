@@ -17,8 +17,9 @@ import {
 } from "./image";
 import { ComputerDesktop } from "./desktop";
 import { desktopSeccomp } from "./seccomp";
-import { openComputerServices, verifiedBootFile } from "./services";
+import { guestExec, openComputerServices, verifiedBootFile } from "./services";
 import type { ComputerStatus } from "./contracts";
+import { browserScript } from "../tools/computer/browser";
 
 type Binding = Daemon & { reset_pending: number; workspace_root: string };
 
@@ -55,6 +56,8 @@ export class Computers {
 
   private clients = 0;
 
+  private reservations = 0;
+
   private readonly turns = new Set<Promise<unknown>>();
 
   private revision = 0;
@@ -73,7 +76,7 @@ export class Computers {
   constructor(
     private readonly engine: Pick<
       Engine,
-      "root" | "db" | "publish" | "assertAvailable" | "trackActivity"
+      "root" | "db" | "publish" | "assertAvailable" | "trackActivity" | "startWaiting"
     >,
   ) {
     this.docker = new ComputerDocker(engine.root);
@@ -306,6 +309,27 @@ export class Computers {
     }
 
     return revision === this.revision ? result : this.status();
+  };
+
+  busy = () => Boolean(this.operation) || this.clients > 0 || this.reservations > 0;
+
+  reserve = () => {
+    this.engine.assertAvailable();
+    if (this.operation || this.clients || this.reservations) {
+      throw new AdeError("busy", "Shared Computer is in use by another execution.");
+    }
+
+    this.reservations++;
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+
+      released = true;
+      this.reservations--;
+      this.engine.startWaiting();
+    };
   };
 
   private ensure = async (socket: string) => {
@@ -597,14 +621,18 @@ export class Computers {
   };
 
   control = (action: Action) => {
-    this.engine.assertAvailable();
-    if (this.operation || this.clients) {
+    if (this.busy()) {
       throw new AdeError(
         "busy",
         "Wait for the current Shared Computer operation or opted-in Viber turn.",
       );
     }
 
+    return this.changeState(action);
+  };
+
+  private changeState = (action: Action) => {
+    this.engine.assertAvailable();
     const saved = this.binding();
 
     const release = this.engine.trackActivity(
@@ -626,6 +654,7 @@ export class Computers {
       this.operation = undefined;
       this.revision++;
       release();
+      this.engine.startWaiting();
     });
 
     this.publish(this.starting);
@@ -732,12 +761,107 @@ export class Computers {
     };
   };
 
+  runBrowser = async (
+    args: string[],
+    signal: AbortSignal,
+    insideTurn = false,
+    available = () => true,
+  ) => {
+    const assertAvailable = () => {
+      signal.throwIfAborted();
+      if (!available()) {
+        throw new AdeError("busy", "Shared Computer permission or availability changed.");
+      }
+    };
+
+    const closing = args[0] === "close";
+    const claim = !insideTurn && !closing;
+    assertAvailable();
+    if (!insideTurn) {
+      if (this.reservations) {
+        throw new AdeError("busy", "Shared Computer is reserved by another Viber turn.");
+      }
+
+      if (closing && !this.verified) {
+        throw new AdeError("computer_stopped", "Shared Computer is unavailable. Check its status.");
+      }
+
+      if (claim) {
+        if (this.clients) {
+          throw new AdeError("busy", "Shared Computer is in use by another execution.");
+        }
+
+        this.clients++;
+      }
+    }
+
+    const operation = (async () => {
+      if (claim) {
+        await this.operation;
+        assertAvailable();
+        const current = await this.running().catch(() => undefined);
+        assertAvailable();
+        if (!current) {
+          const state = await this.changeState("start");
+          assertAvailable();
+          if (state.status !== "ready") {
+            throw new AdeError(
+              "computer_stopped",
+              state.error ?? "Shared Computer is unavailable.",
+            );
+          }
+        }
+      }
+
+      const target = await this.running();
+      assertAvailable();
+      return this.docker.command(
+        target.socket,
+        guestExec(target, [
+          "/usr/local/bin/node",
+          "-e",
+          browserScript,
+          "--",
+          "vibestar-browser",
+          ...args,
+        ]),
+        {
+          signal,
+          timeoutMs: 12000,
+          rawStdoutForIntegrity: true,
+          beforeSpawn: assertAvailable,
+        },
+      );
+    })();
+
+    this.turns.add(operation);
+
+    try {
+      return await operation;
+    } finally {
+      this.turns.delete(operation);
+      if (claim) {
+        this.clients--;
+        this.engine.startWaiting();
+      }
+    }
+  };
+
   withTurn = async <T>(
     readOnly: boolean,
     signal: AbortSignal,
     run: (mount: { files: string; socket?: string }) => Promise<T>,
+    servicesAvailable?: () => boolean,
   ) => {
-    if (this.operation) {
+    const assertAvailable = () => {
+      signal.throwIfAborted();
+      if (servicesAvailable && !servicesAvailable()) {
+        throw new AdeError("busy", "Shared Computer permission or availability changed.");
+      }
+    };
+
+    assertAvailable();
+    if (this.operation || this.clients) {
       throw new AdeError("busy", "Wait for the Shared Computer operation to finish.");
     }
 
@@ -745,13 +869,21 @@ export class Computers {
 
     const operation = (async () => {
       const running = await this.running();
+      assertAvailable();
 
       const services = readOnly
         ? undefined
-        : await openComputerServices(this.engine.root, this.docker, running, signal, async () => {
-            const current = await this.running().catch(() => undefined);
-            return current?.bootToken === running.bootToken;
-          });
+        : await openComputerServices(
+            this.engine.root,
+            this.docker,
+            running,
+            signal,
+            async () => {
+              const current = await this.running().catch(() => undefined);
+              return current?.bootToken === running.bootToken;
+            },
+            servicesAvailable,
+          );
 
       try {
         if ((await this.filesIdentity()) !== running.filesIdentity) {
@@ -762,6 +894,7 @@ export class Computers {
           );
         }
 
+        assertAvailable();
         return await run({ files: this.filesRoot, socket: services?.socket });
       } finally {
         await services?.close();
@@ -774,6 +907,7 @@ export class Computers {
     } finally {
       this.turns.delete(operation);
       this.clients--;
+      this.engine.startWaiting();
     }
   };
 

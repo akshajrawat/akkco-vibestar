@@ -172,6 +172,7 @@ export const Composer = ({
   context,
   busy,
   disabled,
+  draftLocked = false,
   hint,
   mentions = [],
   allowSendWithStop = false,
@@ -190,6 +191,7 @@ export const Composer = ({
   allowSendWithStop?: boolean;
   busy: boolean;
   disabled?: boolean;
+  draftLocked?: boolean;
   hint: string;
   maxLength?: number;
   compact?: boolean;
@@ -262,7 +264,7 @@ export const Composer = ({
   }, [view.draft, compact]);
 
   const attach = async (source: ContextOption, value = "") => {
-    if (attaching) {
+    if (attaching || draftLocked) {
       return;
     }
 
@@ -311,7 +313,7 @@ export const Composer = ({
       className={`chat-input m-[0_18px_15px] p-[9px_11px_7px] shrink-0 ${compact ? "chat-input-compact" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!busy && !disabled && content && !tooLong) {
+        if (!busy && !disabled && !attaching && content && !tooLong) {
           onSend();
         }
       }}
@@ -335,6 +337,7 @@ export const Composer = ({
                 size="icon"
                 variant="ghost"
                 aria-label={`Remove ${entry.label}`}
+                disabled={draftLocked}
                 onClick={() =>
                   updateTaskView(id, {
                     draftContext: view.draftContext.filter((item) => item.id !== entry.id),
@@ -361,8 +364,13 @@ export const Composer = ({
           }
           rows={compact ? 1 : 2}
           value={view.draft}
+          readOnly={draftLocked}
           placeholder={placeholder}
           onChange={(event) => {
+            if (draftLocked) {
+              return;
+            }
+
             const next = event.target.value;
 
             updateTaskView(id, {
@@ -467,6 +475,7 @@ export const Composer = ({
             size="sm"
             aria-label="Add context"
             aria-expanded={open}
+            disabled={draftLocked}
             onClick={() => {
               setOpen(!open);
               setError("");
@@ -476,7 +485,7 @@ export const Composer = ({
             {!compact && " Context"}
           </Button>
 
-          {open && (
+          {open && !draftLocked && (
             <section
               ref={picker}
               className="context-picker absolute z-[35] flex flex-col gap-2 max-h-[min(440px,_55vh)] overflow-y-auto p-3.5 border border-border-strong [box-shadow:0_8px_24px_var(--shadow)]"
@@ -591,7 +600,7 @@ export const Composer = ({
             aria-label={sendLabel}
             aria-busy={busy}
             title={busy ? "Request in progress…" : sendLabel}
-            disabled={busy || disabled || !content || tooLong}
+            disabled={busy || disabled || attaching || !content || tooLong}
           >
             {busy ? <LoaderCircle size={16} className="spinning" /> : <ArrowUp size={16} />}
           </Button>

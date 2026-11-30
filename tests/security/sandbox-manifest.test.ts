@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 import { sandboxInvocation } from "../../apps/core/execution/runtime/sandbox";
 import { execute } from "../../apps/core/execution/runtime/process";
 import { viberSnapshotKeyPath } from "../../apps/core/storage/viber-snapshots";
+import { openNativeTools } from "../../apps/core/tools/transport";
 import { createFixtureEngine, fixtureRepository, prepareFixtureTask } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
 
@@ -236,6 +237,72 @@ it("masks Codex app-server configuration inside the sandbox while retaining CLI-
         "codex",
       ),
     ).rejects.toThrow("must not be an alias");
+  } finally {
+    await engine.close();
+    fixture.home = "";
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+it("isolates scheduled Antigravity history while retaining authentication", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-antigravity-sandbox-"));
+  fixture.home = join(dir, "home");
+  const state = join(fixture.home, ".gemini", "antigravity-cli");
+  const scope = join(fixture.home, ".config", "antigravity", "credential-user-scope");
+  const token = join(state, "antigravity-oauth-token");
+  const foreground = join(state, "conversations", "foreground.db");
+  await mkdir(join(state, "conversations"), { recursive: true });
+  await mkdir(join(fixture.home, ".config", "antigravity"), { recursive: true });
+  await writeFile(scope, "INERT_ACCOUNT_SCOPE");
+  await writeFile(token, "INERT_OAUTH_TOKEN");
+  await writeFile(foreground, "INERT_CONVERSATION");
+  const engine = await createFixtureEngine(join(dir, "data"));
+  try {
+    const { repo } = await fixtureRepository(engine, dir);
+    const task = await prepareFixtureTask(engine, repo, "antigravity-history");
+    const signal = new AbortController().signal;
+    const tools = await openNativeTools(engine.root, [], signal);
+    try {
+      const invocation = await sandboxInvocation(
+        engine.root,
+        engine.db,
+        task,
+        {
+          program: process.execPath,
+          args: [
+            "-e",
+            `const fs = require('node:fs');
+             const assert = require('node:assert/strict');
+             const [scope, token, foreground] = process.argv.slice(1);
+             assert.equal(fs.readFileSync(scope, 'utf8'), 'INERT_ACCOUNT_SCOPE');
+             assert.equal(fs.readFileSync(token, 'utf8'), 'INERT_OAUTH_TOKEN');
+             assert.equal(fs.existsSync(foreground), false);
+             fs.mkdirSync(require('node:path').dirname(foreground));
+             fs.writeFileSync(foreground, 'DETACHED_CONVERSATION');
+             fs.writeFileSync(token, 'REFRESHED_TOKEN');`,
+            scope,
+            token,
+            foreground,
+          ],
+        },
+        true,
+        undefined,
+        "antigravity",
+        undefined,
+        [],
+        undefined,
+        undefined,
+        tools,
+        true,
+      );
+
+      const output = await execute({ ...invocation, cwd: task.worktree_path });
+      expect(output.code, output.stderr).toBe(0);
+      expect(await readFile(foreground, "utf8")).toBe("INERT_CONVERSATION");
+      expect(await readFile(token, "utf8")).toBe("INERT_OAUTH_TOKEN");
+    } finally {
+      await tools.close();
+    }
   } finally {
     await engine.close();
     fixture.home = "";

@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { z } from "zod";
 
 import { AdeError, SettingsSchema } from "../domain";
-import { capture, checked } from "../execution/runtime/process";
+import { capture, checked, redact } from "../execution/runtime/process";
 import { Usage } from "../execution/output/usage";
 import { Editors } from "../workspace/editors";
 import type { RpcServices } from "./services";
@@ -24,7 +24,7 @@ export const systemMethods = [
 
 /** Validates and dispatches system requests through their existing domain services. */
 export const callSystem = async (
-  services: Pick<RpcServices, "engine" | "auth">,
+  services: Pick<RpcServices, "engine" | "auth" | "github">,
   method: string,
   input: unknown,
 ) => {
@@ -94,17 +94,38 @@ export const callSystem = async (
       const before = e.db.displaySettings();
       const after = SettingsSchema.parse(input);
       e.db.saveSettings(after);
+      e.viberSessions.userActions.reconcile();
+      e.startWaiting();
       e.memory.reconfigure(before.viber_memory, after.viber_memory);
       e.changed();
       return after;
     }
 
-    case "providers.detect":
-      return e.providers();
+    case "providers.detect": {
+      const [providers, github] = await Promise.all([
+        e.providers(),
+        services.github.client.detect(),
+      ]);
+
+      return [
+        ...providers,
+        {
+          provider: "github",
+          installed: github.installed,
+          connected: github.connected,
+          accountLabel: github.username ?? undefined,
+          version: github.version,
+          error: github.error ? redact(github.error) : null,
+          models: [],
+          efforts: [],
+          capabilities: ["Repository access"],
+        },
+      ];
+    }
 
     case "auth.connect":
       return services.auth.connect(
-        z.object({ provider: z.enum(["codex", "antigravity"]) }).parse(input).provider,
+        z.object({ provider: z.enum(["codex", "antigravity", "github"]) }).parse(input).provider,
       );
 
     case "auth.input": {

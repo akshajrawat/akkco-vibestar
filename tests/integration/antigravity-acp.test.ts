@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { NormalizedEvent } from "../../apps/core/domain";
@@ -12,7 +12,7 @@ import { Rpc } from "../../apps/core/rpc";
 import { createFixtureEngine, detectFixtureProvider } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
-import { execute } from "../../apps/core/execution/runtime/process";
+import { execute, redact } from "../../apps/core/execution/runtime/process";
 
 const hasAgy = () => {
   try {
@@ -26,6 +26,7 @@ const hasAgy = () => {
 describe("Antigravity ACP Integration", () => {
   it("executes full synthetic ACP lifecycle with streaming tool loop and resume", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "vibestar-acp-test-"));
+    const tools = { command: "node", args: ["/private/stdio.cjs", "/mnt/vibestar-tool/tool.sock"] };
     const acceptedIds: string[] = [];
     const recalledIds: string[] = [];
 
@@ -40,6 +41,13 @@ describe("Antigravity ACP Integration", () => {
       rl.on('line', line => {
         let req;
         try { req = JSON.parse(line); } catch { return; }
+
+        if (["session/new", "session/resume"].includes(req.method)) {
+          const expected = ${JSON.stringify([{ name: "vibestar", ...tools, env: [] }])};
+          if (JSON.stringify(req.params.mcpServers) !== JSON.stringify(expected)) {
+            throw new Error("Missing scoped native tool server");
+          }
+        }
 
         if (req.method === 'initialize') {
           emit({
@@ -143,6 +151,7 @@ describe("Antigravity ACP Integration", () => {
       // First turn: New session
       const runRequest1: AgentRunRequest = {
         runId: "run-turn-1",
+        nativeTools: tools,
         cwd: tempDir,
         stage: 1,
         access: "workspace-write",
@@ -204,6 +213,7 @@ describe("Antigravity ACP Integration", () => {
       // Second turn: Resume existing session
       const runRequest2: AgentRunRequest = {
         runId: "run-turn-2",
+        nativeTools: tools,
         cwd: tempDir,
         stage: 1,
         access: "read-only",
@@ -369,12 +379,14 @@ describe("Antigravity ACP Integration", () => {
     "negotiates ACP v1 and creates a session with the signed-in agy binary",
     async () => {
       const tempDir = await mkdtemp(join(tmpdir(), "vibestar-acp-real-"));
+      const fixtureHome = join(tempDir, "home");
+      const workspace = join(tempDir, "workspace");
       const abortController = new AbortController();
       let sessionId: string | null = null;
 
       const runRequest: AgentRunRequest = {
         runId: "real-agy-acp-smoke",
-        cwd: tempDir,
+        cwd: workspace,
         stage: 1,
         access: "read-only",
         config: { model: "gemini-3.8-flash-high", effort: "high", timeout_secs: 20 },
@@ -387,9 +399,47 @@ describe("Antigravity ACP Integration", () => {
       const invocation = antigravityAcpConversation(runRequest);
 
       try {
+        await mkdir(workspace);
+        // The integration setup replaces HOME before each test.
+        const accountHome = userInfo().homedir;
+        const agy = spawnSync("which", ["agy"], { encoding: "utf8" }).stdout.trim();
+
+        const refresh = await execute({
+          program: "env",
+          args: [`HOME=${accountHome}`, agy, "models"],
+          cwd: workspace,
+          timeoutMs: 10000,
+        });
+
+        expect(refresh.code, redact(refresh.stderr)).toBe(0);
+
+        for (const path of [
+          ".gemini/antigravity-cli/antigravity-oauth-token",
+          ".config/antigravity/credential-user-scope",
+        ]) {
+          const fixture = join(fixtureHome, path);
+          await mkdir(dirname(fixture), { recursive: true, mode: 0o700 });
+
+          await copyFile(join(accountHome, path), fixture).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") {
+              throw error;
+            }
+          });
+        }
+
         const execPromise = execute({
           ...invocation,
-          cwd: tempDir,
+          cwd: workspace,
+          program: "env",
+          args: [
+            "-u",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "-u",
+            "XDG_RUNTIME_DIR",
+            `HOME=${fixtureHome}`,
+            agy,
+            ...invocation.args,
+          ],
           signal: abortController.signal,
           timeoutMs: 20000,
           onLine: (stream, line) => {
@@ -402,7 +452,12 @@ describe("Antigravity ACP Integration", () => {
           },
         });
 
-        await expect(execPromise).rejects.toMatchObject({ kind: "cancelled" });
+        const result: unknown = await execPromise.catch((error: unknown) => error);
+
+        expect(result, result instanceof Error ? redact(result.message) : undefined).toMatchObject({
+          kind: "cancelled",
+        });
+
         expect(sessionId).toEqual(expect.any(String));
       } finally {
         await rm(tempDir, { recursive: true, force: true });
@@ -625,3 +680,60 @@ it.each(["missing", "unavailable"])(
     }
   },
 );
+
+it("authorizes only registered native tools for the active ACP turn", () => {
+  const { inputProtocol } = antigravityAcpConversation({
+    runId: "background",
+    cwd: "/work",
+    stage: 0,
+    access: "read-only",
+    config: { model: "", effort: "default", timeout_secs: 60 },
+    prompt: "Run one check",
+    schemaPath: "",
+    schema: {},
+    conversation: { protocol: "acp" },
+    background: true,
+    nativeTools: { command: "node", args: ["stdio.cjs"] },
+    nativeToolNames: ["read_skill"],
+  });
+
+  const outbound: unknown[] = [];
+  const receive = (raw: unknown) => inputProtocol.receive?.(JSON.stringify(raw));
+
+  inputProtocol.start(
+    (message) => outbound.push(message),
+    () => {},
+  );
+
+  receive({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } });
+  receive({ jsonrpc: "2.0", id: 2, result: { sessionId: "current" } });
+  receive({ jsonrpc: "2.0", id: 3, result: {} });
+
+  const check = (title: string, sessionId = "current") =>
+    receive({
+      jsonrpc: "2.0",
+      id: 15,
+      method: "session/request_permission",
+      params: {
+        sessionId,
+        toolCall: { title, toolCallId: "one" },
+        options: [
+          { optionId: "always", kind: "allow_always" },
+          { optionId: "once", kind: "allow_once" },
+        ],
+      },
+    });
+
+  check("mcp_vibestar_read_skill");
+
+  expect(outbound.at(-1)).toMatchObject({
+    result: { outcome: { outcome: "selected", optionId: "once" } },
+  });
+
+  check("run_command");
+  expect(outbound.at(-1)).toMatchObject({ result: { outcome: { outcome: "cancelled" } } });
+  check("mcp_vibestar_trigger");
+  expect(outbound.at(-1)).toMatchObject({ result: { outcome: { outcome: "cancelled" } } });
+  check("mcp_vibestar_read_skill", "other");
+  expect(outbound.at(-1)).toMatchObject({ error: { code: -32601 } });
+});

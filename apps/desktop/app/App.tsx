@@ -406,6 +406,7 @@ export const App = () => {
                   revision={revision}
                   computerSupported={computerSupported}
                   settings={snapshot?.settings}
+                  openComputer={() => setComputerOpen(true)}
                 />
               ) : (
                 <ViberWelcome
@@ -434,6 +435,8 @@ export const App = () => {
                     status={computer.status}
                     supported={computerSupported}
                     reset={computer.reset}
+                    profileId={chatProfile?.id}
+                    revision={revision}
                   />
                 </div>
               </>

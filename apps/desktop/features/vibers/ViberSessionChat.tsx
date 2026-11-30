@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   continueLabel,
+  pendingViberMessage,
+  type ViberMessage,
   type AgentProfile,
   type ViberSessionDetail,
 } from "../../../core/vibers/contracts";
@@ -13,6 +15,7 @@ import { Button } from "../../components/ui/button";
 import { Composer, composerContent } from "../chat/Composer";
 import { ChatSurface } from "../chat/ChatSurface";
 import { AgentTimeline } from "../chat/AgentTimeline";
+import { WorkLog } from "../chat/WorkLog";
 import { RunError } from "../chat/RunError";
 import { ViberModelPicker } from "./ViberModelPicker";
 import { ViberRecoveryDialog } from "./ViberRecoveryDialog";
@@ -20,7 +23,11 @@ import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
 import { configurationError } from "../../../core/execution/providers/contracts";
 
-type SessionDetail = ViberSessionDetail & { runs: Run[]; events: AgentEvent[] };
+type SessionDetail = ViberSessionDetail & {
+  runs: Run[];
+  events: AgentEvent[];
+  user_actions?: { id: string; hostname: string; initiating_hostname?: string }[];
+};
 
 export const ViberSessionChat = (props: {
   sessionId: string;
@@ -28,6 +35,7 @@ export const ViberSessionChat = (props: {
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
+  openComputer?: () => void;
 }) => <SessionChat key={props.sessionId} {...props} />;
 
 const SessionChat = ({
@@ -36,18 +44,21 @@ const SessionChat = ({
   revision,
   computerSupported = false,
   settings,
+  openComputer,
 }: {
   sessionId: string;
   profile: AgentProfile;
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
+  openComputer?: () => void;
 }) => {
   const id = `viber-session:${sessionId}`;
   const view = useTaskView(id);
   const { providers } = useProviders();
   const [data, setData] = useState<SessionDetail>();
   const [error, setError] = useState<{ message: string; requestId?: string }>();
+  const [submitted, setSubmitted] = useState<ViberMessage>();
   const [busy, setBusy] = useState<"sending" | "preparing">();
   const [stopping, setStopping] = useState(false);
   const [recovery, setRecovery] = useState<{ content: string; continueMessageId?: string }>();
@@ -98,7 +109,9 @@ const SessionChat = ({
     effort: view.followupEffort || data?.session.selection.effort || profile.execution.effort,
   };
 
-  const previousTurn = data?.messages.filter((message) => message.role === "user").at(-1);
+  const previousTurn = data?.messages
+    .filter((message) => message.role === "user" && !message.local_schedule)
+    .at(-1);
 
   const canContinue =
     previousTurn?.status === "cancelled" || previousTurn?.status === "interrupted";
@@ -123,17 +136,22 @@ const SessionChat = ({
       ? error.message
       : "";
 
+  const handlesLocally = (content: string) => content.trim() === "/clear";
+
+  const composerInvalid = handlesLocally(composerContent(view)) ? null : invalid;
+
   const send = async (
     content = composerContent(getTaskView(id)),
     acknowledged = false,
     continueMessageId?: string,
     shareChoice?: boolean,
   ) => {
+    const local = !continueMessageId && handlesLocally(content);
     if (
       sending.current ||
       !data ||
       active ||
-      (invalid && !continueMessageId && content.trim() !== "/clear") ||
+      (invalid && !continueMessageId && !local) ||
       !content.trim() ||
       content.length > 32000
     ) {
@@ -145,7 +163,7 @@ const SessionChat = ({
       profile_id: profile.id,
       content,
       history_ids: [],
-      ...(share && content.trim() !== "/clear" ? { shared_computer: true } : {}),
+      ...(share && !local ? { shared_computer: true } : {}),
       ...(acknowledge ? { acknowledge_uncertain: true } : {}),
       ...(continueMessageId ? { continue_message_id: continueMessageId } : { selection }),
     });
@@ -180,9 +198,7 @@ const SessionChat = ({
         return;
       }
 
-      const canShare = Boolean(
-        computerSupported && settings?.allow_viber_communication && content.trim() !== "/clear",
-      );
+      const canShare = Boolean(computerSupported && settings?.allow_viber_communication && !local);
 
       let share = false;
       if (shareChoice !== undefined) {
@@ -203,6 +219,9 @@ const SessionChat = ({
     setBusy("sending");
     setError(undefined);
     let requestId: string | undefined;
+    let accepted = false;
+    const previousDraft = getTaskView(id);
+    const clearDraft = !continueMessageId && composerContent(previousDraft) === content;
     try {
       const signature = JSON.stringify(input);
       let request = saved;
@@ -212,19 +231,30 @@ const SessionChat = ({
       }
 
       requestId = request.id;
+      setSubmitted(pendingViberMessage(request.id, sessionId, content));
+      if (clearDraft) {
+        updateTaskView(id, { draft: "", draftContext: [] });
+      }
+
       await rpc("viber.session.send", { ...input, request_id: request.id });
-
-      updateTaskView(id, {
-        ...(!continueMessageId && composerContent(getTaskView(id)) === content
-          ? { draft: "", draftContext: [] }
-          : {}),
-        messageRequest: null,
-      });
-
+      accepted = true;
+      updateTaskView(id, { messageRequest: null });
       await refresh();
     } catch (reason) {
-      setError({ message: errorMessage(reason), requestId });
+      if (reason && typeof reason === "object" && "kind" in reason && reason.kind === "cancelled") {
+        updateTaskView(id, { messageRequest: null });
+      } else {
+        if (clearDraft && !accepted && !composerContent(getTaskView(id))) {
+          updateTaskView(id, {
+            draft: previousDraft.draft,
+            draftContext: previousDraft.draftContext,
+          });
+        }
+
+        setError({ message: errorMessage(reason), requestId });
+      }
     } finally {
+      setSubmitted(undefined);
       sending.current = false;
       setBusy(undefined);
     }
@@ -286,7 +316,22 @@ const SessionChat = ({
   };
 
   const timeline = data ? (
-    <AgentTimeline runs={data.runs} events={data.events} messages={data.messages} />
+    <AgentTimeline
+      runs={data.runs}
+      events={data.events}
+      pendingLabel={
+        data.queued
+          ? "Waiting for an execution slot…"
+          : data.user_actions?.length
+            ? "Waiting for sign-in…"
+            : "Working…"
+      }
+      messages={
+        submitted && !data.messages.some(({ id }) => id === submitted.id)
+          ? [...data.messages, submitted]
+          : data.messages
+      }
+    />
   ) : (
     <p className="px-1.5 py-3 text-[12px] text-ink-muted">Opening conversation…</p>
   );
@@ -295,20 +340,50 @@ const SessionChat = ({
     <>
       <ChatSurface
         id={id}
-        revision={revision}
+        revision={`${revision}:${submitted?.id ?? ""}`}
         conversation={
           <>
             {data && <ViberGreeting name={profile.name} />}
             {timeline}
-            {(visibleError || invalid) && <RunError error={visibleError || invalid!} />}
-            {(active || busy) && !data?.runs.some((run) => run.status === "running") && (
-              <p
-                className="working-shimmer inline-block text-ink-secondary animate-[working-shine_2s_linear_infinite] [@media(prefers-reduced-motion:reduce)]:animate-[none]"
-                role="status"
-              >
-                {busy === "preparing" ? "Preparing conversation…" : "Working…"}
-              </p>
+            {data?.user_actions?.map(({ id: actionId, hostname, initiating_hostname }) => {
+              const scope = { session_id: sessionId, profile_id: profile.id, action_id: actionId };
+
+              const settle = (dismiss: boolean) =>
+                void rpc("viber.userAction.resolve", { ...scope, dismiss })
+                  .then(refresh)
+                  .catch((reason) => setError({ message: errorMessage(reason) }));
+
+              return (
+                <div key={actionId} className="my-3 rounded-lg bg-surface-hover p-3 text-sm">
+                  <p>Sign in to {hostname} on Shared Computer to continue.</p>
+                  {initiating_hostname && initiating_hostname !== hostname && (
+                    <p>Shared Computer will reopen {initiating_hostname} to start sign-in.</p>
+                  )}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        void rpc("viber.userAction.takeControl", scope)
+                          .then(() => openComputer?.())
+                          .catch((reason) => setError({ message: errorMessage(reason) }));
+                      }}
+                    >
+                      Take control
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => settle(false)}>
+                      Continue after sign-in
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => settle(true)}>
+                      Dismiss
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+            {(visibleError || composerInvalid) && (
+              <RunError error={visibleError || composerInvalid!} />
             )}
+            {busy === "preparing" && <WorkLog pendingLabel="Preparing conversation…" />}
           </>
         }
         actions={
@@ -341,8 +416,9 @@ const SessionChat = ({
               },
             ]}
             busy={!!busy || active || stopping}
-            disabled={!data || (!!invalid && composerContent(view) !== "/clear")}
-            stop={active ? () => void stop() : undefined}
+            draftLocked={busy === "sending"}
+            disabled={!data || !!composerInvalid}
+            stop={active || submitted ? () => void stop() : undefined}
             model={
               <ViberModelPicker
                 execution={{ ...profile.execution, ...selection }}

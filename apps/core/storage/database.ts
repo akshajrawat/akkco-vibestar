@@ -1,7 +1,12 @@
-import { baselineSchema, schemaVersion, sharedComputerSchema } from "./schema";
+import {
+  baselineSchema,
+  schemaVersion,
+  sharedComputerSchema,
+  viberSchedulesSchema,
+} from "./schema";
 import BetterSqlite3 from "better-sqlite3";
 import { randomBytes } from "node:crypto";
-import { lstat } from "node:fs/promises";
+import { lstat, open, rename, rm } from "node:fs/promises";
 import { exists } from "../workspace/paths";
 import { teamSchema } from "../teams/schema";
 import { PersistedRecords } from "./records";
@@ -22,6 +27,78 @@ export class Database {
   readonly records = new PersistedRecords(this);
 
   readonly viberSnapshots: ViberSnapshots;
+
+  private static backupLegacySchedules = async (source: BetterSqlite3.Database, path: string) => {
+    const backup = `${path}.before-generic-schedules`;
+    const staged = `${backup}.partial`;
+
+    const privateFile = async (file: string) => {
+      const stat = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") {
+          throw error;
+        }
+      });
+
+      if (
+        stat &&
+        (!stat.isFile() ||
+          stat.nlink !== 1 ||
+          (stat.mode & 0o777) !== 0o600 ||
+          stat.uid !== process.getuid?.())
+      ) {
+        throw new AdeError("backup", `Schedule backup ${file} must be an owner-only regular file.`);
+      }
+
+      return Boolean(stat);
+    };
+
+    const validate = (file: string) => {
+      const copy = new BetterSqlite3(file, { readonly: true, fileMustExist: true });
+      try {
+        if (copy.pragma("quick_check", { simple: true }) !== "ok") {
+          throw new AdeError(
+            "backup",
+            "The pre-upgrade schedule backup did not pass SQLite validation.",
+          );
+        }
+      } finally {
+        copy.close();
+      }
+    };
+
+    const removeStaged = async () => {
+      for (const file of sqliteFilePaths(staged)) {
+        if (await privateFile(file)) {
+          await rm(file);
+        }
+      }
+    };
+
+    await removeStaged();
+
+    if (await privateFile(backup)) {
+      validate(backup);
+      return;
+    }
+
+    const file = await open(staged, "wx", 0o600);
+    try {
+      await file.close();
+      await source.backup(staged);
+      // Publish a self-contained database without any staging WAL or shared-memory files.
+      const copy = new BetterSqlite3(staged, { fileMustExist: true });
+      try {
+        copy.pragma("journal_mode = DELETE");
+      } finally {
+        copy.close();
+      }
+
+      validate(staged);
+      await rename(staged, backup);
+    } finally {
+      await removeStaged();
+    }
+  };
 
   static open = async (path: string) => {
     let initialize = true;
@@ -93,6 +170,24 @@ export class Database {
               )
               .get(),
           );
+
+          if (
+            objects.includes("viber_pr_watches") ||
+            (objects.includes("viber_schedules") &&
+              (source
+                .prepare("SELECT 1 FROM pragma_table_info('viber_schedules') WHERE name='account'")
+                .get() ||
+                source
+                  .prepare(
+                    `SELECT 1 FROM viber_schedules WHERE json_extract(task,'$.kind')='github'
+                  OR json_type(task,'$.connector') IS NOT NULL LIMIT 1`,
+                  )
+                  .get())) ||
+            source.prepare("SELECT 1 FROM settings WHERE key='github_schedule_account'").get()
+          ) {
+            // SQLite's backup includes committed WAL data before the conversion overwrites it.
+            await this.backupLegacySchedules(source, path);
+          }
         }
       } finally {
         source.close();
@@ -107,6 +202,140 @@ export class Database {
     return new Database(path, initialize, legacyTeams, key);
   };
 
+  private upgradeOptionalSchema = () => {
+    this.connection.exec(sharedComputerSchema + viberSchedulesSchema);
+
+    const columns = new Set(
+      this.all<{ name: string }>("PRAGMA table_info(viber_schedules)").map(({ name }) => name),
+    );
+
+    if (!columns.has("timezone")) {
+      this.run("ALTER TABLE viber_schedules ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'");
+
+      this.run(
+        "UPDATE viber_schedules SET timezone=?",
+        Intl.DateTimeFormat().resolvedOptions().timeZone,
+      );
+    }
+
+    if (!columns.has("last_result")) {
+      this.run("ALTER TABLE viber_schedules ADD COLUMN last_result TEXT");
+    }
+
+    if (!columns.has("claim")) {
+      this.run("ALTER TABLE viber_schedules ADD COLUMN claim TEXT");
+    }
+
+    if (
+      !this.all<{ name: string }>("PRAGMA table_info(viber_messages)").some(
+        ({ name }) => name === "timeline_kind",
+      )
+    ) {
+      this.run(
+        "ALTER TABLE viber_messages ADD COLUMN timeline_kind TEXT CHECK(timeline_kind IN ('schedule_chat','schedule_notification'))",
+      );
+
+      this.run(
+        `UPDATE viber_messages SET timeline_kind=CASE json_extract(configuration,'$.kind')
+            WHEN 'schedule_notification' THEN 'schedule_notification' ELSE 'schedule_chat' END
+         WHERE json_extract(configuration,'$.kind') IN ('pr_watch','schedule_chat','schedule_notification')`,
+      );
+    }
+
+    if (!columns.has("last_run_at")) {
+      this.run("ALTER TABLE viber_schedules ADD COLUMN last_run_at INTEGER");
+    }
+
+    if (
+      this.all("SELECT name FROM sqlite_schema WHERE type='table' AND name='viber_pr_watches'")
+        .length
+    ) {
+      this.connection.exec(`
+        INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,next_run_at,status,last_run_at,error)
+        SELECT watch.id,session.profile_id,lower(watch.owner || '/' || watch.repo) || ' #' || watch.pull_number,
+          'Monitor ' || watch.url || ' for meaningful review, check or mergeability changes.',
+          '{"kind":"instruction","changes_only":true,"browser_approval_required":true}','{"kind":"interval","minutes":5}',
+          CASE WHEN watch.status='active' AND retired.profile_id IS NULL THEN
+            max(unixepoch('now') * 1000,coalesce(unixepoch(watch.last_checked_at) * 1000 + 300000,0))
+          END,
+          CASE WHEN retired.profile_id IS NOT NULL THEN 'cancelled'
+            WHEN watch.status='failed' THEN 'paused' ELSE watch.status END,
+          unixepoch(watch.last_checked_at) * 1000,
+          CASE WHEN retired.profile_id IS NULL AND watch.status<>'cancelled'
+            THEN 'Approve the GitHub browser origin before resuming.' END
+        FROM viber_pr_watches watch JOIN viber_sessions session ON session.id=watch.session_id
+        LEFT JOIN retired_viber_profiles retired ON retired.profile_id=session.profile_id;
+        DROP TABLE viber_pr_watches;
+      `);
+    }
+
+    // Earlier GitHub connectors authorized API reads. Only explicit browser approval carries forward.
+    this.run(`
+      WITH legacy_targets AS (
+        SELECT id, json_extract(task,'$.pull') AS pull, json_extract(task,'$.repository') AS repo
+        FROM viber_schedules WHERE json_extract(task,'$.kind')='github'
+      )
+      UPDATE viber_schedules
+      SET instructions=instructions || CASE
+            WHEN pull GLOB 'https://github.com/*' THEN char(10) || 'Target URL: ' || pull
+            WHEN repo GLOB 'https://github.com/*' THEN char(10) || 'Target URL: ' || repo
+            WHEN repo GLOB '?*/?*' AND repo NOT GLOB '*[^a-zA-Z0-9_./-]*'
+              AND repo NOT GLOB '*/*/*'
+              AND substr(repo,1,instr(repo,'/')-1) NOT IN ('.','..')
+              AND substr(repo,instr(repo,'/')+1) NOT IN ('.','..')
+              THEN char(10) || 'Target URL: https://github.com/' || repo
+            ELSE '' END || CASE json_extract(task,'$.events')
+              WHEN 'review_requested' THEN char(10) || 'Only notify for newly requested reviews.'
+              WHEN 'changes_requested' THEN char(10) || 'Only notify for newly requested changes.'
+              ELSE '' END,
+          task=CASE WHEN json_type(task,'$.browser_origins')='array' AND EXISTS (
+            SELECT 1 FROM json_each(task,'$.browser_origins')
+            WHERE type='text' AND value IN ('https://github.com','https://github.com/')
+          ) THEN '{"kind":"instruction","changes_only":true,"browser_origins":["https://github.com"]}'
+          ELSE '{"kind":"instruction","changes_only":true,"browser_approval_required":true}' END,
+          cursor=NULL,claim=NULL,
+          error=CASE WHEN status IN ('cancelled','completed') THEN error
+            WHEN json_type(task,'$.browser_origins') IS NOT 'array' OR NOT EXISTS (
+              SELECT 1 FROM json_each(task,'$.browser_origins')
+              WHERE type='text' AND value IN ('https://github.com','https://github.com/')
+            ) THEN 'Approve the GitHub browser origin before resuming.'
+            WHEN status='blocked_sign_in' THEN 'Sign in on Shared Computer before resuming.'
+            ELSE error END
+      FROM legacy_targets WHERE viber_schedules.id=legacy_targets.id
+    `);
+
+    this.run(`
+      UPDATE viber_schedules
+      SET task=json_set(task,'$.browser_approval_required',json('true')),
+        cursor=NULL,claim=NULL,error=CASE WHEN status IN ('cancelled','completed') THEN error
+          ELSE 'Approve the GitHub browser origin before resuming.' END
+      WHERE json_extract(task,'$.kind')='instruction' AND json_extract(task,'$.connector')='github'
+        AND coalesce(json_array_length(task,'$.browser_origins'),0)=0
+    `);
+
+    this.run(`UPDATE viber_schedules SET task=json_remove(task,'$.connector')
+      WHERE json_type(task,'$.connector') IS NOT NULL`);
+
+    if (columns.has("account")) {
+      this.run("ALTER TABLE viber_schedules DROP COLUMN account");
+    }
+
+    this.run("DELETE FROM settings WHERE key='github_schedule_account'");
+
+    if (
+      this.run("INSERT OR IGNORE INTO settings VALUES('schedule_browser_grants_v1','true')").changes
+    ) {
+      this.run(`
+        UPDATE viber_schedules
+        SET task=json_set(task,'$.browser_approval_required',json('true')),
+          revision=revision+1,error='Approve browser origins in the Computer panel.'
+        WHERE json_extract(task,'$.kind')='instruction'
+          AND coalesce(json_array_length(task,'$.browser_origins'),0)>0
+          AND status NOT IN ('cancelled','completed')
+      `);
+    }
+  };
+
   private constructor(path: string, initialize: boolean, legacyTeams: boolean, key?: Buffer) {
     this.viberSnapshots = new ViberSnapshots(path === ":memory:" ? randomBytes(32) : key);
     this.connection = new BetterSqlite3(path);
@@ -118,11 +347,12 @@ export class Database {
       if (initialize) {
         this.transaction(() => {
           this.connection.exec(baselineSchema);
+          this.run("INSERT INTO settings VALUES('schedule_browser_grants_v1','true')");
           this.run("INSERT INTO schema_migrations VALUES(?,?)", schemaVersion, now());
         });
       } else {
-        // Early schema-0 data roots predate the optional shared computer.
-        this.connection.exec(sharedComputerSchema);
+        // Early schema-0 data roots predate these features.
+        this.transaction(this.upgradeOptionalSchema);
       }
 
       this.transaction(() => {

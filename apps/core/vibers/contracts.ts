@@ -174,11 +174,31 @@ export const ViberMessageSchema = z.object({
   created_at: z.string(),
   error: z.string().nullable(),
   effects: z.enum(["none", "possible"]).default("possible"),
+  local_schedule: z.preprocess(
+    (value) => (value === 1 ? true : (value ?? undefined)),
+    z.literal(true).optional(),
+  ),
   continue_message_id: z.preprocess((value) => value ?? undefined, identity.optional()),
 });
 
 export type ViberSession = z.infer<typeof ViberSessionSchema>;
 export type ViberMessage = z.infer<typeof ViberMessageSchema>;
+
+export const pendingViberMessage = (
+  id: string,
+  sessionId: string,
+  content: string,
+): ViberMessage => ({
+  id,
+  session_id: sessionId,
+  content,
+  role: "user",
+  status: "pending",
+  created_at: new Date().toISOString(),
+  run_id: null,
+  error: null,
+  effects: "none",
+});
 
 export interface ViberMessagePreview {
   profile_id: string;
@@ -196,6 +216,7 @@ export interface ViberSessionDetail {
   session: ViberSession;
   messages: ViberMessage[];
   recovery_required: boolean;
+  queued?: boolean;
 }
 
 export const agentPrompt = (instructions: unknown, inputs: unknown) =>
