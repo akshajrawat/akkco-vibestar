@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Pencil } from "lucide-react";
 
 import type { ComputerStatus } from "../../../core/computers/contracts";
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import type { TeamDetail, TeamSummary } from "../../../core/teams/contracts";
+import { Button } from "../../components/ui/button";
 import { ComputerPanel } from "../computer/ComputerPanel";
 import { ViberFace } from "../vibers/ViberFace";
 import {
@@ -23,6 +24,7 @@ export const TeamMembersPanel = ({
   team,
   profiles,
   computer,
+  onEditTeam,
 }: {
   detail?: TeamDetail;
   team?: Pick<TeamSummary, "participants">;
@@ -32,6 +34,7 @@ export const TeamMembersPanel = ({
     status?: ComputerStatus;
     reset?: () => Promise<void>;
   };
+  onEditTeam?: () => void;
 }) => {
   const [expanded, setExpanded] = useState<string>();
   const members = resolveTeamMembers(detail?.team ?? team ?? { participants: [] }, profiles);
@@ -45,26 +48,40 @@ export const TeamMembersPanel = ({
     >
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <h2 className="m-0 text-sm font-semibold">Members</h2>
-        <div
-          className="flex items-center gap-1.5 rounded-full bg-surface-hover px-2 py-1 text-xs text-ink-secondary"
-          role="status"
-          aria-label={activity ? "Team activity" : "Team member count"}
-        >
-          {activity ? (
-            <span className="max-w-44 truncate" title={activity}>
-              {activity}
-            </span>
-          ) : (
-            <span>
-              {members.length} {members.length === 1 ? "member" : "members"}
-            </span>
+        <div className="flex items-center gap-1">
+          {onEditTeam && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label="Edit team"
+              title="Edit team"
+              onClick={onEditTeam}
+            >
+              <Pencil size={14} />
+            </Button>
           )}
+          <div
+            className="flex items-center gap-1.5 rounded-full bg-surface-hover px-2 py-1 text-xs text-ink-secondary"
+            role="status"
+            aria-label={activity ? "Team activity" : "Team member count"}
+          >
+            {activity ? (
+              <span className="max-w-44 truncate" title={activity}>
+                {activity}
+              </span>
+            ) : (
+              <span>
+                {members.length} {members.length === 1 ? "member" : "members"}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
       {members.length === 0 ? (
         <p className="rounded-xl border border-border-default p-4 text-sm text-ink-secondary">
-          Mention a Viber with @ to add the first member.
+          No active team members. Edit Team to add Vibers.
         </p>
       ) : (
         <ul className="team-member-list m-0 grid list-none gap-1.5 p-0">

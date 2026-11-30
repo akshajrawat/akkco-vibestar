@@ -8,6 +8,8 @@ import BetterSqlite3 from "better-sqlite3";
 import { randomBytes } from "node:crypto";
 import { lstat, open, rename, rm } from "node:fs/promises";
 import { exists } from "../workspace/paths";
+import { ConversationOutputSchema } from "../execution/contracts";
+import { redact } from "../execution/runtime/process";
 import { teamSchema } from "../teams/schema";
 import { PersistedRecords } from "./records";
 import { RepositoryRecordSchema, sqliteFilePaths } from "./contracts";
@@ -28,8 +30,14 @@ export class Database {
 
   readonly viberSnapshots: ViberSnapshots;
 
-  private static backupLegacySchedules = async (source: BetterSqlite3.Database, path: string) => {
-    const backup = `${path}.before-generic-schedules`;
+  private static backupBeforeMigration = async (
+    source: BetterSqlite3.Database,
+    path: string,
+    suffix: string,
+    label: string,
+    verify?: (copy: BetterSqlite3.Database) => void,
+  ) => {
+    const backup = `${path}${suffix}`;
     const staged = `${backup}.partial`;
 
     const privateFile = async (file: string) => {
@@ -46,7 +54,7 @@ export class Database {
           (stat.mode & 0o777) !== 0o600 ||
           stat.uid !== process.getuid?.())
       ) {
-        throw new AdeError("backup", `Schedule backup ${file} must be an owner-only regular file.`);
+        throw new AdeError("backup", `${label} backup ${file} must be an owner-only regular file.`);
       }
 
       return Boolean(stat);
@@ -58,9 +66,11 @@ export class Database {
         if (copy.pragma("quick_check", { simple: true }) !== "ok") {
           throw new AdeError(
             "backup",
-            "The pre-upgrade schedule backup did not pass SQLite validation.",
+            `The pre-upgrade ${label.toLowerCase()} backup did not pass SQLite validation.`,
           );
         }
+
+        verify?.(copy);
       } finally {
         copy.close();
       }
@@ -186,7 +196,30 @@ export class Database {
             source.prepare("SELECT 1 FROM settings WHERE key='github_schedule_account'").get()
           ) {
             // SQLite's backup includes committed WAL data before the conversion overwrites it.
-            await this.backupLegacySchedules(source, path);
+            await this.backupBeforeMigration(source, path, ".before-generic-schedules", "Schedule");
+          }
+
+          if (legacyTeams) {
+            await this.backupBeforeMigration(
+              source,
+              path,
+              ".before-teams-draft",
+              "Teams draft",
+              (copy) => {
+                const tables = copy
+                  .prepare(
+                    "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('viber_team_members','viber_team_handoffs')",
+                  )
+                  .all() as { name: string }[];
+
+                if (tables.length !== 2) {
+                  throw new AdeError(
+                    "backup",
+                    "The Teams draft backup is missing its membership or handoff data.",
+                  );
+                }
+              },
+            );
           }
         }
       } finally {
@@ -480,9 +513,72 @@ export class Database {
 
   recover = () => {
     this.connection.transaction(() => {
+      const timestamp = now();
+
+      const completed = this.all<{
+        id: string;
+        team_id: string;
+        profile_id: string;
+        provider: string;
+        conversation_id: string | null;
+        output: string;
+        source_order: number | null;
+      }>(
+        `SELECT m.id,m.team_id,m.profile_id,r.provider,r.conversation_id,r.output,
+           s.published_order AS source_order
+         FROM viber_team_messages m
+         JOIN utility_runs r ON r.id=m.run_id
+         LEFT JOIN viber_team_messages s ON s.team_id=m.team_id AND s.id=m.reply_to_id
+         WHERE m.status IN ('queued','running') AND r.status='completed' AND r.output IS NOT NULL
+         ORDER BY COALESCE(r.ended_at,r.started_at),r.rowid`,
+      );
+
+      let nextPublication = this.all<{ next: number }>(
+        "SELECT COALESCE(MAX(published_order),0)+1 AS next FROM viber_team_messages",
+      )[0].next;
+
+      for (const message of completed) {
+        let summary: string;
+        try {
+          summary = ConversationOutputSchema.parse(JSON.parse(message.output)).summary;
+        } catch {
+          continue;
+        }
+
+        const updated = this.run(
+          `UPDATE viber_team_messages SET status='completed',content=?,error=NULL,
+             published_order=?,created_at=? WHERE team_id=? AND id=? AND status IN ('queued','running')`,
+          redact(summary),
+          nextPublication,
+          timestamp,
+          message.team_id,
+          message.id,
+        );
+
+        if (!updated.changes) {
+          continue;
+        }
+
+        nextPublication += 1;
+        this.run("UPDATE viber_teams SET updated_at=? WHERE id=?", timestamp, message.team_id);
+
+        if (message.source_order !== null) {
+          this.run(
+            `UPDATE viber_team_threads SET received_through=?,status='ready'
+             WHERE team_id=? AND profile_id=? AND provider=? AND (? IS NULL OR thread_id=?)`,
+            message.source_order,
+            message.team_id,
+            message.profile_id,
+            message.provider,
+            message.conversation_id,
+            message.conversation_id,
+          );
+        }
+      }
+
       this.run(
         "UPDATE utility_runs SET status='interrupted',ended_at=? WHERE status='running'",
-        now(),
+        timestamp,
       );
 
       this.run(

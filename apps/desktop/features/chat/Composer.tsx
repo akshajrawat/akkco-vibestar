@@ -37,13 +37,60 @@ export const composerContent = (view: ReturnType<typeof useTaskView>) =>
     .filter(Boolean)
     .join("\n\n");
 
+interface EditRange {
+  start: number;
+  end: number;
+  inputType?: string;
+}
+
 const adjustMentions = (
   mentions: ComposerMentionRange[],
   previous: string,
   next: string,
+  captured?: EditRange,
+  caret?: number,
 ): ComposerMentionRange[] => {
   if (previous === next) {
     return mentions;
+  }
+
+  const deleteForward = captured?.inputType === "deleteContentForward";
+  let range = captured;
+
+  if (range && range.start === range.end && next.length < previous.length) {
+    range = undefined;
+  }
+
+  if (!range && caret !== undefined && next.length < previous.length) {
+    const removed = previous.length - next.length;
+    const after = { start: caret, end: caret + removed };
+    const before = { start: caret - removed, end: caret };
+    const candidates = deleteForward ? [after, before] : [before, after];
+
+    range = candidates.find(
+      ({ start, end }) =>
+        start >= 0 &&
+        end <= previous.length &&
+        previous.slice(0, start) + previous.slice(end) === next,
+    );
+  }
+
+  if (range) {
+    const start = Math.max(0, Math.min(range.start, previous.length));
+    const end = Math.max(start, Math.min(range.end, previous.length));
+    const delta = next.length - previous.length;
+
+    return mentions.flatMap((mention) => {
+      if (mention.end <= start) {
+        return [mention];
+      }
+
+      if (mention.start >= end) {
+        return [{ ...mention, start: mention.start + delta, end: mention.end + delta }];
+      }
+
+      return [];
+    });
   }
 
   let start = 0;
@@ -198,6 +245,7 @@ export const Composer = ({
 }) => {
   const view = useTaskView(id);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const editRange = useRef<EditRange | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [option, setOption] = useState<ContextOption>();
   const [input, setInput] = useState("");
@@ -243,6 +291,7 @@ export const Composer = ({
     );
 
     updateTaskView(id, { draft: inserted.value, draftMentions: inserted.mentions });
+    editRange.current = undefined;
     setMention(undefined);
     setActiveMention(0);
 
@@ -366,16 +415,41 @@ export const Composer = ({
           value={view.draft}
           readOnly={draftLocked}
           placeholder={placeholder}
+          onBeforeInput={(event) => {
+            const field = event.currentTarget;
+            const native = event.nativeEvent as InputEvent;
+            const target = native.getTargetRanges?.()[0];
+
+            editRange.current = target
+              ? {
+                  start: target.startOffset,
+                  end: target.endOffset,
+                  inputType: native.inputType,
+                }
+              : {
+                  start: field.selectionStart ?? 0,
+                  end: field.selectionEnd ?? 0,
+                  inputType: native.inputType,
+                };
+          }}
           onChange={(event) => {
             if (draftLocked) {
               return;
             }
 
             const next = event.target.value;
+            const range = editRange.current;
+            editRange.current = undefined;
 
             updateTaskView(id, {
               draft: next,
-              draftMentions: adjustMentions(view.draftMentions, view.draft, next),
+              draftMentions: adjustMentions(
+                view.draftMentions,
+                view.draft,
+                next,
+                range,
+                event.target.selectionStart ?? undefined,
+              ),
             });
 
             syncMention(next, event.target.selectionStart);

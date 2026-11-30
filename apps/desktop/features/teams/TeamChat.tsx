@@ -17,6 +17,7 @@ import { TeamMembersPanel } from "./TeamMembersPanel";
 import { useTeamDetail } from "./useTeams";
 import {
   markTeamMentions,
+  resolveTeamMembers,
   splitTeamAttachments,
   teamActivityStatus,
   teamMessagePreview,
@@ -46,6 +47,7 @@ export const TeamChat = ({
   revision,
   membersOpen = false,
   onActivity,
+  onEditTeam,
   computerSupported = false,
   computerStatus,
   computerReset,
@@ -55,6 +57,7 @@ export const TeamChat = ({
   revision: number;
   membersOpen?: boolean;
   onActivity?: (activity?: string) => void;
+  onEditTeam?: () => void;
   computerSupported?: boolean;
   computerStatus?: ComputerStatus;
   computerReset?: () => Promise<void>;
@@ -128,12 +131,19 @@ export const TeamChat = ({
     return () => clearTimeout(timer);
   }, [highlighted]);
 
-  const mentionOptions = profiles.map((profile) => ({
-    id: profile.id,
-    label: profile.name,
-    description: profile.description || "Viber",
-    icon: <ViberFace profile={profile} className="size-6" />,
-  }));
+  const mentionOptions = resolveTeamMembers(teamSummary, profiles).flatMap(
+    ({ profile_id, profile, name }) =>
+      profile
+        ? [
+            {
+              id: profile_id,
+              label: name,
+              description: profile.description || "Viber",
+              icon: <ViberFace profile={profile} className="size-6" />,
+            },
+          ]
+        : [],
+  );
 
   const send = async () => {
     if (sendingRequest.current) {
@@ -161,6 +171,14 @@ export const TeamChat = ({
     const request =
       previous?.signature === signature ? previous : { signature, id: crypto.randomUUID() };
 
+    const submitted = {
+      draft: current.draft,
+      draftContext: current.draftContext,
+      draftMentions: current.draftMentions,
+      replyId,
+      request,
+    };
+
     sendingRequest.current = true;
     setSending(true);
     setActionError("");
@@ -174,15 +192,34 @@ export const TeamChat = ({
         mentions,
       });
 
-      updateTaskView(id, {
-        draft: "",
-        draftContext: [],
-        draftMentions: [],
-        messageRequest: null,
-      });
+      const latest = getTaskView(id);
+
+      const update: {
+        draft?: string;
+        draftContext?: typeof latest.draftContext;
+        draftMentions?: typeof latest.draftMentions;
+        messageRequest?: typeof latest.messageRequest;
+      } = {};
+
+      if (latest.draft === submitted.draft && latest.draftMentions === submitted.draftMentions) {
+        update.draft = "";
+        update.draftMentions = [];
+      }
+
+      if (latest.draftContext === submitted.draftContext) {
+        update.draftContext = [];
+      }
+
+      if (latest.messageRequest?.id === submitted.request.id) {
+        update.messageRequest = null;
+      }
+
+      if (Object.keys(update).length) {
+        updateTaskView(id, update);
+      }
 
       apply(next);
-      setReplyTo(undefined);
+      setReplyTo((selected) => (selected?.id === submitted.replyId ? undefined : selected));
     } catch (reason) {
       setActionError(errorMessage(reason));
     } finally {
@@ -344,7 +381,7 @@ export const TeamChat = ({
               </span>
             ) : message.status === "cancelled" ? (
               <span className="text-ink-muted">Cancelled</span>
-            ) : (
+            ) : attachments.length > 0 ? null : (
               <span className="text-ink-muted">No response</span>
             )}
           </div>
@@ -373,8 +410,11 @@ export const TeamChat = ({
               onClick={() => {
                 void navigator.clipboard
                   .writeText(message.content)
-                  .then(() => setCopied(message.id))
-                  .catch(() => {});
+                  .then(() => {
+                    setActionError("");
+                    setCopied(message.id);
+                  })
+                  .catch(() => setActionError("Could not copy this message."));
               }}
             >
               {copied === message.id ? <Check size={15} /> : <Copy size={15} />}
@@ -504,6 +544,7 @@ export const TeamChat = ({
               detail={detail}
               team={teamSummary}
               profiles={profiles}
+              onEditTeam={onEditTeam}
               computer={{
                 supported: computerSupported,
                 status: computerStatus,

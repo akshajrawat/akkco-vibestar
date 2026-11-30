@@ -132,7 +132,12 @@ it("creates a Viber from a custom color, face parts and accessories chosen on se
   const saved = vi.fn();
 
   render(
-    <CreateViberDialog profile={{ ...viberProfile, revision: 0 }} saved={saved} close={vi.fn()} />,
+    <CreateViberDialog
+      profiles={[viberProfile]}
+      profile={{ ...viberProfile, revision: 0 }}
+      saved={saved}
+      close={vi.fn()}
+    />,
   );
 
   expect(screen.getByRole("tab", { name: "Shapes" }).getAttribute("aria-selected")).toBe("true");
@@ -205,7 +210,14 @@ it("randomizes the appearance from below the name without changing the name or s
     appearance: defaultAppearance(),
   };
 
-  render(<CreateViberDialog profile={profile} saved={vi.fn()} close={vi.fn()} />);
+  render(
+    <CreateViberDialog
+      profiles={[viberProfile]}
+      profile={profile}
+      saved={vi.fn()}
+      close={vi.fn()}
+    />,
+  );
 
   const name = screen.getByRole("textbox", { name: "Name" });
   const random = screen.getByRole("button", { name: "Random" });
@@ -231,7 +243,15 @@ it.each([
     const original = { ...viberProfile, appearance, description: "Existing profile summary" };
     const saved = vi.fn();
     const close = vi.fn();
-    const dialog = render(<CreateViberDialog profile={original} saved={saved} close={close} />);
+
+    const dialog = render(
+      <CreateViberDialog
+        profiles={[viberProfile]}
+        profile={original}
+        saved={saved}
+        close={close}
+      />,
+    );
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed Viber" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -239,7 +259,16 @@ it.each([
     expect(saved.mock.calls[0][0]).toEqual({ ...original, revision: 2, name: "Renamed Viber" });
 
     dialog.unmount();
-    render(<CreateViberDialog profile={saved.mock.calls[0][0]} saved={saved} close={close} />);
+
+    render(
+      <CreateViberDialog
+        profiles={[viberProfile]}
+        profile={saved.mock.calls[0][0]}
+        saved={saved}
+        close={close}
+      />,
+    );
+
     fireEvent.click(screen.getByRole("button", { name: "Tall" }));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
@@ -257,7 +286,14 @@ it("uses keyboard tab navigation and protects appearance edits after save failur
   rpc.mockRejectedValue(new Error("Profile changed. Reload before saving."));
   const close = vi.fn();
 
-  render(<CreateViberDialog profile={viberProfile} saved={vi.fn()} close={close} />);
+  render(
+    <CreateViberDialog
+      profiles={[viberProfile]}
+      profile={viberProfile}
+      saved={vi.fn()}
+      close={close}
+    />,
+  );
 
   const shape = screen.getByRole("tab", { name: "Shapes" });
   fireEvent.keyDown(shape, { key: "ArrowLeft" });

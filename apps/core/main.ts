@@ -9,6 +9,7 @@ import { Rpc } from "./rpc";
 import { AdeError, defaultSettings } from "./domain";
 import { dataRootChoice, chooseDataRoot } from "./storage/bootstrap";
 import { redact } from "./execution/runtime/process";
+import { rpcLineMaxBytes } from "./rpc/validation";
 
 const main = async () => {
   const build = createHash("sha256")
@@ -68,7 +69,7 @@ const main = async () => {
   });
 
   lines.on("line", (line) => {
-    if (line.length > 1024 * 1024) {
+    if (Buffer.byteLength(line, "utf8") > rpcLineMaxBytes) {
       return;
     }
 

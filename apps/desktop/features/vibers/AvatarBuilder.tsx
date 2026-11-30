@@ -43,6 +43,7 @@ export const AvatarBuilder = ({
 }) => {
   const [active, setActive] = useState<(typeof tabs)[number]["key"]>("shape");
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const colorInputs = useRef<Record<string, HTMLInputElement | null>>({});
   const id = useId();
 
   const changePartColor = (part: AvatarPart, color?: string) => {
@@ -117,6 +118,9 @@ export const AvatarBuilder = ({
               {key !== "shape" && appearance[key] !== "none" && (
                 <div className="avatar-part-color">
                   <input
+                    ref={(element) => {
+                      colorInputs.current[key] = element;
+                    }}
                     type="color"
                     aria-label={`${label} color`}
                     title={`${label} color`}
@@ -128,7 +132,10 @@ export const AvatarBuilder = ({
                       type="button"
                       aria-label={`Reset ${label.toLowerCase()} color`}
                       title="Restore default color"
-                      onClick={() => change(changePartColor(key))}
+                      onClick={() => {
+                        colorInputs.current[key]?.focus();
+                        change(changePartColor(key));
+                      }}
                     >
                       <RotateCcw size={13} aria-hidden="true" />
                     </button>

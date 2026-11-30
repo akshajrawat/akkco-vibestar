@@ -9,7 +9,7 @@ import { ConversationOutputSchema } from "../execution/contracts";
 import { prepareManagedWorkspace, removeManagedWorkspace } from "../workspace/managed";
 import { managedPath } from "../workspace/paths";
 import { ViberWorkspaceSchema } from "../vibers/contracts";
-import type { TeamInput } from "./contracts";
+import type { TeamInput, TeamSaveInput } from "./contracts";
 import { teamPrompt } from "./context";
 import { TeamStore } from "./store";
 
@@ -20,6 +20,8 @@ export class TeamExecution {
     string,
     { controller: AbortController; done: Promise<void> }
   >();
+
+  private readonly saving = new Set<string>();
 
   constructor(
     private readonly engine: Pick<Engine, "root" | "db" | "changed" | "withStorageMaintenance">,
@@ -35,6 +37,11 @@ export class TeamExecution {
 
   send = (input: TeamInput) => {
     this.scheduling.assertAvailable();
+
+    if (this.saving.has(input.team_id)) {
+      throw new AdeError("busy", "Wait for the team membership update to finish.");
+    }
+
     const replies = this.store.submit(input);
     for (const reply of replies) {
       try {
@@ -52,6 +59,52 @@ export class TeamExecution {
 
     this.engine.changed(input.team_id);
     return this.store.detail(input.team_id);
+  };
+
+  save = async (input: TeamSaveInput) => {
+    this.scheduling.assertAvailable();
+
+    if (this.saving.has(input.id)) {
+      throw new AdeError("busy", "This team membership update is already in progress.");
+    }
+
+    this.store.assertProfiles(input.participant_ids);
+
+    const existing = new Set(this.store.participants(input.id).map(({ profile_id }) => profile_id));
+    const removed = [...existing].filter((profileId) => !input.participant_ids.includes(profileId));
+
+    if (!removed.length) {
+      return this.store.save(input);
+    }
+
+    for (const profileId of removed) {
+      if (this.store.active(input.id, profileId)) {
+        throw new AdeError(
+          "busy",
+          "Wait for this Viber’s queued or running team replies to finish, or cancel them before removing the member.",
+        );
+      }
+    }
+
+    this.saving.add(input.id);
+    try {
+      for (const profileId of removed) {
+        if (this.store.active(input.id, profileId)) {
+          throw new AdeError(
+            "busy",
+            "Wait for this Viber’s queued or running team replies to finish, or cancel them before removing the member.",
+          );
+        }
+      }
+
+      for (const profileId of removed) {
+        await this.removeWorkspaces(input.id, profileId);
+      }
+
+      return this.store.save(input);
+    } finally {
+      this.saving.delete(input.id);
+    }
   };
 
   private dispatch = (
@@ -186,6 +239,7 @@ export class TeamExecution {
         protocol: thread?.protocol ?? undefined,
         bindRun: (runId) => this.store.bindRun(teamId, messageId, runId),
         markInvocation: () => {
+          this.store.markInvocation(teamId, messageId);
           if (thread) {
             this.engine.db.run(
               "UPDATE viber_team_threads SET status='uncertain' WHERE team_id=? AND profile_id=? AND provider=? AND thread_id=?",
@@ -205,8 +259,6 @@ export class TeamExecution {
       },
     });
 
-    signal.throwIfAborted();
-
     this.store.finish(teamId, messageId, "completed", {
       ...ConversationOutputSchema.parse(output),
       profile,
@@ -225,13 +277,34 @@ export class TeamExecution {
     return this.store.detail(teamId);
   };
 
-  delete = (teamId: string) =>
-    this.engine.withStorageMaintenance(async () => {
-      this.store.get(teamId);
+  delete = (teamId: string) => {
+    this.scheduling.assertAvailable();
+    this.store.get(teamId);
+
+    if (this.saving.has(teamId)) {
+      throw new AdeError("busy", "Wait for the team membership update to finish.");
+    }
+
+    if (this.store.active(teamId)) {
+      throw new AdeError(
+        "busy",
+        "Wait for queued or running team replies to finish, or cancel them before deleting the team.",
+      );
+    }
+
+    return this.engine.withStorageMaintenance(async () => {
+      if (this.store.active(teamId)) {
+        throw new AdeError(
+          "busy",
+          "Wait for queued or running team replies to finish, or cancel them before deleting the team.",
+        );
+      }
+
       await this.removeWorkspaces(teamId);
       this.store.delete(teamId);
       this.engine.changed(teamId);
     });
+  };
 
   removeWorkspaces = async (teamId?: string, profileId?: string) => {
     for (const participant of this.store.participants(teamId, profileId)) {

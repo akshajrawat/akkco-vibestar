@@ -102,6 +102,9 @@ it("excludes private Viber conversations, memory and other teams from team conte
 
   const firstPrompt = provider.requests.at(-1)!.prompt;
   expect(firstPrompt).toContain(teamOneSentinel);
+  expect(firstPrompt).toContain("Viber collaboration guidance is advisory");
+  expect(firstPrompt).toContain("effective provider permissions");
+  expect(firstPrompt).not.toContain("Leave Git pushes");
   expect(firstPrompt).not.toContain(privateSentinel);
   expect(firstPrompt).not.toContain(memorySentinel);
   expect(firstPrompt).not.toContain(teamTwoSentinel);

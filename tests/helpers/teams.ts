@@ -8,17 +8,27 @@ import type {
   TeamMessage,
   TeamSummary,
 } from "../../apps/core/teams/contracts";
+import { testProfileIds } from "./viber-fixtures";
 
 export type { TeamDetail, TeamMention, TeamMessage, TeamSummary };
 
+export const defaultTeamParticipantIds = [
+  testProfileIds.implementer,
+  testProfileIds.reviewer,
+] as const;
+
 export const saveTeam = async (
   rpc: Rpc,
-  input: Partial<Pick<TeamSummary, "name" | "description" | "logo">> & { id?: string } = {},
+  input: Partial<Pick<TeamSummary, "name" | "description" | "logo">> & {
+    id?: string;
+    participant_ids?: string[];
+  } = {},
 ) =>
   (await rpc.call("viber.team.save", {
     id: input.id ?? randomUUID(),
     name: input.name ?? "Team",
     description: input.description ?? "",
+    participant_ids: input.participant_ids ?? [...defaultTeamParticipantIds],
     logo: input.logo ?? null,
   })) as TeamSummary;
 

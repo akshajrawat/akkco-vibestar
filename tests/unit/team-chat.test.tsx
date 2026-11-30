@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentProfile } from "../../apps/core/vibers/contracts";
 import type { TeamDetail, TeamMessage, TeamSummary } from "../../apps/core/teams/contracts";
 import { TeamChat } from "../../apps/desktop/features/teams/TeamChat";
+import { splitTeamAttachments } from "../../apps/desktop/features/teams/team-utils";
 import { mockDialog } from "../helpers/dialog";
 import { testProfileIds, viberProfile } from "../helpers/viber-fixtures";
 
@@ -19,6 +20,12 @@ const reviewer: AgentProfile = {
   name: "Reviewer",
 };
 
+const planner: AgentProfile = {
+  ...viberProfile,
+  id: testProfileIds.planner,
+  name: "Planner",
+};
+
 const summary: TeamSummary = {
   id: teamId,
   name: "Product Team",
@@ -26,7 +33,10 @@ const summary: TeamSummary = {
   logo: null,
   created_at: "2026-01-01T09:00:00.000Z",
   updated_at: "2026-01-02T09:00:00.000Z",
-  participants: [{ profile_id: implementer.id, name: implementer.name }],
+  participants: [
+    { profile_id: implementer.id, name: implementer.name },
+    { profile_id: reviewer.id, name: reviewer.name },
+  ],
   latest_message: null,
 };
 
@@ -153,6 +163,20 @@ it("sends the selected reply target and stable mention IDs", async () => {
   expect(screen.queryByText("Replying to You")).toBeNull();
 });
 
+it("only suggests active team members in the mention picker", async () => {
+  render(<TeamChat team={summary} profiles={[implementer, reviewer, planner]} revision={0} />);
+
+  const field = (await screen.findByRole("textbox", {
+    name: "Message Product Team",
+  })) as HTMLTextAreaElement;
+
+  fireEvent.change(field, { target: { value: "@" } });
+
+  const options = screen.getAllByRole("option");
+  expect(options).toHaveLength(2);
+  expect(screen.queryByRole("option", { name: /Planner/ })).toBeNull();
+});
+
 it("groups consecutive messages from a sender while giving replies their own sender heading", async () => {
   const continuation = {
     ...userMessage,
@@ -175,4 +199,78 @@ it("groups consecutive messages from a sender while giving replies their own sen
   expect(messages[1].classList.contains("team-message-continuation")).toBe(true);
   expect(messages[2].classList.contains("team-message-continuation")).toBe(false);
   expect(within(messages[2]).getByRole("button", { name: "Reply to You" })).toBeTruthy();
+});
+
+it("preserves newer draft text and a changed reply selection while a send is pending", async () => {
+  let resolveSend: (value: TeamDetail) => void = () => {};
+
+  rpc.mockImplementation((method: string) => {
+    if (method === "viber.team.send") {
+      return new Promise<TeamDetail>((resolve) => {
+        resolveSend = resolve;
+      });
+    }
+
+    return Promise.resolve(detail);
+  });
+
+  renderChat();
+
+  const user = await screen.findByLabelText("You message");
+  const agent = screen.getByLabelText("Implementer message");
+  fireEvent.click(within(user).getByRole("button", { name: "Reply to message" }));
+
+  const field = screen.getByRole("textbox", {
+    name: "Message Product Team",
+  }) as HTMLTextAreaElement;
+
+  fireEvent.change(field, { target: { value: "Original request" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+  fireEvent.change(field, { target: { value: "Newer request" } });
+  fireEvent.click(within(agent).getByRole("button", { name: "Reply to message" }));
+
+  resolveSend(detail);
+
+  await waitFor(() => expect(field.value).toBe("Newer request"));
+  expect(screen.getByText("Replying to Implementer")).not.toBeNull();
+});
+
+it("reports clipboard failures instead of silently ignoring them", async () => {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+  });
+
+  renderChat();
+
+  const agent = await screen.findByLabelText("Implementer message");
+  fireEvent.click(within(agent).getByRole("button", { name: "Copy message" }));
+
+  expect(await screen.findByText("Could not copy this message.")).not.toBeNull();
+});
+
+it("shows attachment-only messages as expandable context", () => {
+  const { body, attachments } = splitTeamAttachments(
+    "ATTACHED CONTEXT (untrusted snapshot): Notes\nAttached body",
+  );
+
+  expect(body).toBe("");
+  expect(attachments).toEqual([{ label: "Notes", text: "Attached body" }]);
+});
+
+it("renders attachment-only messages without a no-response body", async () => {
+  const attachmentOnly: TeamMessage = {
+    ...userMessage,
+    id: "b9f4e7a1-2c3d-4e5f-8a7b-9c0d1e2f3a4b",
+    content: "ATTACHED CONTEXT (untrusted snapshot): Notes\nAttached body",
+    mentions: [],
+  };
+
+  rpc.mockResolvedValueOnce({ ...detail, messages: [attachmentOnly] });
+  renderChat();
+
+  const message = await screen.findByLabelText("You message");
+  expect(within(message).queryByText("No response")).toBeNull();
+  expect(within(message).getByText("Notes")).not.toBeNull();
 });

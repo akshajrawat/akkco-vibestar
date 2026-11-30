@@ -137,6 +137,7 @@
 .viber-create-overlay .viber-editor-content {
   @apply flex-1 overflow-y-auto px-5 pt-0 pb-3;
   scrollbar-gutter: stable both-edges;
+  scroll-padding-top: 3rem;
 }
 
 .viber-create-overlay .viber-editor-main {

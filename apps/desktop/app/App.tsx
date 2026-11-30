@@ -8,6 +8,7 @@ import type { WorkspaceTool } from "../lib/types";
 import { useProfiles } from "../features/vibers/useProfiles";
 import { ViberWelcome } from "../features/vibers/ViberWelcome";
 import { TeamChat } from "../features/teams/TeamChat";
+import { CreateTeamForm } from "../features/teams/CreateTeamForm";
 import { useTeams } from "../features/teams/useTeams";
 import type { TeamSummary } from "../../core/teams/contracts";
 import { CommandPalette } from "./CommandPalette";
@@ -118,6 +119,7 @@ export const App = () => {
         await window.vibestar.retryRuntime();
         await refresh();
         refreshProfiles();
+        refreshTeams();
       } else if (computerAvailable) {
         if (
           !computer.status?.reset_pending &&
@@ -139,6 +141,8 @@ export const App = () => {
 
   const [newProfile, setNewProfile] = useState<AgentProfile>();
   const [renameOnly, setRenameOnly] = useState(false);
+  const [editingTeam, setEditingTeam] = useState<TeamSummary>();
+  const [teamFormBusy, setTeamFormBusy] = useState(false);
   const [deleteProfile, setDeleteProfile] = useState<AgentProfile>();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -395,6 +399,7 @@ export const App = () => {
                   revision={revision}
                   membersOpen={membersOpen}
                   onActivity={setTeamActivity}
+                  onEditTeam={() => setEditingTeam(activeTeam)}
                   computerSupported={computerSupported}
                   computerStatus={computer.status}
                   computerReset={computer.reset}
@@ -459,6 +464,7 @@ export const App = () => {
           <CreateViberDialog
             key={newProfile.id}
             profile={newProfile}
+            profiles={profiles}
             renameOnly={renameOnly}
             close={() => {
               setNewProfile(undefined);
@@ -474,6 +480,48 @@ export const App = () => {
               openTeam(team);
             }}
           />
+        )}
+
+        {editingTeam && (
+          <WorkspaceOverlay
+            label="Edit Team"
+            className="viber-editor-overlay viber-create-overlay"
+            onClose={() => {
+              if (!teamFormBusy) {
+                setEditingTeam(undefined);
+              }
+            }}
+            dismissOnBackdrop
+          >
+            <header className="viber-editor-heading flex min-h-13 items-center shrink-0 gap-3">
+              <h2 className="text-[17px] tracking-[-0.02em]">Edit Team</h2>
+              <Button
+                className="ml-auto"
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={teamFormBusy}
+                onClick={() => setEditingTeam(undefined)}
+              >
+                Close
+              </Button>
+            </header>
+            <CreateTeamForm
+              key={editingTeam.id}
+              team={editingTeam}
+              profiles={profiles}
+              onPendingChange={setTeamFormBusy}
+              close={() => {
+                if (!teamFormBusy) {
+                  setEditingTeam(undefined);
+                }
+              }}
+              saved={() => {
+                refreshTeams();
+                setEditingTeam(undefined);
+              }}
+            />
+          </WorkspaceOverlay>
         )}
 
         {deleteProfile && (
@@ -528,9 +576,16 @@ export const App = () => {
               })),
               {
                 id: "computer",
-                label: "Computer",
-                detail: "Shared workspace desktop",
-                run: () => setComputerOpen(true),
+                label: activeTeam ? "Team members" : "Computer",
+                detail: activeTeam ? "Show members of the active team" : "Shared workspace desktop",
+                run: () => {
+                  if (activeTeam) {
+                    setComputerOpen(false);
+                    setMembersOpen(true);
+                  } else {
+                    setComputerOpen(true);
+                  }
+                },
               },
               {
                 id: "repositories",

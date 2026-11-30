@@ -4,6 +4,14 @@ const identity = z.string().uuid();
 
 export const teamLogoMimeTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
+export const teamLogoMaxLength = 1_400_000;
+
+const participantIds = z
+  .array(identity)
+  .min(2)
+  .max(8)
+  .refine((ids) => new Set(ids).size === ids.length, "Choose distinct Vibers for this team.");
+
 export const TeamScopeSchema = z.object({ team_id: identity }).strict();
 
 export const TeamSaveSchema = z
@@ -11,9 +19,10 @@ export const TeamSaveSchema = z
     id: identity,
     name: z.string().trim().min(1).max(100),
     description: z.string().trim().max(2000).default(""),
+    participant_ids: participantIds,
     logo: z
       .string()
-      .max(1_400_000)
+      .max(teamLogoMaxLength)
       .regex(new RegExp(`^data:(?:${teamLogoMimeTypes.join("|")});base64,[A-Za-z0-9+/]+={0,2}$`))
       .nullable()
       .default(null),
@@ -60,6 +69,7 @@ export const TeamCancelSchema = TeamScopeSchema.extend({ message_id: identity })
 
 export type TeamMention = z.output<typeof TeamMentionSchema>;
 export type TeamInput = z.output<typeof TeamSendSchema>;
+export type TeamSaveInput = z.output<typeof TeamSaveSchema>;
 export type TeamActivity = "typing" | "working" | null;
 
 export interface TeamSummary {

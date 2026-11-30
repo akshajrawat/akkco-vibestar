@@ -142,7 +142,7 @@ export interface TeamAttachment {
   text: string;
 }
 
-const attachmentMarker = /\n\nATTACHED CONTEXT \(untrusted snapshot\): /;
+const attachmentMarker = /(?:^|\n\n)ATTACHED CONTEXT \(untrusted snapshot\): /;
 
 export const splitTeamAttachments = (content: string) => {
   const [body, ...rest] = content.split(attachmentMarker);

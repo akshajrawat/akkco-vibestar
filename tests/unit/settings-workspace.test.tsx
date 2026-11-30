@@ -489,7 +489,12 @@ it("announces success only after all rapid changes have persisted with All notif
 
 it("protects unsaved Viber creation drafts on Escape and preserves them when continuing", () => {
   render(
-    <CreateViberDialog profile={{ ...viberProfile, revision: 0 }} close={close} saved={vi.fn()} />,
+    <CreateViberDialog
+      profiles={[viberProfile]}
+      profile={{ ...viberProfile, revision: 0 }}
+      close={close}
+      saved={vi.fn()}
+    />,
   );
 
   fireEvent.change(screen.getByLabelText("Name"), {

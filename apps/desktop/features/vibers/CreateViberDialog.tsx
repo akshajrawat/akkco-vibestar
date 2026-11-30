@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Shuffle, Users, X } from "lucide-react";
 
 import { pixelAppearance, randomAppearance } from "../../../core/vibers/appearance";
@@ -18,6 +18,7 @@ import { DiscardChangesDialog } from "../../components/ui/DiscardChangesDialog";
 
 export const CreateViberDialog = ({
   profile,
+  profiles,
   renameOnly = false,
   close,
   saved,
@@ -25,6 +26,7 @@ export const CreateViberDialog = ({
   initialTab = "viber",
 }: {
   profile: AgentProfile;
+  profiles: AgentProfile[];
   renameOnly?: boolean;
   close: () => void;
   saved: (profile: AgentProfile) => void;
@@ -37,7 +39,10 @@ export const CreateViberDialog = ({
   const [draft, setDraft] = useState(profile);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [teamSaving, setTeamSaving] = useState(false);
   const teamTab = !editing && !renameOnly && tab === "team";
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  const id = useId();
 
   const appearance = useMemo(
     () => pixelAppearance(draft.appearance, profile.id),
@@ -47,15 +52,23 @@ export const CreateViberDialog = ({
   const [confirmClose, setConfirmClose] = useState(false);
 
   const requestClose = () => {
-    if (busy) {
+    if (busy || teamSaving) {
       return;
     }
 
-    if (!teamTab && JSON.stringify(draft) !== JSON.stringify(profile)) {
+    if (JSON.stringify(draft) !== JSON.stringify(profile)) {
       setConfirmClose(true);
     } else {
       close();
     }
+  };
+
+  const selectTab = (value: "viber" | "team") => {
+    if (busy || teamSaving) {
+      return;
+    }
+
+    setTab(value);
   };
 
   return (
@@ -73,14 +86,40 @@ export const CreateViberDialog = ({
                 ["viber", "Viber"],
                 ["team", "Teams"],
               ] as const
-            ).map(([value, label]) => (
+            ).map(([value, label], index) => (
               <button
                 key={value}
+                ref={(element) => {
+                  tabs.current[index] = element;
+                }}
+                id={`${id}-tab-${value}`}
                 type="button"
                 role="tab"
                 aria-selected={tab === value}
+                aria-controls={`${id}-panel-${value}`}
+                tabIndex={tab === value ? 0 : -1}
                 className="create-tab"
-                onClick={() => setTab(value)}
+                disabled={busy || teamSaving}
+                onClick={() => selectTab(value)}
+                onKeyDown={(event) => {
+                  let next: number;
+                  if (event.key === "ArrowRight") {
+                    next = (index + 1) % 2;
+                  } else if (event.key === "ArrowLeft") {
+                    next = (index + 1) % 2;
+                  } else if (event.key === "Home") {
+                    next = 0;
+                  } else if (event.key === "End") {
+                    next = 1;
+                  } else {
+                    return;
+                  }
+
+                  event.preventDefault();
+                  const target = next === 0 ? "viber" : "team";
+                  selectTab(target);
+                  tabs.current[next]?.focus();
+                }}
               >
                 {value === "team" ? <Users size={14} aria-hidden="true" /> : null}
                 {label}
@@ -118,22 +157,34 @@ export const CreateViberDialog = ({
           variant="ghost"
           size="icon"
           aria-label={`Close ${(teamTab ? "Create Team" : title).toLowerCase()} dialog`}
-          disabled={busy}
+          disabled={busy || teamSaving}
           onClick={requestClose}
         >
           <X size={19} />
         </Button>
       </header>
       {teamTab ? (
-        <CreateTeamForm
-          close={requestClose}
-          saved={(team) => {
-            teamSaved?.(team);
-            close();
-          }}
-        />
+        <div
+          role="tabpanel"
+          id={`${id}-panel-team`}
+          aria-labelledby={`${id}-tab-team`}
+          className="contents"
+        >
+          <CreateTeamForm
+            profiles={profiles}
+            onPendingChange={setTeamSaving}
+            close={requestClose}
+            saved={(team) => {
+              teamSaved?.(team);
+              close();
+            }}
+          />
+        </div>
       ) : (
         <form
+          role="tabpanel"
+          id={`${id}-panel-viber`}
+          aria-labelledby={`${id}-tab-viber`}
           className="viber-profile-editor flex flex-col min-h-0"
           onSubmit={async (event) => {
             event.preventDefault();

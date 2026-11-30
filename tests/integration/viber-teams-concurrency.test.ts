@@ -111,27 +111,49 @@ it("shares the global execution slots with private Viber sessions", async () => 
     responses(detail).some((message) => message.status === "running"),
   );
 
+  await expect.poll(() => provider.requests.length).toBe(1);
+
   const session = (await rpc.call("viber.session.create", {
     request_id: randomUUID(),
     profile_id: implementer,
     selection,
   })) as { id: string };
 
-  await expect(
-    rpc.call("viber.session.send", {
+  const privateRequest = randomUUID();
+
+  await rpc.call("viber.session.send", {
+    session_id: session.id,
+    profile_id: implementer,
+    request_id: privateRequest,
+    content: "PRIVATE_TURN_SENTINEL",
+    history_ids: [],
+  });
+
+  const privateDetail = () =>
+    rpc.call("viber.session.detail", {
       session_id: session.id,
       profile_id: implementer,
-      request_id: randomUUID(),
-      content: "PRIVATE_TURN_SENTINEL",
-      history_ids: [],
-    }),
-  ).rejects.toThrow(/slots are occupied|busy/i);
+    }) as Promise<{ queued: boolean; messages: { id: string; status: string }[] }>;
+
+  expect(await privateDetail()).toMatchObject({
+    queued: true,
+    messages: [{ id: privateRequest, status: "pending" }],
+  });
+
+  expect(provider.requests).toHaveLength(1);
 
   const running = responses(await teamDetail(rpc, team.id)).find(
     (message) => message.status === "running",
   )!;
 
+  provider.mode = "success";
   await rpc.call("viber.team.cancel", { team_id: team.id, message_id: running.id });
+
+  await expect
+    .poll(async () => (await privateDetail()).messages[0]?.status, { timeout: 10000 })
+    .toBe("completed");
+
+  expect(provider.requests).toHaveLength(2);
 });
 
 it("runs each distinct team profile concurrently when slots allow", async () => {
@@ -200,6 +222,17 @@ it("requires a reply to the stopped turn before another potentially mutating tur
   const stopped = responses(running)[0];
   await rpc.call("viber.team.cancel", { team_id: team.id, message_id: stopped.id });
 
+  engine.db.run(
+    "DELETE FROM viber_team_threads WHERE team_id=? AND profile_id=?",
+    team.id,
+    implementer,
+  );
+
+  engine.db.run(
+    "UPDATE utility_runs SET pid=NULL,process_identity=NULL,conversation_id=NULL WHERE id=?",
+    stopped.run_id,
+  );
+
   provider.mode = "success";
   await sendTeamMessage(rpc, team.id, { content, mentions });
   const requiresRecovery = await waitForResponses(rpc, team.id, 2);
@@ -215,4 +248,40 @@ it("requires a reply to the stopped turn before another potentially mutating tur
   const recovered = await waitForResponses(rpc, team.id, 3);
   expect(responses(recovered).at(-1)?.status).toBe("completed");
   expect(provider.requests).toHaveLength(2);
+});
+
+it("updates team membership while unrelated Viber work is active", async () => {
+  provider.mode = "wait";
+  const team = await saveTeam(rpc, { name: "Editing Team" });
+
+  const session = (await rpc.call("viber.session.create", {
+    request_id: randomUUID(),
+    profile_id: implementer,
+    selection,
+  })) as { id: string };
+
+  await rpc.call("viber.session.send", {
+    session_id: session.id,
+    profile_id: implementer,
+    request_id: randomUUID(),
+    content: "UNRELATED_TURN_SENTINEL",
+    history_ids: [],
+  });
+
+  await expect.poll(() => provider.requests.length).toBe(1);
+
+  const updated = await saveTeam(rpc, {
+    id: team.id,
+    name: "Editing Team",
+    participant_ids: [implementer, testProfileIds.planner],
+  });
+
+  expect(updated.participants.map(({ profile_id }) => profile_id).sort()).toEqual(
+    [implementer, testProfileIds.planner].sort(),
+  );
+
+  await rpc.call("viber.session.cancel", {
+    session_id: session.id,
+    profile_id: implementer,
+  });
 });

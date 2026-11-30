@@ -31,7 +31,7 @@ export const callViberTeams = async (
 
     case "viber.team.save": {
       engine.assertAvailable();
-      const team = teams.store.save(TeamSaveSchema.parse(raw));
+      const team = await teams.save(TeamSaveSchema.parse(raw));
       engine.changed(team.id);
       return team;
     }

@@ -248,17 +248,17 @@ flowchart LR
 ```mermaid
 flowchart LR
     Sidebar["Sidebar · Pinned Vibers / Vibers / Teams"] --> Team["Team chat"]
-    Create["Create · Viber / Teams"] --> Team
-    Team --> Send["Message · mentions · reply"]
+    Create["Create / Edit Team"] --> Members["Select 2–8 active Vibers"]
+    Members --> Team
+    Team --> Send["Group message · multiple member mentions · reply"]
     Send --> History[("Shared message history")]
-    Send --> Participants["Participant avatars"]
-    Send --> Queue["Mentioned Vibers · shared execution slots"]
+    Queue["Each mentioned member · shared execution slots"] --> Runner["Existing agent runner"]
+    Send --> Queue
     History --> Context["Team context · unseen messages · referenced reply"]
-    Queue --> Runner["Existing agent runner"]
     Context --> Runner
     Runner <--> Threads[("Provider threads per team and Viber")]
     Runner --> Response["Streamed response · reply to triggering message"]
     Response --> History
     Runner --> Activity["Header activity and member status"]
-    Participants --> Computer["Expandable member Computer panel"]
+    Team --> Panel["Member panel · Edit Team · expandable Computer panel"]
 ```

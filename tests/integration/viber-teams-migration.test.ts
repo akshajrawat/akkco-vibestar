@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
@@ -8,7 +8,7 @@ import { afterEach, expect, it } from "vitest";
 import { Engine } from "../../apps/core/execution/engine";
 import { VIBESTAR_DB_NAME } from "../../apps/core/storage/contracts";
 import { baselineSchema } from "../../apps/core/storage/schema";
-import { viberProfile } from "../helpers/viber-fixtures";
+import { viberProfile, createTestProfiles, testProfileIds } from "../helpers/viber-fixtures";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const legacyVersions = [0, 45, 46, 47, 48, 49];
@@ -150,6 +150,23 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
 
   const engine = await Engine.create(root);
 
+  const backupPath = `${path}.before-teams-draft`;
+  expect((await lstat(backupPath)).mode & 0o777).toBe(0o600);
+  const backup = new BetterSqlite3(backupPath, { readonly: true, fileMustExist: true });
+  try {
+    expect(backup.pragma("quick_check", { simple: true })).toBe("ok");
+
+    expect(backup.prepare("SELECT profile_id FROM viber_team_members").all()).toEqual([
+      { profile_id: viberProfile.id },
+    ]);
+
+    expect(backup.prepare("SELECT context_snapshot FROM viber_team_handoffs").all()).toEqual([
+      { context_snapshot: "PRIVATE_HANDOFF_SENTINEL" },
+    ]);
+  } finally {
+    backup.close();
+  }
+
   try {
     expect(engine.db.all("SELECT version FROM schema_migrations")).toEqual([{ version: 0 }]);
 
@@ -190,6 +207,8 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
   } finally {
     await engine.close();
   }
+
+  expect((await lstat(backupPath)).size).toBeGreaterThan(0);
 });
 
 it("adds current team tables to a draft schema-0 database that has no team data", async () => {
@@ -217,12 +236,26 @@ it("adds current team tables to a draft schema-0 database that has no team data"
     ]);
 
     expect(engine.teams.store.list()).toEqual([]);
+    createTestProfiles(engine.db);
 
     const id = randomUUID();
 
     expect(
-      engine.teams.store.save({ id, name: "Fresh Team", description: "", logo: null }),
-    ).toMatchObject({ id, name: "Fresh Team", participants: [] });
+      engine.teams.store.save({
+        id,
+        name: "Fresh Team",
+        description: "",
+        participant_ids: [testProfileIds.implementer, testProfileIds.reviewer],
+        logo: null,
+      }),
+    ).toMatchObject({
+      id,
+      name: "Fresh Team",
+      participants: [
+        { profile_id: testProfileIds.implementer, name: "Implementer" },
+        { profile_id: testProfileIds.reviewer, name: "Reviewer" },
+      ],
+    });
 
     expect(engine.db.all("PRAGMA foreign_key_check")).toEqual([]);
   } finally {

@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { z } from "zod";
 
 import { AdeError, now } from "../domain";
 import type { AgentExecution } from "../execution/contracts";
@@ -7,10 +6,27 @@ import { redact } from "../execution/runtime/process";
 import type { Database } from "../storage/database";
 import { ViberWorkspaceSchema, type AgentProfile, type ViberWorkspace } from "../vibers/contracts";
 import { threadConfiguration, ViberStore } from "../vibers/store";
-import type { TeamDetail, TeamInput, TeamMessage, TeamSaveSchema, TeamSummary } from "./contracts";
+import type { TeamDetail, TeamInput, TeamMessage, TeamSaveInput, TeamSummary } from "./contracts";
 import { streamedTeamResponse } from "./context";
 
 type TeamRecord = Omit<TeamSummary, "participants" | "latest_message">;
+
+const newWorkspace = (timestamp: string): ViberWorkspace => ({
+  id: randomUUID(),
+  repo_id: null,
+  workspace_kind: "managed",
+  kind: "general",
+  goal: "Viber team conversation",
+  branch_name: "",
+  base_branch: "",
+  base_commit_sha: "",
+  worktree_path: "",
+  created_at: timestamp,
+  updated_at: timestamp,
+  status: "not_started",
+  stage: 0,
+  error: null,
+});
 
 type MessageRecord = Omit<TeamMessage, "mentions" | "activity"> & {
   mentions: string;
@@ -70,23 +86,66 @@ export class TeamStore {
       )[0] ?? null,
   });
 
-  save = ({ id, name, description, logo }: z.output<typeof TeamSaveSchema>) => {
-    const timestamp = now();
+  save = (input: TeamSaveInput) =>
+    this.db.transaction(() => {
+      const { id, name, description, logo, participant_ids } = input;
+      const timestamp = now();
+      const selected = new Set(participant_ids);
 
-    this.db.run(
-      `INSERT INTO viber_teams(id,name,description,logo,created_at,updated_at) VALUES(?,?,?,?,?,?)
-       ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
-         logo=excluded.logo,updated_at=excluded.updated_at`,
-      id,
-      name,
-      description,
-      logo,
-      timestamp,
-      timestamp,
-    );
+      if (participant_ids.length < 2 || participant_ids.length > 8) {
+        throw new AdeError("invalid_input", "Select 2 to 8 Vibers for this team.");
+      }
 
-    return this.get(id);
-  };
+      if (selected.size !== participant_ids.length) {
+        throw new AdeError("invalid_input", "Choose distinct Vibers for this team.");
+      }
+
+      this.assertProfiles(participant_ids);
+
+      this.db.run(
+        `INSERT INTO viber_teams(id,name,description,logo,created_at,updated_at) VALUES(?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
+           logo=excluded.logo,updated_at=excluded.updated_at`,
+        id,
+        name,
+        description,
+        logo,
+        timestamp,
+        timestamp,
+      );
+
+      const existing = new Set(
+        this.db
+          .all<{ profile_id: string }>(
+            "SELECT profile_id FROM viber_team_participants WHERE team_id=?",
+            id,
+          )
+          .map(({ profile_id }) => profile_id),
+      );
+
+      for (const profileId of selected) {
+        if (!existing.has(profileId)) {
+          this.db.run(
+            "INSERT INTO viber_team_participants(team_id,profile_id,workspace) VALUES(?,?,?)",
+            id,
+            profileId,
+            JSON.stringify(newWorkspace(timestamp)),
+          );
+        }
+      }
+
+      for (const profileId of existing) {
+        if (!selected.has(profileId)) {
+          this.db.run(
+            "DELETE FROM viber_team_participants WHERE team_id=? AND profile_id=?",
+            id,
+            profileId,
+          );
+        }
+      }
+
+      return this.get(id);
+    });
 
   message = (teamId: string, messageId: string) => {
     const row = this.db.all<MessageRecord>(
@@ -174,6 +233,28 @@ export class TeamStore {
     return this.profiles.profile(id);
   };
 
+  assertProfiles = (ids: string[]) => {
+    for (const id of ids) {
+      const retired = this.db.all(
+        "SELECT 1 FROM retired_viber_profiles WHERE profile_id=?",
+        id,
+      ).length;
+
+      let exists = true;
+      if (!retired) {
+        try {
+          this.profiles.profile(id);
+        } catch {
+          exists = false;
+        }
+      }
+
+      if (retired || !exists) {
+        throw new AdeError("invalid_input", "Select active Vibers for this team.");
+      }
+    }
+  };
+
   private nextPublication = () =>
     this.db.all<{ next: number }>(
       "SELECT COALESCE(MAX(published_order),0)+1 AS next FROM viber_team_messages",
@@ -202,25 +283,69 @@ export class TeamStore {
         this.message(team_id, reply_to_id);
       }
 
-      const profiles = Array.from(
-        new Set(mentions.map(({ profile_id }) => profile_id)),
-        this.profile,
+      const memberIds = new Set(
+        this.db
+          .all<{ profile_id: string }>(
+            "SELECT profile_id FROM viber_team_participants WHERE team_id=?",
+            team_id,
+          )
+          .map(({ profile_id }) => profile_id),
       );
 
-      const timestamp = now();
-      const visibleContent = redact(content);
+      const distinctIds = [...new Set(mentions.map(({ profile_id }) => profile_id))];
 
-      // Redaction can change character positions. Preserve spans only when they still match.
-      const visibleMentions =
-        visibleContent === content
-          ? mentions
-          : mentions.flatMap((mention) => {
-              const start = redact(content.slice(0, mention.start)).length;
-              const text = content.slice(mention.start, mention.end);
-              return visibleContent.slice(start, start + text.length) === text
-                ? [{ ...mention, start, end: start + text.length }]
-                : [];
-            });
+      if (distinctIds.length > 8) {
+        throw new AdeError("invalid_input", "You can mention up to 8 team members.");
+      }
+
+      const profiles = distinctIds.map((profileId) => {
+        const retired = this.db.all(
+          "SELECT 1 FROM retired_viber_profiles WHERE profile_id=?",
+          profileId,
+        ).length;
+
+        if (!memberIds.has(profileId) || retired) {
+          throw new AdeError(
+            "invalid_input",
+            "Mentions must refer to active members of this team.",
+          );
+        }
+
+        return this.profiles.profile(profileId);
+      });
+
+      const timestamp = now();
+      const redacted = redact(content);
+      let visibleContent = redacted;
+      let visibleMentions = mentions;
+
+      if (redacted !== content) {
+        let cursor = 0;
+        let visible = "";
+        const adjusted: TeamMessage["mentions"] = [];
+
+        for (const mention of mentions) {
+          if (mention.start < cursor) {
+            continue;
+          }
+
+          visible += redact(content.slice(cursor, mention.start));
+          const text = content.slice(mention.start, mention.end);
+          const rendered = redact(text);
+          const start = visible.length;
+          visible += rendered;
+
+          if (rendered === text) {
+            adjusted.push({ ...mention, start, end: start + text.length });
+          }
+
+          cursor = mention.end;
+        }
+
+        visible += redact(content.slice(cursor));
+        visibleContent = visible;
+        visibleMentions = adjusted;
+      }
 
       this.db.run(
         `INSERT INTO viber_team_messages(id,team_id,sender_name,content,reply_to_id,mentions,request_fingerprint,status,created_at,published_order)
@@ -236,30 +361,6 @@ export class TeamStore {
       );
 
       const replies = profiles.map((profile) => {
-        const workspace: ViberWorkspace = {
-          id: randomUUID(),
-          repo_id: null,
-          workspace_kind: "managed",
-          kind: "general",
-          goal: "Viber team conversation",
-          branch_name: "",
-          base_branch: "",
-          base_commit_sha: "",
-          worktree_path: "",
-          created_at: timestamp,
-          updated_at: timestamp,
-          status: "not_started",
-          stage: 0,
-          error: null,
-        };
-
-        this.db.run(
-          "INSERT INTO viber_team_participants(team_id,profile_id,workspace) VALUES(?,?,?) ON CONFLICT(team_id,profile_id) DO NOTHING",
-          team_id,
-          profile.id,
-          JSON.stringify(workspace),
-        );
-
         const id = randomUUID();
 
         this.db.run(
@@ -308,6 +409,15 @@ export class TeamStore {
       profileId ?? null,
     );
 
+  active = (teamId: string, profileId?: string) =>
+    this.db.all(
+      `SELECT 1 FROM viber_team_messages WHERE team_id=? AND status IN ('queued','running')
+         AND (? IS NULL OR profile_id=?) LIMIT 1`,
+      teamId,
+      profileId ?? null,
+      profileId ?? null,
+    ).length > 0;
+
   workspace = (teamId: string, profileId: string) => {
     const participant = this.participants(teamId, profileId)[0];
     if (!participant) {
@@ -325,10 +435,25 @@ export class TeamStore {
       profileId,
     );
 
+  markInvocation = (teamId: string, messageId: string) => {
+    const result = this.db.run(
+      `UPDATE utility_runs SET execution=json_set(COALESCE(execution,'{}'),'$.invocation_started',1)
+       WHERE id=(SELECT run_id FROM viber_team_messages WHERE team_id=? AND id=? AND status='running')`,
+      teamId,
+      messageId,
+    );
+
+    if (!result.changes) {
+      throw new AdeError("isolation", "The execution does not own the team reply.");
+    }
+  };
+
   uncertainWrite = (teamId: string, profileId: string) => {
     const previous = this.db.all<Pick<TeamMessage, "id" | "status">>(
       `SELECT m.id,m.status FROM viber_team_messages m JOIN utility_runs r ON r.id=m.run_id
-       WHERE m.team_id=? AND m.profile_id=? AND (r.pid IS NOT NULL OR r.conversation_id IS NOT NULL)
+       WHERE m.team_id=? AND m.profile_id=?
+         AND (r.pid IS NOT NULL OR r.conversation_id IS NOT NULL
+           OR json_extract(r.execution,'$.invocation_started')=1)
          AND json_extract(r.execution,'$.configuration.access')='workspace-write'
        ORDER BY r.rowid DESC LIMIT 1`,
       teamId,

@@ -144,7 +144,7 @@ export const TitleBar = ({
         <button
           type="button"
           className={`titlebar-computer w-12 h-full grid place-items-center shrink-0 ml-auto p-0 [border:0] [border-radius:0] cursor-pointer ${computerOpen ? "bg-surface-hover text-foreground" : "bg-transparent text-ink-secondary"}`}
-          aria-label="Computer"
+          aria-label={team ? "Team members" : "Computer"}
           aria-expanded={computerOpen}
           aria-controls={
             computerOpen ? (team ? "team-members-panel" : "computer-panel") : undefined
