@@ -1,3 +1,47 @@
+export const viberSchedulesSchema = `
+CREATE TABLE IF NOT EXISTS viber_schedules(
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
+  name TEXT NOT NULL,
+  instructions TEXT NOT NULL,
+  task TEXT NOT NULL CHECK(json_valid(task)),
+  cadence TEXT NOT NULL CHECK(json_valid(cadence)),
+  timezone TEXT NOT NULL DEFAULT 'UTC',
+  claim TEXT,
+  next_run_at INTEGER,
+  status TEXT NOT NULL CHECK(status IN ('pending','active','blocked_sign_in','retrying','paused','completed','cancelled')),
+  revision INTEGER NOT NULL DEFAULT 0,
+  last_run_at INTEGER,
+  last_result TEXT,
+  cursor TEXT CHECK(cursor IS NULL OR json_valid(cursor)),
+  error TEXT,
+  CHECK((next_run_at IS NULL) = (status IN ('paused','completed','cancelled')))
+);
+CREATE TABLE IF NOT EXISTS viber_schedule_runs(
+  id TEXT PRIMARY KEY,
+  schedule_id TEXT NOT NULL REFERENCES viber_schedules(id) ON DELETE CASCADE,
+  profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  status TEXT NOT NULL,
+  result TEXT
+);
+CREATE INDEX IF NOT EXISTS viber_schedule_run_profile ON viber_schedule_runs(profile_id,started_at);
+CREATE TABLE IF NOT EXISTS viber_user_actions(
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES viber_sessions(id) ON DELETE CASCADE,
+  schedule_id TEXT REFERENCES viber_schedules(id) ON DELETE CASCADE,
+  hostname TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  ready INTEGER NOT NULL,
+  resolved INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS viber_user_action_session ON viber_user_actions(session_id, resolved);
+CREATE TABLE IF NOT EXISTS viber_sign_in_tabs(tab TEXT PRIMARY KEY);
+CREATE INDEX IF NOT EXISTS viber_schedule_profile ON viber_schedules(profile_id);
+CREATE INDEX IF NOT EXISTS viber_schedule_due ON viber_schedules(next_run_at) WHERE next_run_at IS NOT NULL;
+`;
+
 export const sharedComputerSchema = `
 CREATE TABLE IF NOT EXISTS shared_computer(
   singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -137,7 +181,8 @@ CREATE TABLE viber_messages(
   configuration TEXT CHECK(configuration IS NULL OR json_valid(configuration)),
   created_at TEXT NOT NULL,
   error TEXT,
-  effects TEXT NOT NULL DEFAULT 'possible' CHECK(effects IN ('none','possible'))
+  effects TEXT NOT NULL DEFAULT 'possible' CHECK(effects IN ('none','possible')),
+  timeline_kind TEXT CHECK(timeline_kind IN ('schedule_chat','schedule_notification'))
 );
 
 CREATE UNIQUE INDEX viber_pending_message ON viber_messages(session_id) WHERE status='pending';
@@ -230,4 +275,5 @@ CREATE TABLE viber_memory_private_runs(
   run_id TEXT PRIMARY KEY REFERENCES utility_runs(id) ON DELETE CASCADE
 );
 ${sharedComputerSchema}
+${viberSchedulesSchema}
 `;

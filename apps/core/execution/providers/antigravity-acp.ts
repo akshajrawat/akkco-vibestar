@@ -2,7 +2,13 @@ import { dirname } from "node:path";
 import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
 import { AdeError, type NormalizedEvent } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
-import { object, parseLine, withMemoryReference, type AgentRunRequest } from "./contracts";
+import {
+  object,
+  parseLine,
+  withMemoryReference,
+  withSystemInstructions,
+  type AgentRunRequest,
+} from "./contracts";
 
 export const antigravitySharedDirectories = (
   request: Pick<AgentRunRequest, "sharedComputer" | "access">,
@@ -168,6 +174,39 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
         return;
       }
 
+      if (
+        response.id != null &&
+        response.method === "session/request_permission" &&
+        matchesActiveSession(response)
+      ) {
+        const params = object(response.params);
+        const call = object(params.toolCall);
+        const name = call.name ?? tools.get(call.toolCallId)?.name ?? call.title;
+
+        const registered = request.nativeToolNames?.some(
+          (toolName) => name === `mcp_vibestar_${toolName}`,
+        );
+
+        const options = Array.isArray(params.options) ? params.options.map(object) : [];
+
+        const allowed = registered
+          ? options.find(({ kind }) => kind === "allow_once")?.optionId
+          : undefined;
+
+        send({
+          jsonrpc: "2.0",
+          id: response.id,
+          result: {
+            outcome:
+              typeof allowed === "string"
+                ? { outcome: "selected", optionId: allowed }
+                : { outcome: "cancelled" },
+          },
+        });
+
+        return;
+      }
+
       // Actively reject any out-of-band server request (e.g. permission escalation or interactive forms)
       // so the ACP server does not hang waiting for user interaction.
       if (response.id != null && typeof response.method === "string") {
@@ -220,7 +259,9 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
           params: {
             ...(threadId ? { sessionId: threadId } : {}),
             cwd: request.cwd,
-            mcpServers: [],
+            mcpServers: request.nativeTools
+              ? [{ name: "vibestar", ...request.nativeTools, env: [] }]
+              : [],
           },
         });
 
@@ -234,7 +275,7 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
           : request.memory;
 
         const promptText = withMemoryReference({
-          prompt: request.prompt,
+          prompt: withSystemInstructions(request.prompt, request.systemInstructions),
           memory,
         });
 
@@ -255,9 +296,11 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
       if (isSessionReply(response)) {
         threadId = sessionIdentity(response);
 
-        // Apply scoped permission mode: accept-edits for workspace-write, plan for read-only
+        // Native turns use the scoped permission rules mounted by the execution sandbox.
         phase = "setting_mode";
-        const modeId = request.access === "workspace-write" ? "accept-edits" : "plan";
+
+        const modeId =
+          request.nativeTools || request.access === "workspace-write" ? "accept-edits" : "plan";
 
         send({
           jsonrpc: "2.0",
@@ -432,7 +475,12 @@ export const antigravityAcpNormalize = (
 
     if ((type === "tool_call" || type === "tool_call_update") && update.toolCallId != null) {
       const prior = tools.get(update.toolCallId);
-      const classification = { name: update.name ?? prior?.name, kind: update.kind ?? prior?.kind };
+
+      const classification = {
+        name: update.name ?? prior?.name ?? update.title,
+        kind: update.kind ?? prior?.kind,
+      };
+
       tools.set(update.toolCallId, classification);
       update = { ...update, ...classification };
     }

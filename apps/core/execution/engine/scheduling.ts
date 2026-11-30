@@ -1,9 +1,22 @@
 import { AdeError, type ActivityBlocker } from "../../domain";
 import type { Engine } from "../engine";
+import { redact } from "../runtime/process";
 import type { ExecutionState } from "./state";
+
+/** A resource that admits one execution at a time, such as Shared Computer. */
+export interface ExecutionResource {
+  id: string;
+  ready: () => boolean;
+  /** Claims the resource synchronously; throws busy while another owner holds it. */
+  reserve?: () => () => void;
+}
 
 /** Owns shared execution slots and maintenance leases; every writer observes the same state. */
 export class EngineScheduling {
+  private readonly waiting = new Map<string, { start: () => void; cancel: () => void }>();
+
+  private readonly resourceOwners = new Map<string, string>();
+
   constructor(
     private readonly host: Pick<Engine, "changed" | "db">,
     private readonly state: ExecutionState,
@@ -26,8 +39,8 @@ export class EngineScheduling {
     return result;
   };
 
-  withStorageMaintenance = async <T>(operation: () => Promise<T>) => {
-    const blockers = this.cleanupBlockers();
+  withStorageMaintenance = async <T>(operation: () => Promise<T>, drainingSignal?: AbortSignal) => {
+    const blockers = this.cleanupBlockers(undefined, drainingSignal);
     if (blockers.length) {
       throw new AdeError("busy", "Storage cleanup is waiting for active operations to finish.", {
         blockers,
@@ -43,14 +56,27 @@ export class EngineScheduling {
     }
   };
 
-  cleanupBlockers = (idFilter?: string): ActivityBlocker[] => {
+  cleanupBlockers = (idFilter?: string, drainingSignal?: AbortSignal): ActivityBlocker[] => {
     const blockers: ActivityBlocker[] = [];
 
     for (const [id, activity] of this.state.active) {
+      if (activity.signal === drainingSignal) {
+        continue;
+      }
+
       blockers.push({
         id: `run:${id}`,
         kind: "viber",
         label: activity.purpose ? `${activity.purpose} is running` : `${id} is running`,
+        stoppable: true,
+      });
+    }
+
+    for (const id of this.waiting.keys()) {
+      blockers.push({
+        id: `run:${id}`,
+        kind: "viber",
+        label: "Viber message waiting to run",
         stoppable: true,
       });
     }
@@ -101,6 +127,12 @@ export class EngineScheduling {
   stopActivity = async (id: string) => {
     if (id.startsWith("run:")) {
       const key = id.slice(4);
+      const waiting = this.waiting.get(key);
+      if (waiting) {
+        waiting.cancel();
+        return;
+      }
+
       const active = this.state.active.get(key);
       if (active) {
         active.controller.abort();
@@ -120,16 +152,99 @@ export class EngineScheduling {
     }
   };
 
+  private available = (key: string) =>
+    !this.state.active.has(key) && this.state.active.size < this.host.db.settings().concurrency;
+
+  private resourceReady = (resource?: ExecutionResource) =>
+    !resource || (resource.ready() && !this.resourceOwners.has(resource.id));
+
   assertExecutionSlot = (key: string) => {
     this.assertAvailable();
-    if (
-      this.state.active.has(key) ||
-      this.state.active.size >= this.host.db.settings().concurrency
-    ) {
-      throw new AdeError(
-        "busy",
-        "The configured execution slots are occupied. Retry this action explicitly when a slot is available.",
-      );
+    if (!this.available(key)) {
+      throw new AdeError("busy", "All execution slots are occupied.");
+    }
+  };
+
+  queueExecution = async <T>(
+    key: string,
+    purpose: string,
+    signal: AbortSignal,
+    run: (signal: AbortSignal) => Promise<T>,
+    resource?: ExecutionResource,
+  ) => {
+    this.assertAvailable();
+    signal.throwIfAborted();
+    if (this.waiting.has(key)) {
+      throw new AdeError("busy", "This Viber already has a message waiting to run.");
+    }
+
+    this.startWaiting();
+    const started = this.tryExecutionSlot(key, purpose, signal, run, resource);
+    if (started) {
+      return started;
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const remove = () => {
+        this.waiting.delete(key);
+        signal.removeEventListener("abort", cancel);
+      };
+
+      const cancel = () => {
+        remove();
+        reject(new AdeError("cancelled", "The queued message was stopped."));
+        this.host.changed();
+      };
+
+      this.waiting.set(key, {
+        cancel,
+        start: () => {
+          let started: Promise<T> | undefined;
+          try {
+            started = this.tryExecutionSlot(key, purpose, signal, run, resource);
+          } catch (error) {
+            remove();
+            reject(error);
+            return;
+          }
+
+          if (!started) {
+            return;
+          }
+
+          remove();
+          void started.then(resolve, reject);
+        },
+      });
+
+      signal.addEventListener("abort", cancel, { once: true });
+      this.host.changed();
+    });
+  };
+
+  isQueued = (key: string) => this.waiting.has(key);
+
+  startWaiting = () => {
+    if (this.state.closed || this.state.maintenance || !this.waiting.size) {
+      return;
+    }
+
+    let concurrency: number;
+    try {
+      ({ concurrency } = this.host.db.settings());
+    } catch (error) {
+      process.stderr.write(`Could not start queued Viber turns: ${redact(String(error))}\n`);
+      return;
+    }
+
+    for (const [key, waiting] of this.waiting) {
+      if (this.state.active.size >= concurrency) {
+        break;
+      }
+
+      if (!this.state.active.has(key)) {
+        waiting.start();
+      }
     }
   };
 
@@ -140,6 +255,47 @@ export class EngineScheduling {
     run: (signal: AbortSignal) => Promise<T>,
   ) => {
     this.assertExecutionSlot(key);
+    return this.startExecutionSlot(key, purpose, signal, run);
+  };
+
+  /** Admits and reserves synchronously so no lifecycle work can race the queued turn. */
+  private tryExecutionSlot = <T>(
+    key: string,
+    purpose: string,
+    signal: AbortSignal,
+    run: (signal: AbortSignal) => Promise<T>,
+    resource?: ExecutionResource,
+  ) => {
+    this.assertAvailable();
+    signal.throwIfAborted();
+    if (!this.available(key) || !this.resourceReady(resource)) {
+      return undefined;
+    }
+
+    let release: (() => void) | undefined;
+    if (resource?.reserve) {
+      try {
+        release = resource.reserve();
+      } catch (error) {
+        if (error instanceof AdeError && error.kind === "busy") {
+          return undefined;
+        }
+
+        throw error;
+      }
+    }
+
+    return this.startExecutionSlot(key, purpose, signal, run, resource, release);
+  };
+
+  private startExecutionSlot = <T>(
+    key: string,
+    purpose: string,
+    signal: AbortSignal,
+    run: (signal: AbortSignal) => Promise<T>,
+    resource?: ExecutionResource,
+    release?: () => void,
+  ) => {
     const controller = new AbortController();
     const result = Promise.resolve().then(() => run(AbortSignal.any([signal, controller.signal])));
 
@@ -150,14 +306,26 @@ export class EngineScheduling {
       )
       .finally(() => {
         this.state.active.delete(key);
+        if (resource && this.resourceOwners.get(resource.id) === key) {
+          this.resourceOwners.delete(resource.id);
+        }
+
+        release?.();
+        this.startWaiting();
         this.host.changed();
       });
 
-    this.state.active.set(key, { controller, promise, purpose });
-    try {
-      return await result;
-    } finally {
-      await promise;
+    this.state.active.set(key, { controller, signal, promise, purpose });
+    if (resource) {
+      this.resourceOwners.set(resource.id, key);
     }
+
+    return (async () => {
+      try {
+        return await result;
+      } finally {
+        await promise;
+      }
+    })();
   };
 }

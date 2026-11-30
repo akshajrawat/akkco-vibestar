@@ -6,6 +6,7 @@ export class ExecutionState {
     string,
     {
       controller: AbortController;
+      signal: AbortSignal;
       promise: Promise<void>;
       sessionId?: string;
       purpose?: string;

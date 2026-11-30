@@ -228,3 +228,25 @@ it("resumes only the explicit Antigravity conversation identity supplied by the 
   expect(agy.invocation(request).args).not.toContain("--json-schema");
   expect(agy.invocation(request).args).not.toContain("--continue");
 });
+
+it("configures scheduled Codex turns with scoped native tools and without shell", () => {
+  const invocation = codex.invocation({
+    runId: "scheduled",
+    cwd: "/worktree",
+    stage: 0,
+    access: "read-only",
+    config: { model: "chosen", effort: "high", timeout_secs: 60 },
+    prompt: "Check the target",
+    schemaPath: "/schema.json",
+    schema: {},
+    background: true,
+    conversation: {},
+    nativeTools: { command: "node", args: ["/tmp/stdio.cjs", "/tmp/tool.sock"] },
+  });
+
+  expect(invocation).toMatchObject({ isolateProviderConfig: true });
+  expect(invocation.args).toContain("features.shell_tool=false");
+  expect(invocation.args).toContain("features.unified_exec=false");
+  expect(invocation.args.join(" ")).toContain("mcp_servers.vibestar.command=");
+  expect(invocation.args.join(" ")).toMatch(/mcp_servers\.vibestar\.args=.*\/tmp\/tool\.sock/);
+});

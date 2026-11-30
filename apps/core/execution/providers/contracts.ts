@@ -4,6 +4,15 @@ import type { NormalizedEvent, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
+export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
+
+export interface NativeToolAttachment {
+  directory: string;
+  names: string[];
+  socket: string;
+  server: { command: string; args: string[] };
+}
+
 export const VerificationCheckSchema = z
   .object({
     name: z.string().min(1).max(1000),
@@ -72,6 +81,10 @@ export interface AgentRunRequest {
   prompt: string;
   memory?: string[];
   schemaPath: string;
+  nativeTools?: NativeToolAttachment["server"];
+  nativeToolNames?: readonly string[];
+  systemInstructions?: string;
+  background?: boolean;
   schema: Record<string, unknown>;
   workspaceType?: "task" | "utility";
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };
@@ -89,6 +102,9 @@ export interface AgentRunRequest {
     onInjected?: (threadId: string) => void;
   };
 }
+
+export const withSystemInstructions = (prompt: string, instructions?: string) =>
+  instructions ? `${instructions}\n\n${prompt}` : prompt;
 
 export const withMemoryReference = ({
   prompt,

@@ -31,7 +31,7 @@ export const callProfiles = async (
         throw new AdeError("not_found", "Select an active Viber profile.");
       }
 
-      await engine.withStorageMaintenance(async () => {
+      await engine.withProfileStorageMaintenance(input.profile_id, async () => {
         for (const session of engine.viberSessions.store.list(input.profile_id)) {
           const row = engine.db.all<{ workspace: string | null }>(
             "SELECT workspace FROM viber_sessions WHERE id=?",
@@ -60,6 +60,8 @@ export const callProfiles = async (
         }
 
         engine.db.transaction(() => {
+          engine.schedules.cancelForProfile(input.profile_id);
+
           engine.db.run(
             "INSERT OR IGNORE INTO retired_viber_profiles(profile_id) VALUES(?)",
             input.profile_id,
@@ -73,6 +75,7 @@ export const callProfiles = async (
           );
         });
 
+        engine.viberSessions.userActions.reconcile();
         engine.changed();
       });
 

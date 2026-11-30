@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { defaultSettings } from "../../apps/core/domain";
+import type { ViberMessage } from "../../apps/core/vibers/contracts";
 import { ViberSessionChat } from "../../apps/desktop/features/vibers/ViberSessionChat";
 import { viberProfile } from "../helpers/viber-fixtures";
 import { mockDialog } from "../helpers/dialog";
@@ -326,7 +327,10 @@ it("disables overlapping turns, shows interrupted errors and stops only the curr
 it("waits for explicit Continue and recovery confirmation after stopping a file-changing turn", async () => {
   const turnId: string = crypto.randomUUID();
 
-  const turn = {
+  const turn: Pick<
+    ViberMessage,
+    "id" | "role" | "content" | "created_at" | "status" | "local_schedule"
+  > = {
     id: turnId,
     role: "user",
     content: "Edit the fixture workspace",
@@ -342,7 +346,24 @@ it("waits for explicit Continue and recovery confirmation after stopping a file-
       detail = {
         ...detail,
         recovery_required: true,
-        messages: [{ ...turn, status: "cancelled" }],
+        messages: [
+          { ...turn, status: "cancelled" },
+          {
+            ...turn,
+            id: crypto.randomUUID(),
+            local_schedule: true,
+            status: "completed",
+            content: "List my schedules",
+          },
+          {
+            ...turn,
+            id: crypto.randomUUID(),
+            local_schedule: true,
+            status: "completed",
+            role: "assistant",
+            content: "Scheduled reminder",
+          },
+        ],
       };
     }
 
@@ -359,6 +380,7 @@ it("waits for explicit Continue and recovery confirmation after stopping a file-
   fireEvent.click(await screen.findByRole("button", { name: "Stop response" }));
   const resume = await screen.findByRole("button", { name: "Continue where you left off." });
   expect(rpc).toHaveBeenCalledWith("viber.session.cancel", scope);
+  expect(screen.getByText("Scheduled reminder")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   const sends = () => rpc.mock.calls.filter(([method]) => method === "viber.session.send");
@@ -778,4 +800,129 @@ it("enforces Viber Workspace sharing permissions after recovery and without re-p
   expect(
     rpc.mock.calls.find(([method]) => method === "viber.session.send")?.[1].shared_computer,
   ).toBeUndefined();
+});
+
+it("shows one user bubble and a Stop button before the send RPC resolves", async () => {
+  const session = crypto.randomUUID();
+  const detail = { ...stored, session: { ...stored.session, id: session } };
+  let complete!: () => void;
+
+  const sending = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+
+  rpc.mockImplementation(
+    (
+      method: string,
+      input: { request_id: ReturnType<typeof crypto.randomUUID>; content: string },
+    ) => {
+      if (method === "viber.session.send") {
+        return sending.then(() => {
+          detail.messages = [
+            ...detail.messages,
+            {
+              id: input.request_id,
+              role: "user",
+              content: input.content,
+              created_at: createdAt,
+              status: "completed",
+            },
+          ];
+        });
+      }
+
+      return Promise.resolve(detail);
+    },
+  );
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
+  await screen.findByText("Previous answer");
+
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "Remind me tomorrow at nine" },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+  expect(screen.getAllByText("Remind me tomorrow at nine", { selector: "article *" })).toHaveLength(
+    1,
+  );
+
+  expect(screen.getByRole("button", { name: "Stop response" })).toBeTruthy();
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
+  complete();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull());
+  expect(screen.getAllByText("Remind me tomorrow at nine")).toHaveLength(1);
+});
+
+it("keeps the same expandable activity row as the provider starts", async () => {
+  const turn = {
+    id: crypto.randomUUID(),
+    role: "user",
+    content: "Check my workspace",
+    status: "pending",
+    created_at: createdAt,
+  };
+
+  const runId = crypto.randomUUID();
+
+  rpc.mockResolvedValueOnce({ ...stored, queued: true, messages: [turn] }).mockResolvedValueOnce({
+    ...stored,
+    messages: [{ ...turn, run_id: runId }],
+    runs: [{ id: runId, provider: "codex", started_at: createdAt, status: "running" }],
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+
+  const view = render(
+    <ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />,
+  );
+
+  const pending = await screen.findByText("Waiting for an execution slot…");
+  const activity = pending.closest("details")!;
+  expect(activity.querySelector("summary svg")).toBeTruthy();
+  activity.open = true;
+
+  view.rerender(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={1} />);
+  const working = await screen.findByText("Working…");
+  expect(working.closest("details")).toBe(activity);
+  expect(activity.open).toBe(true);
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+});
+
+it("clears a stopped send cleanly when Electron rejects with a serialized cancelled error", async () => {
+  const session = crypto.randomUUID();
+  const detail = { ...stored, session: { ...stored.session, id: session } };
+  let rejectSend!: (reason: unknown) => void;
+
+  rpc.mockImplementation((method: string) => {
+    if (method === "viber.session.send") {
+      return new Promise((_, reject) => {
+        rejectSend = reject;
+      });
+    }
+
+    if (method === "viber.session.cancel") {
+      rejectSend({ kind: "cancelled", message: "The message was stopped." });
+      return Promise.resolve(detail);
+    }
+
+    return Promise.resolve(detail);
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
+  await screen.findByText("Previous answer");
+
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "Keep an eye on my PRs" },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Stop response" }));
+
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull());
+  expect(screen.queryByText("The message was stopped.")).toBeNull();
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
 });

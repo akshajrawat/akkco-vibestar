@@ -56,26 +56,6 @@
   @apply mt-3;
 }
 
-.working-shimmer {
-  @apply [background:linear-gradient(_100deg,_var(--text-muted)_20%,_var(--text-primary)_45%,_var(--accent)_50%,_var(--text-muted)_75%_)];
-  @apply [background-size:250%_100%];
-  @apply [background-clip:text];
-  -webkit-text-fill-color: transparent;
-}
-
-@keyframes working-shine {
-  to {
-    background-position: -250% 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .working-shimmer {
-    @apply [background:none];
-    -webkit-text-fill-color: currentColor;
-  }
-}
-
 .reasoning-event > summary {
   @apply text-ink-secondary;
 }

@@ -406,3 +406,127 @@ it("confirms a Retry Reset and sends reset instead of starting", async () => {
     ["computer.control", { action: "reset", confirmed: true }],
   ]);
 });
+
+it("renders schedules, collapses the section and refreshes results when the runtime changes", async () => {
+  const now = Date.now() + 300_000;
+
+  const rows = [
+    {
+      id: "1",
+      name: "Monitor my PRs",
+      instructions: "Check PRs",
+      task: { kind: "instruction", changes_only: true },
+      cadence: { kind: "interval", minutes: 5 },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: now,
+      status: "active",
+      running: true,
+    },
+    {
+      id: "2",
+      name: "Send the demo",
+      instructions: "Send the demo",
+      task: { kind: "reminder" },
+      cadence: { kind: "once", at: now + 3600_000 },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: now + 3600_000,
+      status: "active",
+    },
+    {
+      id: "3",
+      name: "Check repo issues",
+      instructions: "Check issues",
+      task: { kind: "instruction", browser_approval_required: true },
+      browser_approval_revision: 2,
+      cadence: { kind: "interval", minutes: 15 },
+      timezone: "UTC",
+      error: "Sign in on Shared Computer to continue.",
+      last_run_at: null,
+      next_run_at: now,
+      status: "blocked_sign_in",
+    },
+    {
+      id: "4",
+      name: "Weekly notes",
+      instructions: "Notes",
+      task: { kind: "reminder" },
+      cadence: { kind: "clock", hour: 9, minute: 0 },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: null,
+      status: "paused",
+    },
+    {
+      id: "5",
+      name: "Old check",
+      instructions: "Old",
+      task: { kind: "instruction" },
+      cadence: { kind: "once", at: now },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: null,
+      status: "completed",
+    },
+  ];
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.schedule.approveBrowser") {
+      return { ...rows[2], task: { kind: "instruction", browser_origins: ["https://github.com"] } };
+    }
+
+    return method === "viber.schedule.list" ? rows : {};
+  });
+
+  const { rerender } = render(
+    <ComputerPanel supported status={{ ...stopped, status: "ready" }} profileId="profile-1" />,
+  );
+
+  expect(await screen.findByText("Monitor my PRs")).toBeTruthy();
+  expect(screen.getByText("Running")).toBeTruthy();
+  expect(screen.getByText("2 active")).toBeTruthy();
+  expect(screen.queryByText("Old check")).toBeNull();
+
+  expect(screen.getByText("Sign in on Shared Computer to continue.")).toBeTruthy();
+  const approveName = "Approve browser access to github.com";
+  fireEvent.click(screen.getByRole("button", { name: approveName }));
+
+  expect(rpc).toHaveBeenCalledWith("viber.schedule.approveBrowser", {
+    profile_id: "profile-1",
+    schedule_id: "3",
+    revision: 2,
+  });
+
+  await waitFor(() => expect(screen.queryByRole("button", { name: approveName })).toBeNull());
+
+  fireEvent.click(screen.getByRole("button", { name: "Collapse schedules" }));
+
+  expect(
+    screen.getByRole("button", { name: "Expand schedules" }).getAttribute("aria-expanded"),
+  ).toBe("false");
+
+  fireEvent.click(screen.getByRole("button", { name: "Expand schedules" }));
+
+  fireEvent.click(screen.getByRole("button", { name: /Show 1 more/ }));
+  expect(screen.getByText("Old check")).toBeTruthy();
+
+  rpc.mockImplementation((method: string) =>
+    method === "viber.schedule.list" ? Promise.resolve(rows.slice(1)) : Promise.resolve({}),
+  );
+
+  rerender(
+    <ComputerPanel
+      supported
+      status={{ ...stopped, status: "ready" }}
+      profileId="profile-1"
+      revision={1}
+    />,
+  );
+
+  await waitFor(() => expect(screen.queryByText("Monitor my PRs")).toBeNull());
+});

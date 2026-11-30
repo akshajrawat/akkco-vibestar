@@ -22,6 +22,7 @@ import type { AgentProvider } from "./providers/contracts";
 import { ViberSessions } from "./engine/viber-sessions";
 import { ViberStore } from "../vibers/store";
 import { Computers } from "../computers/service";
+import { ViberSchedules } from "../runtime/scheduler/schedules";
 
 export class Engine extends EventEmitter {
   private readonly state = new ExecutionState();
@@ -44,6 +45,8 @@ export class Engine extends EventEmitter {
 
   readonly computers: Computers;
 
+  readonly schedules: ViberSchedules;
+
   private readonly runner: AgentRunner;
 
   private closing: Promise<void> | undefined;
@@ -53,11 +56,27 @@ export class Engine extends EventEmitter {
     label = "Repository preparation is running",
   ) => this.scheduling.repositoryOperation(operation, label);
 
-  withStorageMaintenance = <T>(operation: () => Promise<T>) =>
-    this.scheduling.withStorageMaintenance(operation);
+  private runStorageMaintenance = async <T>(
+    operation: () => Promise<T>,
+    drainingSignal?: AbortSignal,
+  ) => {
+    try {
+      return await this.scheduling.withStorageMaintenance(operation, drainingSignal);
+    } finally {
+      this.schedules.wake();
+    }
+  };
 
-  cleanupBlockers = (...args: Parameters<EngineScheduling["cleanupBlockers"]>) =>
-    this.scheduling.cleanupBlockers(...args);
+  withStorageMaintenance = <T>(operation: () => Promise<T>) =>
+    this.runStorageMaintenance(operation);
+
+  withProfileStorageMaintenance = <T>(profileId: string, operation: () => Promise<T>) =>
+    this.runStorageMaintenance(async () => {
+      await this.schedules.abortForProfile(profileId);
+      return operation();
+    }, this.schedules.activeSignalForProfile(profileId));
+
+  cleanupBlockers = (idFilter?: string) => this.scheduling.cleanupBlockers(idFilter);
 
   trackActivity = (...args: Parameters<EngineScheduling["trackActivity"]>) =>
     this.scheduling.trackActivity(...args);
@@ -67,6 +86,8 @@ export class Engine extends EventEmitter {
 
   assertAvailable = (...args: Parameters<EngineScheduling["assertAvailable"]>) =>
     this.scheduling.assertAvailable(...args);
+
+  startWaiting = () => this.scheduling.startWaiting();
 
   private withExecutionSlot = <T>(
     key: string,
@@ -120,9 +141,20 @@ export class Engine extends EventEmitter {
 
     this.computers = new Computers(this);
 
+    this.schedules = new ViberSchedules(
+      database,
+      () => !this.state.closed && !this.state.maintenance,
+      () => {
+        this.viberSessions?.userActions.reconcile();
+        this.changed();
+      },
+      (...args) => this.viberSessions.runScheduledInstruction(...args),
+    );
+
     this.viberSessions = new ViberSessions(this, this.state, this.runner, {
       withExecutionSlot: this.withExecutionSlot,
-      assertExecutionSlot: this.scheduling.assertExecutionSlot,
+      queueExecution: this.scheduling.queueExecution,
+      isQueued: this.scheduling.isQueued,
       stopActivity: this.stopActivity,
     });
   }
@@ -145,7 +177,9 @@ export class Engine extends EventEmitter {
     let database: Database | undefined;
     try {
       database = await Database.open(join(root, "state", VIBESTAR_DB_NAME));
+
       const engine = new Engine(root, release, database, providers, gitTransport);
+
       for (const run of engine.db.all<{
         pid: number;
         process_identity: string;
@@ -168,6 +202,7 @@ export class Engine extends EventEmitter {
 
       engine.db.recover();
       engine.memory.queueIndex();
+      engine.schedules.start();
       return engine;
     } catch (error) {
       database?.close();
@@ -212,6 +247,7 @@ export class Engine extends EventEmitter {
 
   beginShutdown = () => {
     this.state.closed = true;
+    this.schedules.stop();
     this.state.repositoryController.abort();
     for (const a of this.state.active.values()) {
       a.controller.abort();
@@ -240,7 +276,10 @@ export class Engine extends EventEmitter {
 
         const closed = await Promise.allSettled([
           this.memory.close(),
-          this.computers.close(),
+          this.schedules
+            .close()
+            .finally(this.viberSessions.userActions.close)
+            .finally(this.computers.close),
           this.repositoryIndex.close(),
         ]);
 

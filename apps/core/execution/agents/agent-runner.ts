@@ -1,5 +1,5 @@
-import { sharedCommandUrl, sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
-import { guestServiceCommand, sharedDirectory } from "../../computers/image";
+import { sharedFilesMount } from "../../computers/contracts";
+import { sharedComputerInstructions } from "../../tools/computer/instructions";
 import { z } from "zod";
 import { Usage } from "../output/usage";
 import { discoverCodexModels } from "../providers/codex-models";
@@ -24,6 +24,7 @@ import {
   type AgentRunRequest,
   configurationError,
   type ProviderDetection,
+  type NativeToolAttachment,
 } from "../providers/contracts";
 
 interface AgentRunOptions {
@@ -31,10 +32,15 @@ interface AgentRunOptions {
   purpose: string;
   workspace?: string;
   sharedComputer?: { files: string; socket?: string };
+  assertSharedComputerAvailable?: () => void;
   schema?: z.ZodType;
+  nativeTools?: NativeToolAttachment;
+  systemInstructions?: string;
+  background?: boolean;
   contextPaths?: string[];
   conversation?: { threadId?: string; instructions?: string; context?: string };
   originalPrompt?: string;
+  detachedSessionId?: string;
   viberSession?: { sessionId: string; messageId: string };
   memory?: {
     service: ViberMemory;
@@ -210,8 +216,22 @@ export class AgentRunner {
       );
     }
 
-    const viberWorkspace = options.viberSession
-      ? new ViberSessionStore(this.db).workspace(options.viberSession.sessionId)
+    const workspaceSessionId = options.viberSession?.sessionId ?? options.detachedSessionId;
+    if (
+      options.detachedSessionId &&
+      (!options.background ||
+        !conversation ||
+        execution.access !== "read-only" ||
+        options.sharedComputer)
+    ) {
+      throw new AdeError(
+        "isolation",
+        "Background Viber instructions require read-only isolated execution.",
+      );
+    }
+
+    const viberWorkspace = workspaceSessionId
+      ? new ViberSessionStore(this.db).workspace(workspaceSessionId)
       : null;
 
     if (viberWorkspace && options.workspace !== viberWorkspace.worktree_path) {
@@ -433,6 +453,23 @@ export class AgentRunner {
 
       const antigravityConversation = conversation && detection.provider === "antigravity";
       const supportsAcp = detection.capabilities.includes("acp");
+      if (
+        options.background &&
+        antigravityConversation &&
+        !supportsAcp &&
+        provider.name === "antigravity"
+      ) {
+        throw new AdeError("provider_unavailable", "Background Antigravity runs require ACP.");
+      }
+
+      const hasSystemInstructions = (threadId: string) =>
+        this.db.all(
+          `SELECT 1 FROM utility_runs WHERE conversation_id=? AND provider=? AND status='completed'
+         AND json_extract(execution,'$.native_system')=1 LIMIT 1`,
+          threadId,
+          detection.provider,
+        ).length > 0;
+
       if (savedThread?.protocol === "acp" && antigravityConversation && !supportsAcp) {
         throw new AdeError(
           "provider_unavailable",
@@ -454,6 +491,7 @@ export class AgentRunner {
         `UPDATE ${table} SET execution=? WHERE id=?`,
         JSON.stringify({
           configuration: selectedConfig,
+          ...(options.systemInstructions ? { native_system: 1 } : {}),
           output_schema: schema,
           resumeThreadId,
         }),
@@ -503,27 +541,19 @@ export class AgentRunner {
           stage: 0,
           access: execution.access,
           config: selectedConfig,
-          prompt: sharedComputer
-            ? `${text}
-
-Shared Computer is enabled for this turn. Shared workspace files across Vibers and the Shared Computer desktop are at ${sharedFilesMount}. For work started by another Viber, look there for the existing project before asking the user for its location.${
-                sharedComputer.socket
-                  ? `
-For a follow-up about an app open in Chromium, use the existing tabs to identify it. For a local preview, match its URL to the project in the shared files. If needed, inspect the serving process and its working directory inside the guest to locate the source. Edit that project and verify the result in the existing preview. Put new projects intended for Shared Computer in a project directory under ${sharedFilesMount}.
-
-Use the Shared Computer to act on requests to open websites, operate the visible Chromium browser, or run commands in its Linux desktop. For example, run:
-curl --noproxy '*' -fsS --unix-socket ${sharedServicesMount} --data-binary 'vibestar-browser https://github.com' ${sharedCommandUrl}
-POST a shell script to that endpoint and check the returned JSON code, stdout, and stderr. Scripts run in the Shared Computer workspace, with DISPLAY=:0 and the saved desktop home. Use Chromium DevTools Protocol at http://127.0.0.1:9222 from inside the guest for page inspection and browser automation, or use xdotool and scrot for desktop input and screenshots. Use the existing browser session for website actions. Git and gh are available in the guest and can use authentication configured in its saved home. For HTTP services running in the computer, use curl --noproxy '*' --unix-socket ${sharedServicesMount} http://localhost:PORT/PATH.
-
-To open a local app in Chromium, put its files in the shared folder (seen as ${sharedDirectory} in the guest). Chromium's localhost is inside the guest. Start the app there by posting a script to the same endpoint. Use ${guestServiceCommand} COMMAND [ARG...] for a server that needs to keep running after the command and turn finish. For example, for static files in the current directory:
-curl --noproxy '*' -fsS --unix-socket ${sharedServicesMount} --data-binary '${guestServiceCommand} python3 -m http.server 8765 --bind 127.0.0.1' ${sharedCommandUrl}
-Use a free port and bind to 127.0.0.1. Ordinary background jobs (including nohup with &) are cleaned up when the guest command ends. The service helper returns its PID and output log path in stdout. It starts the process without waiting for the app to become ready. After the start request has finished, check the app's HTTP response through the socket, then open that same URL with vibestar-browser and verify the page loaded in Chromium before reporting success. Read the service log via the command endpoint if the HTTP check fails. To stop a service you started, use kill -- -PID in the guest. Services end when Shared Computer stops or restarts.`
-                  : " Shared files are read-only for this turn."
-              }`
-            : text,
+          prompt: text + sharedComputerInstructions(sharedComputer),
           sharedComputer: Boolean(sharedComputer),
           schemaPath,
           schema: outputSchema,
+          systemInstructions:
+            detection.provider === "antigravity" &&
+            thread?.threadId &&
+            hasSystemInstructions(thread.threadId)
+              ? undefined
+              : options.systemInstructions,
+          background: options.background,
+          nativeTools: options.nativeTools?.server,
+          nativeToolNames: options.nativeTools?.names,
           workspaceType: "utility",
           conversation: thread,
           signal: runSignal,
@@ -583,8 +613,10 @@ Use a free port and bind to 127.0.0.1. Ordinary background jobs (including nohup
             : undefined,
           options.workspace,
           contextPaths,
-          options.viberSession?.sessionId,
+          workspaceSessionId,
           sharedComputer,
+          options.nativeTools,
+          options.background,
         );
       };
 
@@ -627,6 +659,14 @@ Use a free port and bind to 127.0.0.1. Ordinary background jobs (including nohup
         signal: runSignal,
         deadline,
         beforeSpawn: () => {
+          if (sharedComputer && !this.db.settings().allow_viber_communication) {
+            throw new AdeError(
+              "computer_permission",
+              "Shared Computer access was revoked before dispatch.",
+            );
+          }
+
+          options.assertSharedComputerAvailable?.();
           if (options.viberSession) {
             new ViberSessionStore(this.db).markInvocation(options.viberSession.messageId);
           }
@@ -806,7 +846,7 @@ Use a free port and bind to 127.0.0.1. Ordinary background jobs (including nohup
         );
       }
 
-      if (options.viberSession && (!completedTurn || !nativeThreadId)) {
+      if ((options.viberSession || options.background) && (!completedTurn || !nativeThreadId)) {
         throw new AdeError(
           "provider_failed",
           "Provider exited without a completed native turn and thread identity. Inspect activity before explicitly continuing; no automatic replay is allowed.",
@@ -821,6 +861,9 @@ Use a free port and bind to 127.0.0.1. Ordinary background jobs (including nohup
 
         if (summary?.trim()) {
           final = { summary };
+        } else if (options.background) {
+          // The scheduler requires a separate validated tool result after the provider turn.
+          final = { summary: "" };
         }
       }
 

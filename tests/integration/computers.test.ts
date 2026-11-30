@@ -13,6 +13,7 @@ import {
   sharedDirectory,
 } from "../../apps/core/computers/image";
 import { desktopSeccomp } from "../../apps/core/computers/seccomp";
+import { openComputerServices } from "../../apps/core/computers/services";
 import { AdeError } from "../../apps/core/domain";
 import { Engine } from "../../apps/core/execution/engine";
 
@@ -43,6 +44,88 @@ const bind = (host = engine) =>
   );
 
 const daemon = { socket: "/test.sock", daemon_id: "test-daemon" };
+
+it("does not auto-start the browser computer when Stop arrives during boot verification", async () => {
+  bind();
+  const controller = new AbortController();
+
+  const probe = vi.spyOn(ComputerDocker.prototype, "daemon").mockImplementation(async () => {
+    controller.abort(new Error("stopped"));
+    throw new Error("Computer was unavailable");
+  });
+
+  await expect(
+    engine.computers.runBrowser(["open", "", "https://example.org/"], controller.signal),
+  ).rejects.toThrow("stopped");
+
+  expect(probe).toHaveBeenCalledOnce();
+});
+
+it("does not reserve an execution client for a tab close and wakes the queue on release", async () => {
+  bind();
+
+  const daemon = vi
+    .spyOn(ComputerDocker.prototype, "daemon")
+    .mockRejectedValue(new Error("Computer is stopped"));
+
+  const wake = vi.spyOn(engine, "startWaiting");
+  const signal = new AbortController().signal;
+
+  const closing = engine.computers.runBrowser(["close", "tab", ""], signal);
+  expect(engine.computers.busy()).toBe(false);
+  await expect(closing).rejects.toThrow("Shared Computer is unavailable");
+  expect(engine.computers.busy()).toBe(false);
+  expect(daemon).not.toHaveBeenCalled();
+
+  const turn = engine.computers.withTurn(true, signal, async () => "response");
+  expect(engine.computers.busy()).toBe(true);
+  await expect(turn).rejects.toThrow("Computer is stopped");
+  expect(engine.computers.busy()).toBe(false);
+  expect(wake).toHaveBeenCalled();
+});
+
+it("refuses a service request when a user takes control during boot verification", async () => {
+  const docker = new ComputerDocker(engine.root);
+  const execute = vi.spyOn(docker, "run");
+  let available = true;
+
+  const services = await openComputerServices(
+    engine.root,
+    docker,
+    { ...daemon, id: "desktop", bootToken: "verified" },
+    new AbortController().signal,
+    async () => {
+      available = false;
+      return true;
+    },
+    () => available,
+  );
+
+  try {
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const client = request(
+        {
+          socketPath: services.socket,
+          method: "POST",
+          path: "/exec",
+          headers: { host: "computer" },
+        },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        },
+      );
+
+      client.once("error", reject);
+      client.end("printf fixture");
+    });
+
+    expect(status).toBe(503);
+    expect(execute).not.toHaveBeenCalled();
+  } finally {
+    await services.close();
+  }
+});
 
 it.each([
   ["Ubuntu", "powershell.exe", "Start-Process -FilePath $exe -WorkingDirectory"],
@@ -406,7 +489,26 @@ it("requires a successful guest write probe for the current boot and shared dire
   expect(await engine.computers.control("start")).toMatchObject({ status: "error" });
   stopDuringCleanup = false;
   container.State.Running = true;
-  expect(await engine.computers.control("start")).toMatchObject({ status: "ready" });
+  const availabilityAtWake: boolean[] = [];
+
+  const wake = vi.spyOn(engine, "startWaiting").mockImplementation(() => {
+    availabilityAtWake.push(!engine.computers.busy());
+  });
+
+  const verifyBind = probe.getMockImplementation()!;
+
+  probe.mockImplementation((socket, args) =>
+    args.includes("vibestar-browser")
+      ? Promise.resolve("browser opened")
+      : verifyBind(socket, args),
+  );
+
+  await expect(
+    engine.computers.runBrowser(["open", "", "https://example.org/"], new AbortController().signal),
+  ).resolves.toBe("browser opened");
+
+  expect(availabilityAtWake).toEqual([false, true]);
+  wake.mockRestore();
   expect((await engine.computers.status()).status).toBe("ready");
   await expect(withTurn()).resolves.toBe("response");
 

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -11,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { Rpc } from "../../apps/core/rpc";
 import { testProfileIds as builtInProfiles } from "../helpers/viber-fixtures";
@@ -125,6 +126,12 @@ const settled = async (session: ViberSession, status = "completed") => {
 
   await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
   return detail(session);
+};
+
+const sharedFiles = async () => {
+  const files = join(engine.root, "shared-computer", "files");
+  await mkdir(files, { recursive: true });
+  return files;
 };
 
 it("creates profile-owned sessions idempotently without a Task, Flow, workspace or model invocation", async () => {
@@ -494,9 +501,10 @@ it("enforces shared execution capacity, serializes one session, supports cancell
 
   expect(await messagePreviews()).toEqual([pendingPreview]);
   expect(await send(one, input)).toEqual(pending);
-  await expect(send(one)).rejects.toThrow("execution slots");
-  await expect(send(two)).rejects.toThrow("execution slots");
-  expect((await detail(two)).messages).toEqual([]);
+  await expect(send(one)).rejects.toThrow("Wait for this Viber session");
+  const queued = await send(two);
+  expect((await detail(two)).messages).toEqual([queued]);
+  expect((await detail(two)).runs).toEqual([]);
 
   await expect
     .poll(
@@ -512,14 +520,14 @@ it("enforces shared execution capacity, serializes one session, supports cancell
     true,
   );
 
+  provider.mode = "failure";
+
   const cancelled = await rpc.call("viber.session.cancel", {
     session_id: one.id,
     profile_id: profileId,
   });
 
   expect(cancelled).toEqual(await settled(one, "cancelled"));
-  provider.mode = "failure";
-  await send(two);
   const failed = await settled(two, "failed");
   expect(failed.messages).toHaveLength(1);
 
@@ -893,4 +901,182 @@ it("keeps a resent turn isolated when its original request to share is no longer
 
   expect(provider.requests).toHaveLength(1);
   expect(provider.requests[0].sharedComputer).toBeFalsy();
+});
+
+it("fails a queued Shared Computer send if permission is revoked before dispatch", async () => {
+  provider.mode = "wait";
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 1 });
+  const active = await create(profileId);
+  const queued = await create(builtInProfiles.reviewer);
+  const computer = vi.spyOn(engine.computers, "withTurn");
+
+  await send(active);
+  await expect.poll(() => provider.requests.length).toBe(1);
+  const message = await send(queued, { shared_computer: true });
+  expect((await detail(queued)).runs).toEqual([]);
+  engine.db.saveSettings({ ...engine.db.settings(), allow_viber_communication: false });
+
+  await rpc.call("viber.session.cancel", { session_id: active.id, profile_id: active.profile_id });
+  const failed = await settled(queued, "failed");
+
+  expect(failed.messages).toMatchObject([
+    { id: message.id, error: expect.stringContaining("Shared Computer access was revoked") },
+  ]);
+
+  expect(provider.requests).toHaveLength(1);
+  expect(computer).not.toHaveBeenCalled();
+});
+
+it("queues an exclusive Shared Computer turn without blocking other sends", async () => {
+  provider.mode = "wait";
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 2 });
+  const first = await create();
+  const second = await create(builtInProfiles.reviewer);
+  const third = await create(builtInProfiles.planner);
+  const files = await sharedFiles();
+
+  const computer = vi
+    .spyOn(engine.computers, "withTurn")
+    .mockImplementation((_readOnly, _signal, run) => run({ files }));
+
+  const reserve = vi.spyOn(engine.computers, "reserve");
+
+  await send(first, { shared_computer: true });
+  await expect.poll(() => provider.requests.length).toBe(1);
+  expect(reserve).toHaveBeenCalled();
+  expect(engine.computers.busy()).toBe(true);
+
+  const waiting = await send(second, { shared_computer: true });
+
+  expect(await detail(second)).toMatchObject({
+    messages: [{ id: waiting.id, status: "pending" }],
+    runs: [],
+    queued: true,
+  });
+
+  expect(computer).toHaveBeenCalledTimes(1);
+
+  await send(third);
+  await expect.poll(() => provider.requests.length).toBe(2);
+  expect(engine.isActive(`viber:${third.id}`)).toBe(true);
+  expect((await detail(second)).queued).toBe(true);
+
+  await rpc.call("viber.session.cancel", { session_id: first.id, profile_id: first.profile_id });
+
+  await expect.poll(() => provider.requests.length).toBe(3);
+  expect(engine.isActive(`viber:${second.id}`)).toBe(true);
+  expect((await detail(second)).queued).toBe(false);
+  expect(computer).toHaveBeenCalledTimes(2);
+
+  await rpc.call("viber.session.cancel", { session_id: second.id, profile_id: second.profile_id });
+  await rpc.call("viber.session.cancel", { session_id: third.id, profile_id: third.profile_id });
+});
+
+it("stops a queued Shared Computer turn before it takes the computer", async () => {
+  provider.mode = "wait";
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 2 });
+  const active = await create();
+  const queued = await create(builtInProfiles.reviewer);
+  const files = await sharedFiles();
+
+  const computer = vi
+    .spyOn(engine.computers, "withTurn")
+    .mockImplementation((_readOnly, _signal, run) => run({ files }));
+
+  await send(active, { shared_computer: true });
+  await expect.poll(() => provider.requests.length).toBe(1);
+  const message = await send(queued, { shared_computer: true });
+  expect((await detail(queued)).queued).toBe(true);
+
+  await rpc.call("viber.session.cancel", { session_id: queued.id, profile_id: queued.profile_id });
+
+  expect(await settled(queued, "cancelled")).toMatchObject({
+    messages: [{ id: message.id, status: "cancelled" }],
+    runs: [],
+  });
+
+  expect(provider.requests).toHaveLength(1);
+  expect(computer).toHaveBeenCalledTimes(1);
+  await rpc.call("viber.session.cancel", { session_id: active.id, profile_id: active.profile_id });
+});
+
+it("settles a revoked Shared Computer send while another holder keeps the computer", async () => {
+  provider.mode = "wait";
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 2 });
+  const session = await create();
+  const holder = await create(builtInProfiles.reviewer);
+  const files = await sharedFiles();
+
+  const computer = vi
+    .spyOn(engine.computers, "withTurn")
+    .mockImplementation((_readOnly, _signal, run) => run({ files }));
+
+  await send(holder, { shared_computer: true });
+  await expect.poll(() => provider.requests.length).toBe(1);
+
+  try {
+    const message = await send(session, { shared_computer: true });
+    expect((await detail(session)).queued).toBe(true);
+    expect(engine.computers.busy()).toBe(true);
+
+    await rpc.call("settings.save", {
+      ...engine.db.settings(),
+      allow_viber_communication: false,
+    });
+
+    const failed = await settled(session, "failed");
+
+    expect(failed.messages).toMatchObject([
+      { id: message.id, error: expect.stringContaining("Shared Computer access was revoked") },
+    ]);
+
+    expect(provider.requests).toHaveLength(1);
+    expect(computer).toHaveBeenCalledTimes(1);
+    expect(engine.computers.busy()).toBe(true);
+  } finally {
+    await rpc.call("viber.session.cancel", {
+      session_id: holder.id,
+      profile_id: holder.profile_id,
+    });
+  }
+});
+
+it("starts the waiting turn before a new send when concurrency increases", async () => {
+  provider.mode = "wait";
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 1 });
+  const active = await create();
+  const queued = await create(builtInProfiles.reviewer);
+  const next = await create(builtInProfiles.planner);
+
+  await send(active);
+  await expect.poll(() => provider.requests.length).toBe(1);
+  await send(queued);
+  await rpc.call("settings.save", { ...engine.db.settings(), concurrency: 2 });
+  await send(next);
+
+  expect(engine.isActive(`viber:${queued.id}`)).toBe(true);
+  expect(engine.isActive(`viber:${next.id}`)).toBe(false);
+  expect((await detail(next)).runs).toEqual([]);
+});
+
+it("finishes a captured message when queue admission cannot read concurrency", async () => {
+  const session = await create();
+
+  const settings = vi.spyOn(engine.db, "settings").mockImplementationOnce(() => {
+    throw new Error("Settings unavailable");
+  });
+
+  try {
+    const message = await send(session);
+    const failed = await settled(session, "failed");
+
+    expect(failed.messages).toMatchObject([
+      { id: message.id, error: expect.stringContaining("Settings unavailable") },
+    ]);
+  } finally {
+    settings.mockRestore();
+  }
+
+  await send(session);
+  await settled(session);
 });

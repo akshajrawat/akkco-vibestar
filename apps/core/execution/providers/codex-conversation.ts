@@ -202,7 +202,11 @@ export const codexConversation = (request: AgentRunRequest) => {
             model: request.config.model || null,
             approvalPolicy: "never",
             sandbox: writable ? "workspace-write" : "read-only",
-            developerInstructions: request.preload?.instructions,
+            developerInstructions:
+              [request.systemInstructions, request.preload?.instructions]
+                .filter(Boolean)
+                .join("\n\n") || undefined,
+            ...(request.background ? { ephemeral: true } : {}),
             ...(registerMemoryTool ? { dynamicTools: [saveMemoryTool] } : {}),
             config: { project_doc_max_bytes: 0 },
           },
@@ -290,6 +294,40 @@ export const codexConversation = (request: AgentRunRequest) => {
       'forced_login_method="chatgpt"',
       "-c",
       "analytics.enabled=false",
+      ...(request.nativeTools
+        ? [
+            "-c",
+            `mcp_servers.vibestar.command=${JSON.stringify(request.nativeTools.command)}`,
+            "-c",
+            `mcp_servers.vibestar.args=${JSON.stringify(request.nativeTools.args)}`,
+            "-c",
+            "mcp_servers.vibestar.required=true",
+            "-c",
+            'mcp_servers.vibestar.default_tools_approval_mode="approve"',
+            "-c",
+            "mcp_servers.vibestar.tool_timeout_sec=1800",
+          ]
+        : []),
+      ...(request.background
+        ? [
+            "-c",
+            "features.shell_tool=false",
+            "-c",
+            "features.unified_exec=false",
+            "-c",
+            "features.multi_agent=false",
+            "-c",
+            "features.apps=false",
+            "-c",
+            "features.browser_use=false",
+            "-c",
+            "features.computer_use=false",
+            "-c",
+            "features.plugins=false",
+            "-c",
+            'web_search="disabled"',
+          ]
+        : []),
     ],
     inputProtocol,
     isolateProviderConfig: true,

@@ -168,8 +168,9 @@ flowchart LR
     Gate -- "On + Full permission" --> Shared["Shared Computer Access"]
     Prompt -- "Allow for this turn" --> Shared
     Prompt -- "Keep isolated" --> Isolated
-    Shared --> Verify
-    Shared --> Access{"Turn access"}
+    Shared --> Wait["Wait for exclusive Shared Computer access"]
+    Wait --> Verify
+    Verify -->|Yes| Access{"Turn access"}
     Access -- "Read-only" --> SharedFiles["Read shared files"]
     Access -- "Workspace-write" --> Guest["Shared files, guest services, and Linux commands"]
     SharedFiles --> StartFolder{"Existing private files or linked repository?"}
@@ -187,7 +188,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Open["Expanded dark sidebar · Search, Viber previews, workspace tools"] -->|Collapse or Ctrl+B| Rail["Collapsed dark sidebar · Search, Viber avatars, bottom Settings"]
+    Open["Expanded dark sidebar · Search, Viber previews, workspace tools"] -->|Collapse or Ctrl+B| Rail["Collapsed dark sidebar · Search, 32 px pixel avatars, bottom Settings"]
     Rail -->|Expand or Ctrl+B| Open
     Rail -->|Search| Focus["Restore sidebar width and focus search"] --> Open
     Rail -->|Select avatar| Chat["Viber chat"]
@@ -199,16 +200,47 @@ flowchart LR
     Open -->|Settings| SettingsOverlay["Settings overlay"]
     Rail -->|Settings| SettingsOverlay
     SettingsOverlay -->|Click outside| CloseSettings["Save pending changes and close"]
-    Open -->|Create Viber| Create["Dark Create Viber dialog · Title, close button, avatar preview and centered name prompt"]
+    Open -->|Create Viber| Create["Create Viber dialog · Live pixel avatar preview and name"]
+    Create --> Random["Random button below the Viber name · Refreshes the live pixel avatar"]
+    Create --> Avatar["Appearance tabs"]
+    Avatar --> Shapes["Shapes · Eight pixel silhouettes, swatches and custom color"]
+    Avatar --> Face["Face · Optional eyes and mouth with separate colors"]
+    Avatar --> Accessories["Accessories · Head, face, neck and extras with separate colors"]
+    Avatar -->|Save appearance| Views["Same pixel sprite in sidebar, chat header and profile"]
     Create -->|Click outside| CloseCreate{"Unsaved changes?"}
     CloseCreate -->|No| Open
     CloseCreate -->|Yes| Discard["Discard changes or keep editing"]
     Open -->|Right click| Actions["Pin, rename, edit or delete"]
+    Actions -->|Edit| Edit["Edit Viber dialog · Profile fields and live pixel avatar preview"] --> Avatar
     Actions -->|Pin| Pinned["Pinned avatars below search"]
     Actions -->|Delete| DeleteConfirmation["Compact, centered delete confirmation · Cancel or Delete Viber"]
     Pinned -->|Select avatar| Chat
     Chat --> Lookup{"Conversation lookup succeeded?"}
     Lookup -->|No| RetryLookup["Retry lookup"] --> Lookup
     Lookup -->|No existing conversation| Greeting["New Viber · Greeting, sidebar preview and timestamp"]
-    Chat -->|Turn fails| Failure["Red Failed label above message · Plain inline error"]
+    Chat -->|Send| Pending["Message appears immediately · Waits if execution slots are occupied"]
+    Chat -->|Turn fails| Failure["Red Failed label or restored draft · Plain inline error"]
+```
+
+```mermaid
+flowchart LR
+    Chat["Viber chat"] --> Provider["Codex or Antigravity"]
+    Provider --> Skill["Read built-in scheduling skill"]
+    Provider --> Tools["List, create, update or delete via native tools"]
+    Tools --> Schedules["Viber schedules · SQLite"]
+    Schedules -->|Due| Runtime["Local scheduler · Select eligible occurrences"]
+    Runtime -->|Reminder| Reminder["Independent delivery · Run history and notification saved together"] --> Chat
+    Runtime -->|Instruction| Run["Isolated provider run with scoped browser tools"]
+    Runtime -->|Browser access needs approval| Approval["Review and approve this schedule's origins in the Computer panel"]
+    Approval -->|Schedule revision approved| Runtime
+    Run --> Verified["Verify the exact saved target"]
+    Verified -->|Result or meaningful change| Chat
+    Run -->|Sign-in needed| Takeover["Chat card · Take control and sign in on Shared Computer"]
+    Takeover -->|Current schedule and browser approval| Destination["Reopen the initiating page with the displayed destination"]
+    Takeover -->|Schedule or approval changed| Stale["Request fresh sign-in"]
+    Destination -->|Destination changed| Stale
+    Destination -->|Continue after sign-in| Runtime
+    Runtime -->|Sign-in requires page scripts or tab storage| Unsupported["Pause and report unsupported sign-in"]
+    Schedules --> Panel["Computer panel · Collapsible status, cadence, timezone and results"]
+    Legacy["Legacy watch data"] --> Backup["Save the original SQLite database for rollback"] --> Schedules
 ```
