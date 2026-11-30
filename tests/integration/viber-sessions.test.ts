@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { Rpc } from "../../apps/core/rpc";
 import { testProfileIds as builtInProfiles } from "../helpers/viber-fixtures";
@@ -894,4 +894,28 @@ it("keeps a resent turn isolated when its original request to share is no longer
 
   expect(provider.requests).toHaveLength(1);
   expect(provider.requests[0].sharedComputer).toBeFalsy();
+});
+
+it("fails a queued Shared Computer send if permission is revoked before dispatch", async () => {
+  provider.mode = "wait";
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 1 });
+  const active = await create(profileId);
+  const queued = await create(builtInProfiles.reviewer);
+  const computer = vi.spyOn(engine.computers, "withTurn");
+
+  await send(active);
+  await expect.poll(() => provider.requests.length).toBe(1);
+  const message = await send(queued, { shared_computer: true });
+  expect((await detail(queued)).runs).toEqual([]);
+  engine.db.saveSettings({ ...engine.db.settings(), allow_viber_communication: false });
+
+  await rpc.call("viber.session.cancel", { session_id: active.id, profile_id: active.profile_id });
+  const failed = await settled(queued, "failed");
+
+  expect(failed.messages).toMatchObject([
+    { id: message.id, error: expect.stringContaining("Shared Computer access was revoked") },
+  ]);
+
+  expect(provider.requests).toHaveLength(1);
+  expect(computer).not.toHaveBeenCalled();
 });

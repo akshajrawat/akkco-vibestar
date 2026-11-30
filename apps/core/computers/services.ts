@@ -43,7 +43,7 @@ type Target = { socket: string; id: string; bootToken: string };
 type Verify = () => Promise<boolean>;
 
 // Check inside the exec as well, since Docker can restart between inspect and exec.
-const guestExec = (target: Target, args: string[]) => [
+export const guestExec = (target: Target, args: string[]) => [
   "exec",
   "-i",
   target.id,
@@ -268,7 +268,7 @@ export const openComputerServices = async (
       }
 
       const task = (async () => {
-        if (!(await stillVerified())) {
+        if (!(await stillVerified()) || !available()) {
           response.writeHead(503, { connection: "close" }).end();
           return;
         }

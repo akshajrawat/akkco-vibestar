@@ -6,7 +6,13 @@ export type Cadence =
   | { kind: "clock"; hour: number; minute: number; day?: number; weekdays?: true };
 
 export type ScheduleTask =
-  { kind: "reminder" } | { kind: "instruction"; changes_only?: true; browser_origins?: string[] };
+  | { kind: "reminder" }
+  | {
+      kind: "instruction";
+      changes_only?: true;
+      browser_origins?: string[];
+      browser_approval_required?: true;
+    };
 
 export type ScheduleStatus =
   "pending" | "active" | "blocked_sign_in" | "retrying" | "paused" | "completed" | "cancelled";

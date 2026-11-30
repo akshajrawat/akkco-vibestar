@@ -50,7 +50,7 @@ export const scheduledChanges = (result: ScheduledOutput, saved: string | null) 
 
   // An omitted fact is unobserved. Only explicit values can clear a known condition.
   for (const [key, value] of baseline ?? []) {
-    if (!latest.has(key) && observations.length < 250) {
+    if (!latest.has(key)) {
       observations.push({ key, value });
     }
   }

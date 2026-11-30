@@ -149,23 +149,25 @@ export class Database {
         .length
     ) {
       this.connection.exec(`
-        INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,next_run_at,status,last_run_at)
+        INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,next_run_at,status,last_run_at,error)
         SELECT watch.id,session.profile_id,lower(watch.owner || '/' || watch.repo) || ' #' || watch.pull_number,
           'Monitor ' || watch.url || ' for meaningful review, check or mergeability changes.',
-          '{"kind":"instruction","changes_only":true}','{"kind":"interval","minutes":5}',
+          '{"kind":"instruction","changes_only":true,"browser_approval_required":true}','{"kind":"interval","minutes":5}',
           CASE WHEN watch.status='active' AND retired.profile_id IS NULL THEN
             max(unixepoch('now') * 1000,coalesce(unixepoch(watch.last_checked_at) * 1000 + 300000,0))
           END,
           CASE WHEN retired.profile_id IS NOT NULL THEN 'cancelled'
             WHEN watch.status='failed' THEN 'paused' ELSE watch.status END,
-          unixepoch(watch.last_checked_at) * 1000
+          unixepoch(watch.last_checked_at) * 1000,
+          CASE WHEN retired.profile_id IS NULL AND watch.status<>'cancelled'
+            THEN 'Approve the GitHub browser origin before resuming.' END
         FROM viber_pr_watches watch JOIN viber_sessions session ON session.id=watch.session_id
         LEFT JOIN retired_viber_profiles retired ON retired.profile_id=session.profile_id;
         DROP TABLE viber_pr_watches;
       `);
     }
 
-    // The runner establishes a fresh baseline because old observations use a different format.
+    // Earlier GitHub connectors authorized API reads. Only explicit browser approval carries forward.
     this.run(`
       UPDATE viber_schedules
       SET instructions=instructions || CASE
@@ -175,9 +177,29 @@ export class Database {
               WHEN 'review_requested' THEN char(10) || 'Only notify for newly requested reviews.'
               WHEN 'changes_requested' THEN char(10) || 'Only notify for newly requested changes.'
               ELSE '' END,
-          task='{"kind":"instruction","changes_only":true}',cursor=NULL,claim=NULL,
-          error=CASE WHEN status='blocked_sign_in' THEN 'Sign in on Shared Computer before resuming.' ELSE error END
+          task=CASE WHEN json_type(task,'$.browser_origins')='array' AND EXISTS (
+            SELECT 1 FROM json_each(task,'$.browser_origins')
+            WHERE type='text' AND value IN ('https://github.com','https://github.com/')
+          ) THEN '{"kind":"instruction","changes_only":true,"browser_origins":["https://github.com"]}'
+          ELSE '{"kind":"instruction","changes_only":true,"browser_approval_required":true}' END,
+          cursor=NULL,claim=NULL,
+          error=CASE WHEN status IN ('cancelled','completed') THEN error
+            WHEN json_type(task,'$.browser_origins') IS NOT 'array' OR NOT EXISTS (
+              SELECT 1 FROM json_each(task,'$.browser_origins')
+              WHERE type='text' AND value IN ('https://github.com','https://github.com/')
+            ) THEN 'Approve the GitHub browser origin before resuming.'
+            WHEN status='blocked_sign_in' THEN 'Sign in on Shared Computer before resuming.'
+            ELSE error END
       WHERE json_extract(task,'$.kind')='github'
+    `);
+
+    this.run(`
+      UPDATE viber_schedules
+      SET task=json_set(task,'$.browser_approval_required',json('true')),
+        cursor=NULL,claim=NULL,error=CASE WHEN status IN ('cancelled','completed') THEN error
+          ELSE 'Approve the GitHub browser origin before resuming.' END
+      WHERE json_extract(task,'$.kind')='instruction' AND json_extract(task,'$.connector')='github'
+        AND coalesce(json_array_length(task,'$.browser_origins'),0)=0
     `);
 
     this.run(`UPDATE viber_schedules SET task=json_remove(task,'$.connector')

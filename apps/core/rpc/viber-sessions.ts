@@ -89,7 +89,7 @@ export const callViberSessions = async (
 
     case "viber.userAction.takeControl": {
       const input = ViberSessionScopeSchema.extend({ action_id: z.uuid() }).strict().parse(raw);
-      sessions.takeUserAction(input.session_id, input.profile_id, input.action_id);
+      await sessions.takeUserAction(input.session_id, input.profile_id, input.action_id);
       return null;
     }
 

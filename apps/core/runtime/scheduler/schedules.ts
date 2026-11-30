@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
+import { setTimeout as wait } from "node:timers/promises";
 
 import { AdeError, now } from "../../domain";
 import { redact } from "../../execution/runtime/process";
@@ -40,12 +40,27 @@ interface ScheduleOutcome {
   actionId?: string;
 }
 
+type ClaimedSchedule = ScheduleRow & { session_id: string; prior_last_run_at: number | null };
+
 type Targets = Exclude<TriggerInput, { action: "create" }>["targets"];
 
 type Scope = { profileId: string; sessionId: string };
 
 const minDelay = minimumScheduleMinutes * 60000;
-const runnable = "next_run_at IS NOT NULL AND status IN ('pending','active','retrying')";
+
+const runnable = `next_run_at IS NOT NULL AND status IN ('pending','active','retrying')
+  AND json_extract(task,'$.browser_approval_required') IS NOT 1`;
+
+const terminal = (status: ScheduleStatus) => status === "completed" || status === "cancelled";
+
+const dueSchedules = `FROM viber_schedules WHERE claim IS NULL AND ${runnable}
+  AND (? OR json_extract(task,'$.kind')='reminder')
+  AND EXISTS (SELECT 1 FROM viber_sessions WHERE profile_id=viber_schedules.profile_id)
+  AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles WHERE profile_id=viber_schedules.profile_id)`;
+
+const logError = (context: string, error: unknown) => {
+  process.stderr.write(`${context}: ${redact(String(error))}\n`);
+};
 
 const applyRunFloor = (cadence: Cadence, at: number, lastRun: number | null, timezone: string) => {
   if (cadence.kind === "once" || lastRun === null || at >= lastRun + minDelay) {
@@ -81,7 +96,7 @@ export class ViberSchedules {
 
   private timer?: ReturnType<typeof setTimeout>;
 
-  private running?: Promise<void>;
+  private dispatchRetryAt = 0;
 
   private started = false;
 
@@ -146,35 +161,39 @@ export class ViberSchedules {
 
   close = async () => {
     this.stop();
-    await this.running;
+    await this.inFlight?.done;
   };
 
   wake = () => {
     clearTimeout(this.timer);
-    if (!this.started || this.running || !this.canRun()) {
+    if (!this.started || !this.canRun()) {
       return;
     }
 
     const [row] = this.db.all<{ next_run_at: number }>(
-      `SELECT next_run_at FROM viber_schedules WHERE claim IS NULL AND ${runnable}
-       AND EXISTS (SELECT 1 FROM viber_sessions WHERE profile_id=viber_schedules.profile_id)
-       AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles WHERE profile_id=viber_schedules.profile_id)
-       ORDER BY next_run_at LIMIT 1`,
+      `SELECT next_run_at ${dueSchedules} ORDER BY next_run_at LIMIT 1`,
+      Number(!this.inFlight),
     );
 
     if (row) {
       // Bound the wait so wall-clock changes and waking from sleep get noticed.
-      const delay = Math.max(0, Math.min(60000, row.next_run_at - Date.now()));
+      const time = Date.now();
+
+      const delay = Math.max(
+        0,
+        Math.min(60000, row.next_run_at - time),
+        this.dispatchRetryAt - time,
+      );
 
       this.timer = setTimeout(() => {
-        this.running = this.runDue()
-          .catch((error: unknown) => {
-            process.stderr.write(`Viber schedules: ${redact(String(error))}\n`);
-          })
-          .finally(() => {
-            this.running = undefined;
-            this.wake();
-          });
+        try {
+          this.runDue();
+        } catch (error) {
+          this.dispatchRetryAt = Date.now() + 1000;
+          logError("Viber schedules", error);
+        } finally {
+          this.wake();
+        }
       }, delay);
 
       this.timer.unref();
@@ -191,6 +210,9 @@ export class ViberSchedules {
         profileId,
       )
       .map(unpack);
+
+  activeSignalForProfile = (profileId: string) =>
+    this.inFlight?.profileId === profileId ? this.inFlight.controller.signal : undefined;
 
   abortForProfile = async (profileId: string) => {
     const active = this.inFlight;
@@ -210,6 +232,11 @@ export class ViberSchedules {
 
     this.db.run(
       "UPDATE viber_schedules SET status='cancelled',next_run_at=NULL,claim=NULL,revision=revision+1 WHERE profile_id=? AND status NOT IN ('completed','cancelled')",
+      profileId,
+    );
+
+    this.db.run(
+      "DELETE FROM viber_user_actions WHERE schedule_id IN (SELECT id FROM viber_schedules WHERE profile_id=?)",
       profileId,
     );
   };
@@ -256,14 +283,18 @@ export class ViberSchedules {
 
   trigger = (scope: Scope, input: TriggerInput) => {
     const time = Date.now();
+    const invalidated: string[] = [];
 
     const schedules = this.db.transaction(() => {
       const affected =
         input.action === "create"
           ? [this.create(scope.profileId, input, time)]
-          : this.select(scope.profileId, input.targets).map((schedule) =>
-              this.update(scope.profileId, schedule, input, time),
-            );
+          : this.select(scope.profileId, input.targets)
+              .filter(
+                ({ status }) =>
+                  input.action !== "run_now" || input.targets !== "all" || !terminal(status),
+              )
+              .map((schedule) => this.update(scope.profileId, schedule, input, time, invalidated));
 
       if (affected.length) {
         this.post(
@@ -280,7 +311,7 @@ export class ViberSchedules {
       return affected;
     });
 
-    this.interruptChanged(schedules.map(({ id }) => id));
+    this.interruptChanged(invalidated);
     return { schedules };
   };
 
@@ -329,10 +360,15 @@ export class ViberSchedules {
       cadence.kind !== "once" && (input.changes_only ?? instruction?.changes_only);
 
     const origins = input.browser_origins?.map(browserOrigin) ?? instruction?.browser_origins;
+
+    const approvalRequired =
+      instruction?.browser_approval_required && !input.browser_origins?.length;
+
     return {
       kind: "instruction",
       ...(changesOnly ? { changes_only: true } : {}),
       ...(origins?.length ? { browser_origins: [...new Set(origins)] } : {}),
+      ...(approvalRequired ? { browser_approval_required: true } : {}),
     };
   };
 
@@ -347,7 +383,7 @@ export class ViberSchedules {
 
     const duplicate = this.list(profileId).find(
       (schedule) =>
-        !["completed", "cancelled"].includes(schedule.status) &&
+        !terminal(schedule.status) &&
         schedule.timezone === timezone &&
         schedule.instructions === instructions &&
         JSON.stringify(schedule.task) === JSON.stringify(task) &&
@@ -398,6 +434,7 @@ export class ViberSchedules {
     schedule: ViberSchedule,
     input: Exclude<TriggerInput, { action: "create" }>,
     time: number,
+    invalidated?: string[],
   ) => {
     let { name, instructions, cadence, timezone, task, status, error, next_run_at: due } = schedule;
     let reset = false;
@@ -413,18 +450,46 @@ export class ViberSchedules {
         instructions !== schedule.instructions ||
         JSON.stringify(task) !== JSON.stringify(schedule.task);
 
+      if (
+        schedule.task.kind === "instruction" &&
+        schedule.task.browser_approval_required &&
+        task.kind === "instruction" &&
+        task.browser_origins?.length &&
+        !task.browser_approval_required
+      ) {
+        error = null;
+      }
+
       cursor = this.initialCursor(task, input.initial_result);
+
+      const timingChanged =
+        timezone !== schedule.timezone ||
+        JSON.stringify(cadence) !== JSON.stringify(schedule.cadence);
+
+      if (!reset && !timingChanged && cursor === null) {
+        if (name !== schedule.name) {
+          this.db.run(
+            "UPDATE viber_schedules SET name=? WHERE id=? AND profile_id=?",
+            name,
+            schedule.id,
+            profileId,
+          );
+        }
+
+        return this.get(profileId, schedule.id);
+      }
+
       if (status === "blocked_sign_in") {
         due = schedule.last_run_at ?? time;
       }
 
-      if (timing.changed && !["paused", "blocked_sign_in"].includes(status)) {
+      if (timingChanged && !["paused", "blocked_sign_in"].includes(status)) {
         status = "active";
         error = null;
         due = nextScheduleRun(cadence, time, timezone);
       }
     } else if (input.action === "pause") {
-      if (status === "completed" || status === "cancelled") {
+      if (terminal(status) || status === "paused") {
         return schedule;
       }
 
@@ -432,6 +497,13 @@ export class ViberSchedules {
       due = null;
       error = null;
     } else if (input.action === "resume" || input.action === "run_now") {
+      if (task.kind === "instruction" && task.browser_approval_required) {
+        throw new AdeError(
+          "browser_origin",
+          "Approve browser origins before running this schedule.",
+        );
+      }
+
       if (
         input.action === "resume" &&
         !["paused", "blocked_sign_in", "retrying"].includes(status)
@@ -478,6 +550,10 @@ export class ViberSchedules {
       this.db.run("DELETE FROM viber_user_actions WHERE schedule_id=?", schedule.id);
     }
 
+    if (schedule.running) {
+      invalidated?.push(schedule.id);
+    }
+
     return this.get(profileId, schedule.id);
   };
 
@@ -495,12 +571,10 @@ export class ViberSchedules {
     this.wake();
   };
 
-  private runDue = async () => {
+  private runDue = () => {
     const due = this.db.all<{ id: string }>(
-      `SELECT id FROM viber_schedules WHERE claim IS NULL AND ${runnable} AND next_run_at<=?
-       AND EXISTS (SELECT 1 FROM viber_sessions WHERE profile_id=viber_schedules.profile_id)
-       AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles WHERE profile_id=viber_schedules.profile_id)
-       ORDER BY next_run_at,rowid`,
+      `SELECT id ${dueSchedules} AND next_run_at<=? ORDER BY next_run_at,rowid`,
+      Number(!this.inFlight),
       Date.now(),
     );
 
@@ -509,120 +583,193 @@ export class ViberSchedules {
         return;
       }
 
-      const claim = randomUUID();
-      const startedAt = Date.now();
-
-      const row = this.db.transaction(() => {
-        const [candidate] = this.db.all<ScheduleRow & { session_id: string }>(
-          `SELECT schedule.*,session.id AS session_id FROM viber_schedules schedule
-           JOIN viber_sessions session ON session.profile_id=schedule.profile_id
-           WHERE schedule.id=? AND schedule.claim IS NULL AND ${runnable} AND next_run_at<=?
-           AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles WHERE profile_id=schedule.profile_id)`,
-          id,
-          startedAt,
-        );
-
-        if (!candidate || candidate.next_run_at === null) {
-          return;
-        }
-
-        const { cadence, timezone } = unpack(candidate);
-        if (
-          cadence.kind !== "once" &&
-          candidate.last_run_at !== null &&
-          startedAt < candidate.last_run_at + minDelay
-        ) {
-          const deferred = applyRunFloor(
-            cadence,
-            candidate.next_run_at,
-            candidate.last_run_at,
-            timezone,
-          );
-
-          this.db.run("UPDATE viber_schedules SET next_run_at=? WHERE id=?", deferred, id);
+      try {
+        const row = this.claimDue(id);
+        if (row) {
+          this.startInstruction(row);
+        } else if (row === null) {
           this.changed();
-          return;
         }
-
-        this.db.run(
-          "UPDATE viber_schedules SET claim=?,last_run_at=? WHERE id=?",
-          claim,
-          startedAt,
-          id,
-        );
-
-        this.db.run(
-          "INSERT INTO viber_schedule_runs(id,schedule_id,profile_id,started_at,status) VALUES(?,?,?,?,'running')",
-          claim,
-          id,
-          candidate.profile_id,
-          startedAt,
-        );
-
-        return {
-          ...candidate,
-          claim,
-          last_run_at: startedAt,
-          prior_last_run_at: candidate.last_run_at,
-        };
-      });
-
-      if (row) {
-        await this.run(row);
+      } catch (error) {
+        this.dispatchRetryAt = Date.now() + 1000;
+        logError("Could not dispatch Viber schedule", error);
       }
     }
   };
 
-  private run = async (
-    row: ScheduleRow & { session_id: string; prior_last_run_at: number | null },
-  ) => {
-    const controller = new AbortController();
-    let finish!: () => void;
+  private claimDue = (id: string) => {
+    const claim = randomUUID();
+    const startedAt = Date.now();
 
-    const done = new Promise<void>((resolve) => {
-      finish = resolve;
+    return this.db.transaction(() => {
+      const [candidate] = this.db.all<ScheduleRow & { session_id: string }>(
+        `SELECT schedule.*,session.id AS session_id FROM viber_schedules schedule
+           JOIN viber_sessions session ON session.profile_id=schedule.profile_id
+           WHERE schedule.id=? AND schedule.claim IS NULL AND ${runnable} AND next_run_at<=?
+           AND (? OR json_extract(schedule.task,'$.kind')='reminder')
+           AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles WHERE profile_id=schedule.profile_id)`,
+        id,
+        startedAt,
+        Number(!this.inFlight),
+      );
+
+      if (!candidate || candidate.next_run_at === null) {
+        return;
+      }
+
+      const { task, cadence, timezone, instructions } = unpack(candidate);
+      if (
+        cadence.kind !== "once" &&
+        candidate.last_run_at !== null &&
+        startedAt < candidate.last_run_at + minDelay
+      ) {
+        const deferred = applyRunFloor(
+          cadence,
+          candidate.next_run_at,
+          candidate.last_run_at,
+          timezone,
+        );
+
+        this.db.run("UPDATE viber_schedules SET next_run_at=? WHERE id=?", deferred, id);
+        return null;
+      }
+
+      this.db.run(
+        "UPDATE viber_schedules SET claim=?,last_run_at=? WHERE id=?",
+        claim,
+        startedAt,
+        id,
+      );
+
+      this.db.run(
+        "INSERT INTO viber_schedule_runs(id,schedule_id,profile_id,started_at,status) VALUES(?,?,?,?,'running')",
+        claim,
+        id,
+        candidate.profile_id,
+        startedAt,
+      );
+
+      const row = {
+        ...candidate,
+        claim,
+        last_run_at: startedAt,
+        prior_last_run_at: candidate.last_run_at,
+      };
+
+      if (task.kind === "reminder") {
+        const result: ScheduleOutcome = {
+          status: cadence.kind === "once" ? "completed" : "active",
+          message: `**Reminder**\n\n${instructions}`,
+        };
+
+        if (!this.persistOutcome(row, result, this.nextDue(row, result, startedAt))) {
+          throw new Error("Reminder claim changed during delivery.");
+        }
+
+        return null;
+      }
+
+      return row;
     });
+  };
+
+  private startInstruction = (row: ClaimedSchedule) => {
+    const controller = new AbortController();
+
+    const done = Promise.resolve()
+      .then(() => this.run(row, controller.signal))
+      .catch((error: unknown) => logError("Viber schedules", error))
+      .finally(() => {
+        this.inFlight = undefined;
+        this.wake();
+      });
 
     this.inFlight = { id: row.id, profileId: row.profile_id, controller, done };
+  };
+
+  private run = async (row: ClaimedSchedule, signal: AbortSignal) => {
     try {
+      signal.throwIfAborted();
       this.changed();
-      const schedule = unpack(row);
-      const result = await this.execute(row, schedule, controller.signal);
-      const time = Date.now();
+      const result = await this.execute(row, unpack(row), signal);
+      const due = this.nextDue(row, result, Date.now());
 
-      const due =
-        result.status === "completed" || result.status === "paused"
-          ? null
-          : result.status === "blocked_sign_in"
-            ? row.next_run_at
-            : result.defer
-              ? time + 1000
-              : result.status === "active"
-                ? applyRunFloor(
-                    schedule.cadence,
-                    nextScheduleRun(schedule.cadence, time, schedule.timezone),
-                    row.last_run_at,
-                    schedule.timezone,
-                  )
-                : time + minDelay;
-
-      if (await this.finalize(row, result, due, controller.signal)) {
+      if (await this.finalize(row, result, due, signal)) {
         this.changed();
       }
     } finally {
-      this.inFlight = undefined;
-      try {
-        this.db.transaction(() => {
-          this.releaseInterrupted(row);
-          this.db.run("DELETE FROM viber_user_actions WHERE schedule_id=? AND ready=0", row.id);
-        });
-
-        if (controller.signal.aborted) {
-          this.changed();
-        }
-      } finally {
-        finish();
+      await this.releaseClaim(row);
+      if (signal.aborted) {
+        this.changed();
       }
+    }
+  };
+
+  private nextDue = (row: ClaimedSchedule, result: ScheduleOutcome, time: number) => {
+    if (result.status === "completed" || result.status === "paused") {
+      return null;
+    }
+
+    if (result.status === "blocked_sign_in") {
+      return row.next_run_at;
+    }
+
+    if (result.defer) {
+      return time + 1000;
+    }
+
+    if (result.status !== "active") {
+      return time + minDelay;
+    }
+
+    const { cadence, timezone } = unpack(row);
+    return applyRunFloor(
+      cadence,
+      nextScheduleRun(cadence, time, timezone),
+      row.last_run_at,
+      timezone,
+    );
+  };
+
+  private releaseClaim = async (row: ClaimedSchedule) => {
+    let backoff = 100;
+    while (true) {
+      let releasedAction: boolean;
+      try {
+        releasedAction = this.db.transaction(() => {
+          this.releaseInterrupted(row);
+
+          return (
+            this.db.run(
+              `DELETE FROM viber_user_actions WHERE schedule_id=? AND ready=0
+             AND NOT EXISTS (SELECT 1 FROM viber_schedules WHERE id=? AND claim IS NOT NULL)`,
+              row.id,
+              row.id,
+            ).changes > 0
+          );
+        });
+      } catch (error) {
+        logError("Could not release Viber schedule claim", error);
+        if (!this.started) {
+          return;
+        }
+
+        try {
+          this.changed();
+        } catch (notificationError) {
+          logError("Could not notify listeners about Viber schedule cleanup", notificationError);
+        }
+
+        await wait(backoff);
+        backoff = Math.min(backoff * 2, 5000);
+        continue;
+      }
+
+      if (releasedAction) {
+        this.changed();
+      }
+
+      return;
     }
   };
 
@@ -632,12 +779,10 @@ export class ViberSchedules {
     signal: AbortSignal,
   ): Promise<ScheduleOutcome> => {
     const nextStatus = schedule.cadence.kind === "once" ? "completed" : "active";
-    if (schedule.task.kind === "reminder") {
-      return { status: nextStatus, message: `**Reminder**\n\n${schedule.instructions}` };
-    }
 
     try {
-      const changesOnly = schedule.task.changes_only === true;
+      const changesOnly =
+        schedule.task.kind === "instruction" && schedule.task.changes_only === true;
 
       const result = await this.instruct(
         row.profile_id,
@@ -701,7 +846,7 @@ export class ViberSchedules {
   };
 
   private finalize = async (
-    row: ScheduleRow & { session_id: string; prior_last_run_at: number | null },
+    row: ClaimedSchedule,
     result: ScheduleOutcome,
     due: number | null,
     signal: AbortSignal,
@@ -710,71 +855,75 @@ export class ViberSchedules {
     while (!signal.aborted) {
       if (this.canRun()) {
         try {
-          return this.db.transaction(() => {
-            const update = this.db.run(
-              `UPDATE viber_schedules SET status=?,next_run_at=?,last_run_at=?,cursor=coalesce(?,cursor),error=?,last_result=coalesce(?,last_result),claim=NULL
-              WHERE id=? AND profile_id=? AND claim=? AND revision=? AND cursor IS ? AND next_run_at IS ? AND ${runnable}
-              AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles WHERE profile_id=viber_schedules.profile_id)`,
-              result.status,
-              due,
-              result.defer || result.actionId ? row.prior_last_run_at : row.last_run_at,
-              result.cursor ?? null,
-              result.error ?? null,
-              redact(result.summary ?? result.message ?? result.error ?? "").slice(0, 4000) || null,
-              row.id,
-              row.profile_id,
-              row.claim,
-              row.revision,
-              row.cursor,
-              row.next_run_at,
-            );
-
-            if (!update.changes) {
-              this.db.run(
-                "UPDATE viber_schedules SET claim=NULL WHERE id=? AND claim=?",
-                row.id,
-                row.claim,
-              );
-
-              return false;
-            }
-
-            if (result.actionId) {
-              this.db.run(
-                "UPDATE viber_user_actions SET ready=1 WHERE id=? AND schedule_id=?",
-                result.actionId,
-                row.id,
-              );
-            }
-
-            if (result.defer) {
-              this.db.run("DELETE FROM viber_schedule_runs WHERE id=?", row.claim);
-            } else {
-              this.db.run(
-                "UPDATE viber_schedule_runs SET status=?,finished_at=?,result=? WHERE id=?",
-                result.error ? result.status : "completed",
-                Date.now(),
-                redact(result.summary ?? result.message ?? result.error ?? "").slice(0, 4000),
-                row.claim,
-              );
-            }
-
-            if (result.message) {
-              this.post(row.session_id, result.message);
-            }
-
-            return true;
-          });
+          return this.db.transaction(() => this.persistOutcome(row, result, due));
         } catch (error) {
-          process.stderr.write(`Could not finish Viber schedule: ${redact(String(error))}\n`);
+          logError("Could not finish Viber schedule", error);
         }
       }
 
-      await delay(backoff, undefined, { signal }).catch(() => {});
+      await wait(backoff, undefined, { signal }).catch(() => {});
       backoff = Math.min(backoff * 2, 5000);
     }
 
     return false;
+  };
+
+  private persistOutcome = (row: ClaimedSchedule, result: ScheduleOutcome, due: number | null) => {
+    const detail = redact(result.summary ?? result.message ?? result.error ?? "").slice(0, 4000);
+
+    const update = this.db.run(
+      `UPDATE viber_schedules SET status=?,next_run_at=?,last_run_at=?,cursor=coalesce(?,cursor),error=?,last_result=coalesce(?,last_result),claim=NULL
+       WHERE id=? AND profile_id=? AND claim=? AND revision=? AND cursor IS ? AND next_run_at IS ? AND ${runnable}
+       AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles WHERE profile_id=viber_schedules.profile_id)`,
+      result.status,
+      due,
+      result.defer || result.actionId ? row.prior_last_run_at : row.last_run_at,
+      result.cursor ?? null,
+      result.error ?? null,
+      detail || null,
+      row.id,
+      row.profile_id,
+      row.claim,
+      row.revision,
+      row.cursor,
+      row.next_run_at,
+    );
+
+    if (!update.changes) {
+      this.db.run(
+        "UPDATE viber_schedules SET claim=NULL WHERE id=? AND claim=?",
+        row.id,
+        row.claim,
+      );
+
+      return false;
+    }
+
+    if (result.actionId) {
+      this.db.run(
+        "UPDATE viber_user_actions SET ready=1 WHERE id=? AND schedule_id=?",
+        result.actionId,
+        row.id,
+      );
+    }
+
+    if (result.defer) {
+      this.db.run("DELETE FROM viber_schedule_runs WHERE id=?", row.claim);
+    } else {
+      this.db.run(
+        "UPDATE viber_schedule_runs SET status=?,finished_at=?,result=? WHERE id=?",
+        result.error ? result.status : "completed",
+        Date.now(),
+        detail,
+        row.claim,
+      );
+    }
+
+    if (result.message) {
+      this.post(row.session_id, result.message);
+    }
+
+    return true;
   };
 
   private post = (sessionId: string, content: string) => {

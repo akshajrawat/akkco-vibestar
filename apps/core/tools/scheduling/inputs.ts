@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { minimumScheduleMinutes, type ViberSchedule } from "../../vibers/schedule-contracts";
 import { scheduleTimezone } from "../../vibers/schedule-time";
+import { nativeToolCallBytes } from "../transport";
 
 const timing = {
   cadence: z.enum(["once", "interval", "clock"]).optional(),
@@ -19,8 +20,8 @@ export const scheduleTargets = z.union([z.array(z.uuid()).min(1).max(100), z.lit
 
 const fields = {
   ...timing,
-  name: z.string().trim().min(1).max(100).optional(),
-  instructions: z.string().trim().min(1).max(32000).optional(),
+  name: z.string().min(1).max(100).regex(/\S/).optional(),
+  instructions: z.string().min(1).max(32000).regex(/\S/).optional(),
   task: z.enum(["reminder", "instruction"]).optional(),
   changes_only: z.boolean().optional(),
   browser_origins: z.array(z.string().url().max(200)).max(10).optional(),
@@ -41,13 +42,10 @@ const fields = {
     .optional(),
 };
 
-export const TriggerToolInput = z.strictObject({
-  action: z.enum(["create", "update", "pause", "resume", "run_now"]),
-  targets: scheduleTargets.optional(),
-  ...fields,
-});
+const triggerPayloadLimit = "Keep the encoded trigger request within 128 KiB.";
+const triggerActions = ["create", "update", "pause", "resume", "run_now"] as const;
 
-export const TriggerInput = z.discriminatedUnion("action", [
+const triggerVariants = [
   z.strictObject({
     action: z.literal("create"),
     ...fields,
@@ -56,10 +54,51 @@ export const TriggerInput = z.discriminatedUnion("action", [
     task: fields.task.unwrap(),
   }),
   z.strictObject({ action: z.literal("update"), targets: scheduleTargets, ...fields }),
-  ...(["pause", "resume", "run_now"] as const).map((action) =>
-    z.strictObject({ action: z.literal(action), targets: scheduleTargets }),
-  ),
-]);
+  z.strictObject({ action: z.enum(["pause", "resume", "run_now"]), targets: scheduleTargets }),
+] as const;
+
+// MCP clients read the top-level properties to build their tool signatures. Keep
+// action constraints in branches without closing them over client-added fields.
+const triggerProperties = {
+  action: z.enum(triggerActions),
+  targets: scheduleTargets.optional(),
+  ...fields,
+};
+
+const triggerToolSchema = {
+  ...z.toJSONSchema(z.strictObject(triggerProperties), { io: "input" }),
+  oneOf: triggerVariants.map((variant) => {
+    const { properties, required } = z.toJSONSchema(variant, { io: "input" });
+
+    const forbidden = Object.keys(triggerProperties).filter(
+      (key) => !Object.hasOwn(variant.shape, key),
+    );
+
+    return {
+      properties: { action: properties?.action },
+      required,
+      ...(forbidden.length
+        ? { not: { anyOf: forbidden.map((key) => ({ required: [key] })) } }
+        : {}),
+    };
+  }),
+};
+
+export const TriggerInput = z
+  .discriminatedUnion("action", triggerVariants)
+  .refine((input) => nativeToolCallBytes("trigger", input) <= 128 * 1024, triggerPayloadLimit)
+  .transform((input) => {
+    if (input.action === "create") {
+      return { ...input, name: input.name.trim(), instructions: input.instructions.trim() };
+    }
+
+    if (input.action === "update") {
+      return { ...input, name: input.name?.trim(), instructions: input.instructions?.trim() };
+    }
+
+    return input;
+  })
+  .meta({ ...triggerToolSchema, description: triggerPayloadLimit });
 
 export type TriggerInput = z.output<typeof TriggerInput>;
 export const DeleteInput = z.strictObject({ targets: scheduleTargets });

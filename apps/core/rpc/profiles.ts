@@ -31,9 +31,7 @@ export const callProfiles = async (
         throw new AdeError("not_found", "Select an active Viber profile.");
       }
 
-      await engine.schedules.abortForProfile(input.profile_id);
-
-      await engine.withStorageMaintenance(async () => {
+      await engine.withProfileStorageMaintenance(input.profile_id, async () => {
         for (const session of engine.viberSessions.store.list(input.profile_id)) {
           const row = engine.db.all<{ workspace: string | null }>(
             "SELECT workspace FROM viber_sessions WHERE id=?",
@@ -77,6 +75,7 @@ export const callProfiles = async (
           );
         });
 
+        engine.viberSessions.userActions.reconcile();
         engine.changed();
       });
 

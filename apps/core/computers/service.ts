@@ -17,7 +17,7 @@ import {
 } from "./image";
 import { ComputerDesktop } from "./desktop";
 import { desktopSeccomp } from "./seccomp";
-import { openComputerServices, verifiedBootFile } from "./services";
+import { guestExec, openComputerServices, verifiedBootFile } from "./services";
 import type { ComputerStatus } from "./contracts";
 import { browserScript } from "../tools/computer/browser";
 
@@ -733,8 +733,20 @@ export class Computers {
     };
   };
 
-  runBrowser = async (args: string[], signal: AbortSignal, insideTurn = false) => {
-    signal.throwIfAborted();
+  runBrowser = async (
+    args: string[],
+    signal: AbortSignal,
+    insideTurn = false,
+    available = () => true,
+  ) => {
+    const assertAvailable = () => {
+      signal.throwIfAborted();
+      if (!available()) {
+        throw new AdeError("busy", "Shared Computer permission or availability changed.");
+      }
+    };
+
+    assertAvailable();
     if (!insideTurn) {
       if (this.clients) {
         throw new AdeError("busy", "Shared Computer is in use by another execution.");
@@ -742,7 +754,9 @@ export class Computers {
 
       if (args[0] !== "close") {
         await this.operation;
+        assertAvailable();
         const current = await this.running().catch(() => undefined);
+        assertAvailable();
         if (!current) {
           const state = await (this.operation ?? this.control("start"));
           if (state.status !== "ready") {
@@ -763,9 +777,17 @@ export class Computers {
 
     const operation = (async () => {
       const target = await this.running();
+      assertAvailable();
       return this.docker.command(
         target.socket,
-        ["exec", target.id, "node", "-e", browserScript, "--", ...args],
+        guestExec(target, [
+          "/usr/local/bin/node",
+          "-e",
+          browserScript,
+          "--",
+          "vibestar-browser",
+          ...args,
+        ]),
         {
           signal,
           timeoutMs: 12000,
@@ -792,6 +814,14 @@ export class Computers {
     run: (mount: { files: string; socket?: string }) => Promise<T>,
     servicesAvailable?: () => boolean,
   ) => {
+    const assertAvailable = () => {
+      signal.throwIfAborted();
+      if (servicesAvailable && !servicesAvailable()) {
+        throw new AdeError("busy", "Shared Computer permission or availability changed.");
+      }
+    };
+
+    assertAvailable();
     if (this.operation || this.clients) {
       throw new AdeError("busy", "Wait for the Shared Computer operation to finish.");
     }
@@ -800,6 +830,7 @@ export class Computers {
 
     const operation = (async () => {
       const running = await this.running();
+      assertAvailable();
 
       const services = readOnly
         ? undefined
@@ -824,6 +855,7 @@ export class Computers {
           );
         }
 
+        assertAvailable();
         return await run({ files: this.filesRoot, socket: services?.socket });
       } finally {
         await services?.close();

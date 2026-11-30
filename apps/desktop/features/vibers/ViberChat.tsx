@@ -344,6 +344,7 @@ export const ViberChat = ({
                 },
               ]}
               busy={busy || stopping}
+              draftLocked={busy}
               disabled={!!composerInvalid}
               stop={submitted ? () => void stop() : undefined}
               model={modelControl}

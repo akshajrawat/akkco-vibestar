@@ -498,7 +498,10 @@ it("renders schedules, collapses the section and refreshes results when the runt
 
   fireEvent.click(screen.getByRole("button", { name: /Show 1 more/ }));
   expect(screen.getByText("Old check")).toBeTruthy();
-  rows.shift();
+
+  rpc.mockImplementation((method: string) =>
+    method === "viber.schedule.list" ? Promise.resolve(rows.slice(1)) : Promise.resolve({}),
+  );
 
   rerender(
     <ComputerPanel

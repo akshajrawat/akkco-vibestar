@@ -16,6 +16,13 @@ export interface NativeTool {
   run: (input: unknown, signal: AbortSignal) => unknown;
 }
 
+// A scheduled result can contain 250 observations with 3,500 UTF-16 code
+// units each. Each unit can take six JSON bytes when escaped.
+const maxRequestBytes = 6 * 1024 * 1024;
+
+export const nativeToolCallBytes = (name: string, input: unknown) =>
+  Buffer.byteLength(JSON.stringify({ name, arguments: input }));
+
 const protocol = String.raw`
 const readline = require("node:readline").createInterface({ input: process.stdin });
 const { request } = require("node:http");
@@ -36,7 +43,7 @@ readline.on("line", (line) => {
   } else if (message.method === "tools/list") {
     send(message.id, { tools: tools });
   } else if (message.method === "tools/call" && tools.some((tool) => tool.name === params.name)) {
-    const req = request({ socketPath: process.argv[2], method: "POST", path: "/" }, (res) => {
+    const req = request({ socketPath: process.argv[2], method: "POST", path: "/", agent: false }, (res) => {
       const parts = [];
       res.on("data", (part) => parts.push(part));
       res.on("end", () => {
@@ -68,7 +75,7 @@ export const openNativeTools = async (root: string, tools: NativeTool[], signal:
   const definitions = tools.map(({ name, description, input }) => ({
     name,
     description,
-    inputSchema: z.toJSONSchema(input),
+    inputSchema: { type: "object", ...z.toJSONSchema(input, { io: "input" }) },
   }));
 
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
@@ -77,12 +84,16 @@ export const openNativeTools = async (root: string, tools: NativeTool[], signal:
       let bytes = 0;
       for await (const chunk of request) {
         bytes += chunk.length;
-        if (bytes > 128 * 1024) {
-          response.writeHead(413).end();
-          return;
+        if (bytes > maxRequestBytes) {
+          chunks.length = 0;
+        } else {
+          chunks.push(chunk);
         }
+      }
 
-        chunks.push(chunk);
+      if (bytes > maxRequestBytes) {
+        response.writeHead(413).end();
+        return;
       }
 
       runSignal.throwIfAborted();
@@ -106,7 +117,7 @@ export const openNativeTools = async (root: string, tools: NativeTool[], signal:
       const body = JSON.stringify({ ok: true, result });
 
       response.end(
-        body.length > 1_000_000
+        Buffer.byteLength(body) > 1_000_000
           ? JSON.stringify({ ok: false, error: "The result is too large. Narrow the request." })
           : body,
       );

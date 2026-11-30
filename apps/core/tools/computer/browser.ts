@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AdeError } from "../../domain";
 import { redact } from "../../execution/runtime/process";
 import type { NativeTool } from "../transport";
+import { readBrowserDocument } from "./browser-network";
 import { browserUrl, namedSuffix, privateSuffix, publicHostname } from "./urls";
 
 const input = z.strictObject({
@@ -16,6 +17,8 @@ const page = z.strictObject({
   title: z.string(),
   text: z.string(),
   authentication_required: z.boolean(),
+  verified: z.boolean().optional(),
+  handoff_url: z.string().optional(),
   links: z.array(z.strictObject({ label: z.string(), url: z.string() })),
 });
 
@@ -33,13 +36,18 @@ const snapshotExpression = `(() => {
         })()`;
 
 // Runs in the existing Chromium container. Arguments are data; all CDP operations are fixed.
-export const browserScript = String.raw`
-const [action, tab, address, ...allowed] = process.argv.slice(1);
-const endpoint = "http://127.0.0.1:9222";
+export const browserScriptFor = (
+  readDocumentSource = readBrowserDocument.toString(),
+  endpoint = "http://127.0.0.1:9222",
+) => String.raw`
+const [action, tab, address, ...allowed] = process.argv.slice(2);
+const readDocument = (${readDocumentSource});
+const endpoint = ${JSON.stringify(endpoint)};
 const publicUrl = (url) => url.protocol === "https:" && !url.username && !url.password &&
   !url.port && ${publicHostname}.test(url.hostname) && !${privateSuffix}.test(url.hostname) &&
   ${namedSuffix}.test(url.hostname.split(".").at(-1));
-const permitted = (url) => publicUrl(url) && (allowed.length === 0 || allowed.includes(url.origin));
+const permitted = (url) => publicUrl(url) && allowed.includes(url.origin);
+const isLogin = (url) => /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth2?|sso)(?:[.\/_-]|$)/i.test(url.hostname + url.pathname);
 (async () => {
   let id = tab;
   let created = false;
@@ -50,7 +58,10 @@ const permitted = (url) => publicUrl(url) && (allowed.length === 0 || allowed.in
     }
     return;
   }
-  if (!id || !tabs.some((item) => item.id === id)) {
+  if (id && !tabs.some((item) => item.id === id)) {
+    throw new Error("The browser tab is no longer available.");
+  }
+  if (!id) {
     const target = await (await fetch(endpoint + "/json/new?about:blank", { method: "PUT" })).json();
     id = target.id;
     created = true;
@@ -80,41 +91,107 @@ const permitted = (url) => publicUrl(url) && (allowed.length === 0 || allowed.in
     socket.send(JSON.stringify({ id, method, params }));
   });
   try {
-    if (action === "open") {
-      if (!permitted(new URL(address))) { throw new Error("Address is outside this execution's scope."); }
+    if (action === "activate") {
+      if (!publicUrl(new URL(address))) { throw new Error("Invalid sign-in address."); }
       await send("Page.bringToFront");
-      const loaded = new Promise((resolve) => {
-        const onLoad = (event) => {
-          if (JSON.parse(event.data).method === "Page.loadEventFired") {
-            socket.removeEventListener("message", onLoad);
-            resolve();
-          }
-        };
-        socket.addEventListener("message", onLoad);
-      });
-      await send("Page.enable");
       const navigation = await send("Page.navigate", { url: address });
       if (navigation.errorText) { throw new Error("Chromium could not open the address."); }
-      await Promise.race([loaded, new Promise((resolve) => setTimeout(resolve, 3500).unref())]);
+      return;
     }
 
+    await send("Page.enable");
+    await send("Network.enable");
+    await send("Network.setBypassServiceWorker", { bypass: true });
+    await send("Network.setCacheDisabled", { cacheDisabled: true });
+    const before = await send("Page.getFrameTree");
+    const frameId = before.frameTree.frame.id;
+    const targetUrl = new URL(action === "open" ? address : before.frameTree.frame.url);
+    if (!allowed.length) { allowed.push(targetUrl.origin); }
+    if (!permitted(targetUrl)) { throw new Error("Address is outside this execution's scope."); }
+    targetUrl.hash = "";
+
+    let document;
+    let handoff;
+    let failure;
+    let hops = 0;
+    let loaded;
+    const ready = new Promise((resolve) => { loaded = resolve; });
+    socket.addEventListener("message", ({ data }) => {
+      const event = JSON.parse(data);
+      if (event.method === "Page.loadEventFired") { loaded(); }
+      if (event.method !== "Fetch.requestPaused") { return; }
+      const { requestId, request, frameId: requestedFrame, resourceType } = event.params;
+      const refuse = () => send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+      void (async () => {
+        if (requestedFrame !== frameId || resourceType !== "Document" || request.method !== "GET") {
+          await refuse();
+          return;
+        }
+        const url = new URL(request.url);
+        if (!permitted(url)) {
+          if (publicUrl(url) && isLogin(url)) { handoff = url.href; }
+          await refuse();
+          return;
+        }
+        if (++hops > 10) { await refuse(); return; }
+        const { cookies } = await send("Network.getCookies", { urls: [url.href] });
+        const cookie = cookies
+          .filter(({ partitionKey }) => !partitionKey)
+          .map(({ name, value }) => name + "=" + value)
+          .join("; ");
+        document = await readDocument(url.href, cookie);
+        document.url = url.href;
+        const location = document.headers.find(({ name }) => name.toLowerCase() === "location");
+        if ([301, 302, 303, 307, 308].includes(document.status) && location) {
+          const next = new URL(location.value, url);
+          if (!permitted(next)) {
+            if (publicUrl(next) && isLogin(next)) { handoff = next.href; }
+            await refuse();
+            return;
+          }
+        }
+        // The user opens the interactive version of this document explicitly during handoff.
+        document.headers.push({
+          name: "Content-Security-Policy",
+          value: "sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'",
+        });
+        await send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: document.status,
+          responseHeaders: document.headers,
+          body: document.body,
+        });
+      })().catch(async (error) => {
+        failure = error;
+        await refuse().catch(() => {});
+      });
+    });
+    await send("Fetch.enable");
+    const navigation = await send("Page.navigate", { url: targetUrl.href });
+    if (handoff) {
+      console.log(JSON.stringify({ id, url: handoff, handoff_url: handoff, title: "", text: "", links: [], authentication_required: true, verified: false }));
+      return;
+    }
+    if (failure || navigation.errorText || !document) { throw new Error("Chromium could not open the address."); }
+    await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
     const current = await send("Page.getFrameTree");
     const url = new URL(current.frameTree.frame.url);
-    const scoped = permitted(url);
-    const login = publicUrl(url) &&
-      /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth|sso)(?:[.\/_-]|$)/i.test(url.hostname + url.pathname);
-    const display = url.origin + url.pathname;
+    url.hash = "";
+    if (!permitted(url) || url.href !== document.url) { throw new Error("The browser document changed."); }
+    const login = document.status === 401 || isLogin(url);
+    const verified = document.status >= 200 && document.status < 300;
     let data = { title: "", text: "", links: [], authentication_required: login };
-    if (scoped && !login) {
-      const world = await send("Page.createIsolatedWorld", { frameId: current.frameTree.frame.id });
+    if (verified && !login) {
+      const world = await send("Page.createIsolatedWorld", { frameId });
       const snapshot = await send("Runtime.evaluate", {
         returnByValue: true,
         contextId: world.executionContextId,
         expression: ${JSON.stringify(snapshotExpression)},
       });
-      data = snapshot.result.value ?? data;
+      if (!snapshot.result.value || snapshot.exceptionDetails) { throw new Error("Could not read the browser document."); }
+      data = snapshot.result.value;
     }
-    console.log(JSON.stringify({ id, url: display, ...data }));
+    console.log(JSON.stringify({ id, url: url.href, ...data, verified: verified && !data.authentication_required }));
   } catch (error) {
     if (created) {
       await fetch(endpoint + "/json/close/" + id);
@@ -129,15 +206,40 @@ const permitted = (url) => publicUrl(url) && (allowed.length === 0 || allowed.in
 });
 `;
 
+export const browserScript = browserScriptFor();
+
 type BrowserCommand = (args: string[], signal: AbortSignal) => Promise<string>;
 
-export const browserTool = (command: BrowserCommand, origins?: string[]) => {
-  let tab = "";
-  let hostname: string | undefined;
-  let authenticationRequired = false;
+export interface BrowserLease {
+  tab: string;
+  hostname: string;
+  activate: (signal: AbortSignal) => Promise<void>;
+  resume: () => void;
+  close: (signal: AbortSignal) => Promise<void>;
+}
+
+export const browserTool = (command: BrowserCommand, origins?: string[], retainedTab = "") => {
+  let tab = retainedTab;
+  let signInUrl: URL | undefined;
   let handover = false;
   let running = false;
+  let closing: Promise<void> | undefined;
   let links: string[] = [];
+  const verified = new Set<string>();
+
+  const close = async (signal: AbortSignal) => {
+    if (tab && !handover) {
+      closing ??= command(["close", tab, ""], signal)
+        .then(() => {
+          tab = "";
+        })
+        .finally(() => {
+          closing = undefined;
+        });
+
+      await closing;
+    }
+  };
 
   const tool: NativeTool = {
     name: "computer_browser",
@@ -154,6 +256,8 @@ export const browserTool = (command: BrowserCommand, origins?: string[]) => {
 
       const { action, url, link } = input.parse(raw);
       const address = action === "follow" ? links[link ?? -1] : url;
+      signInUrl = undefined;
+      links = [];
       const target = action === "inspect" ? undefined : browserUrl(address ?? "");
       if (target && origins && !origins.includes(target.origin)) {
         throw new AdeError(
@@ -176,15 +280,23 @@ export const browserTool = (command: BrowserCommand, origins?: string[]) => {
         const result = page.parse(JSON.parse(rawPage));
         tab = result.id;
         const current = browserUrl(result.url);
-        hostname = current.hostname;
-        authenticationRequired = result.authentication_required;
         const allowed = !origins || origins.includes(current.origin);
+        if (result.authentication_required && (allowed || result.handoff_url)) {
+          signInUrl = result.handoff_url ? browserUrl(result.handoff_url) : current;
+        }
+
+        if (allowed && result.verified && !result.authentication_required) {
+          verified.add(current.href);
+        }
 
         links =
           allowed && !result.authentication_required ? result.links.map(({ url }) => url) : [];
 
         return {
-          url: result.authentication_required || !allowed ? current.origin : redact(result.url),
+          url:
+            result.authentication_required || !allowed
+              ? current.origin
+              : redact(current.origin + current.pathname),
           title: allowed ? redact(result.title) : "",
           text: allowed ? redact(result.text) : "",
           links: allowed
@@ -201,8 +313,9 @@ export const browserTool = (command: BrowserCommand, origins?: string[]) => {
 
   return {
     tool,
-    takeover: () => {
-      if (!hostname || !authenticationRequired || running || handover) {
+    verified,
+    takeover: (): BrowserLease => {
+      if (!signInUrl || !tab || running || handover) {
         throw new AdeError(
           "browser_state",
           "Open the relevant sign-in page before requesting takeover.",
@@ -210,15 +323,22 @@ export const browserTool = (command: BrowserCommand, origins?: string[]) => {
       }
 
       handover = true;
-      return hostname;
+      const address = signInUrl;
+      return {
+        tab,
+        hostname: address.hostname,
+        activate: async (signal) => {
+          await command(["activate", tab, address.href], signal);
+        },
+        resume: () => {
+          handover = false;
+        },
+        close: async (signal) => {
+          handover = false;
+          await close(signal);
+        },
+      };
     },
-    resume: () => {
-      handover = false;
-    },
-    close: async (signal: AbortSignal) => {
-      if (tab && !handover) {
-        await command(["close", tab, ""], signal).catch(() => undefined);
-      }
-    },
+    close,
   };
 };

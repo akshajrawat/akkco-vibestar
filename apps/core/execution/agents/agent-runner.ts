@@ -658,6 +658,13 @@ export class AgentRunner {
         signal: runSignal,
         deadline,
         beforeSpawn: () => {
+          if (sharedComputer && !this.db.settings().allow_viber_communication) {
+            throw new AdeError(
+              "computer_permission",
+              "Shared Computer access was revoked before dispatch.",
+            );
+          }
+
           if (options.viberSession) {
             new ViberSessionStore(this.db).markInvocation(options.viberSession.messageId);
           }

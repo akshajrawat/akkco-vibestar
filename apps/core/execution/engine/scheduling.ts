@@ -28,8 +28,8 @@ export class EngineScheduling {
     return result;
   };
 
-  withStorageMaintenance = async <T>(operation: () => Promise<T>) => {
-    const blockers = this.cleanupBlockers();
+  withStorageMaintenance = async <T>(operation: () => Promise<T>, drainingSignal?: AbortSignal) => {
+    const blockers = this.cleanupBlockers(undefined, drainingSignal);
     if (blockers.length) {
       throw new AdeError("busy", "Storage cleanup is waiting for active operations to finish.", {
         blockers,
@@ -45,10 +45,14 @@ export class EngineScheduling {
     }
   };
 
-  cleanupBlockers = (idFilter?: string): ActivityBlocker[] => {
+  cleanupBlockers = (idFilter?: string, drainingSignal?: AbortSignal): ActivityBlocker[] => {
     const blockers: ActivityBlocker[] = [];
 
     for (const [id, activity] of this.state.active) {
+      if (activity.signal === drainingSignal) {
+        continue;
+      }
+
       blockers.push({
         id: `run:${id}`,
         kind: "viber",
@@ -223,7 +227,7 @@ export class EngineScheduling {
         this.host.changed();
       });
 
-    this.state.active.set(key, { controller, promise, purpose });
+    this.state.active.set(key, { controller, signal, promise, purpose });
     try {
       return await result;
     } finally {

@@ -13,6 +13,7 @@ import {
   sharedDirectory,
 } from "../../apps/core/computers/image";
 import { desktopSeccomp } from "../../apps/core/computers/seccomp";
+import { openComputerServices } from "../../apps/core/computers/services";
 import { AdeError } from "../../apps/core/domain";
 import { Engine } from "../../apps/core/execution/engine";
 
@@ -43,6 +44,67 @@ const bind = (host = engine) =>
   );
 
 const daemon = { socket: "/test.sock", daemon_id: "test-daemon" };
+
+it("does not auto-start the browser computer when Stop arrives during boot verification", async () => {
+  bind();
+  const controller = new AbortController();
+
+  vi.spyOn(ComputerDocker.prototype, "daemon").mockImplementation(async () => {
+    controller.abort(new Error("stopped"));
+    throw new Error("Computer was unavailable");
+  });
+
+  const start = vi.spyOn(engine.computers, "control");
+
+  await expect(
+    engine.computers.runBrowser(["open", "", "https://example.org/"], controller.signal),
+  ).rejects.toThrow("stopped");
+
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("refuses a service request when a user takes control during boot verification", async () => {
+  const docker = new ComputerDocker(engine.root);
+  const execute = vi.spyOn(docker, "run");
+  let available = true;
+
+  const services = await openComputerServices(
+    engine.root,
+    docker,
+    { ...daemon, id: "desktop", bootToken: "verified" },
+    new AbortController().signal,
+    async () => {
+      available = false;
+      return true;
+    },
+    () => available,
+  );
+
+  try {
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const client = request(
+        {
+          socketPath: services.socket,
+          method: "POST",
+          path: "/exec",
+          headers: { host: "computer" },
+        },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        },
+      );
+
+      client.once("error", reject);
+      client.end("printf fixture");
+    });
+
+    expect(status).toBe(503);
+    expect(execute).not.toHaveBeenCalled();
+  } finally {
+    await services.close();
+  }
+});
 
 it.each([
   ["Ubuntu", "powershell.exe", "Start-Process -FilePath $exe -WorkingDirectory"],

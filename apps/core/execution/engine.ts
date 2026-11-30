@@ -56,16 +56,27 @@ export class Engine extends EventEmitter {
     label = "Repository preparation is running",
   ) => this.scheduling.repositoryOperation(operation, label);
 
-  withStorageMaintenance = async <T>(operation: () => Promise<T>) => {
+  private runStorageMaintenance = async <T>(
+    operation: () => Promise<T>,
+    drainingSignal?: AbortSignal,
+  ) => {
     try {
-      return await this.scheduling.withStorageMaintenance(operation);
+      return await this.scheduling.withStorageMaintenance(operation, drainingSignal);
     } finally {
       this.schedules.wake();
     }
   };
 
-  cleanupBlockers = (...args: Parameters<EngineScheduling["cleanupBlockers"]>) =>
-    this.scheduling.cleanupBlockers(...args);
+  withStorageMaintenance = <T>(operation: () => Promise<T>) =>
+    this.runStorageMaintenance(operation);
+
+  withProfileStorageMaintenance = <T>(profileId: string, operation: () => Promise<T>) =>
+    this.runStorageMaintenance(async () => {
+      await this.schedules.abortForProfile(profileId);
+      return operation();
+    }, this.schedules.activeSignalForProfile(profileId));
+
+  cleanupBlockers = (idFilter?: string) => this.scheduling.cleanupBlockers(idFilter);
 
   trackActivity = (...args: Parameters<EngineScheduling["trackActivity"]>) =>
     this.scheduling.trackActivity(...args);
@@ -131,7 +142,10 @@ export class Engine extends EventEmitter {
     this.schedules = new ViberSchedules(
       database,
       () => !this.state.closed && !this.state.maintenance,
-      this.changed,
+      () => {
+        this.viberSessions?.userActions.reconcile();
+        this.changed();
+      },
       (...args) => this.viberSessions.runScheduledInstruction(...args),
     );
 
@@ -260,9 +274,11 @@ export class Engine extends EventEmitter {
 
         const closed = await Promise.allSettled([
           this.memory.close(),
-          this.computers.close(),
+          this.schedules
+            .close()
+            .finally(this.viberSessions.userActions.close)
+            .finally(this.computers.close),
           this.repositoryIndex.close(),
-          this.schedules.close(),
         ]);
 
         const failure = closed.find((result) => result.status === "rejected");

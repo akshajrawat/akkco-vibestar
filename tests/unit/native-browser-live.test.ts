@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:https";
@@ -6,9 +7,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
-import { browserScript, browserTool } from "../../apps/core/tools/computer/browser";
+import { browserScriptFor, browserTool } from "../../apps/core/tools/computer/browser";
 
 const execute = promisify(execFile);
+
+const terminateChrome = (pid: number | undefined) => {
+  if (!pid) {
+    return;
+  }
+
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+      throw error;
+    }
+  }
+};
 
 it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
   "navigates real Chrome, redacts sign-in and verifies a browser cookie after takeover",
@@ -28,109 +43,248 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
         "1",
         "-subj",
         "/CN=browser-fixture.example",
+        "-addext",
+        "subjectAltName=DNS:browser-fixture.example,DNS:redirect-fixture.example",
         "-keyout",
         key,
         "-out",
         cert,
       ]);
 
-      const server = createServer(
-        { key: await readFile(key), cert: await readFile(cert) },
-        (req, res) => {
-          res.setHeader("Content-Type", "text/html; charset=utf-8");
+      const certificate = await readFile(cert);
 
-          if (req.url === "/authenticate") {
-            res
-              .writeHead(302, {
-                "Set-Cookie": "fixture_login=yes; Secure; HttpOnly",
-                Location: "/",
-              })
-              .end();
-          } else if (req.headers.cookie?.includes("fixture_login=yes")) {
-            res.end('<a href="/details">Open details</a><p>Verified demo account</p>');
-          } else {
-            res.end(
-              '<form action="/authenticate"><input type="password" value="fixture-secret"><button>Sign in</button></form>',
-            );
-          }
-        },
-      );
+      const fingerprint = createHash("sha256")
+        .update(new X509Certificate(certificate).publicKey.export({ format: "der", type: "spki" }))
+        .digest("base64");
 
-      server.listen({ host: "127.0.0.1", port: 0 });
-      await once(server, "listening");
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        throw new Error("Fixture listener did not bind.");
-      }
+      const received: { host: string | undefined; path: string | undefined }[] = [];
 
-      const origin = "https://browser-fixture.example";
+      const server = createServer({ key: await readFile(key), cert: certificate }, (req, res) => {
+        received.push({ host: req.headers.host, path: req.url });
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
 
-      const chrome = spawn(
-        "google-chrome",
-        [
-          "--headless",
-          "--disable-gpu",
-          "--no-first-run",
-          "--no-proxy-server",
-          "--ignore-certificate-errors",
-          "--disable-background-networking",
-          "--remote-debugging-port=0",
-          `--user-data-dir=${dir}`,
-          `--host-resolver-rules=MAP browser-fixture.example 127.0.0.1:${address.port}`,
-          "about:blank",
-        ],
-        { stdio: "ignore" },
-      );
+        if (req.url === "/same-origin") {
+          res.writeHead(302, { Location: "/details" }).end();
+        } else if (req.url === "/cross-origin") {
+          res.writeHead(302, { Location: "https://redirect-fixture.example/denied" }).end();
+        } else if (req.url === "/authenticate" && req.method === "POST") {
+          res
+            .writeHead(302, {
+              "Set-Cookie": "fixture_login=yes; Secure; HttpOnly",
+              Location: "/",
+            })
+            .end();
+        } else if (req.headers.cookie?.includes("fixture_login=yes")) {
+          res.end('<a href="/details">Open details</a><p>Verified demo account</p>');
+        } else {
+          res.end(
+            `<form action="/authenticate" method="post" ${req.headers["user-agent"] ? 'id="interactive-sign-in"' : ""}><input type="password" value="fixture-secret"><button>Sign in</button></form>`,
+          );
+        }
+      });
 
-      const exited = once(chrome, "exit");
       try {
-        let port = "";
+        server.listen({ host: "127.0.0.1", port: 0 });
+        await once(server, "listening");
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          throw new Error("Fixture listener did not bind.");
+        }
 
-        await expect
-          .poll(
-            async () => {
-              port = (
-                await readFile(join(dir, "DevToolsActivePort"), "utf8").catch(() => "")
-              ).split("\n")[0];
+        const origin = "https://browser-fixture.example";
+        const fixturePort = address.port;
+        const fixtureCertificate = certificate.toString();
 
-              return port;
-            },
-            { timeout: 10000 },
-          )
-          .toMatch(/^\d+$/);
+        const fixtureRequester =
+          (
+            fixtureGet: typeof import("node:https").get,
+            fixturePort: number,
+            fixtureCertificate: string,
+          ) =>
+          (url: string, cookie: string) => {
+            const address = new URL(url);
+            return new Promise((resolve, reject) => {
+              fixtureGet(
+                {
+                  hostname: "127.0.0.1",
+                  port: fixturePort,
+                  servername: address.hostname,
+                  path: address.pathname + address.search,
+                  ca: fixtureCertificate,
+                  headers: { host: address.host, cookie },
+                  signal: AbortSignal.timeout(5000),
+                },
+                async (response) => {
+                  try {
+                    const chunks: Buffer[] = [];
+                    for await (const chunk of response) {
+                      chunks.push(chunk);
+                    }
 
-        const script = browserScript.replace(":9222", `:${port}`);
+                    const headers = [];
+                    for (let i = 0; i < response.rawHeaders.length; i += 2) {
+                      headers.push({
+                        name: response.rawHeaders[i],
+                        value: response.rawHeaders[i + 1],
+                      });
+                    }
 
-        const command = async (args: string[], signal: AbortSignal) =>
-          (await execute(process.execPath, ["-e", script, "--", ...args], { signal })).stdout;
+                    resolve({
+                      status: response.statusCode,
+                      headers,
+                      body: Buffer.concat(chunks).toString("base64"),
+                    });
+                  } catch (error) {
+                    reject(error);
+                  }
+                },
+              ).once("error", reject);
+            });
+          };
 
-        const browser = browserTool(command, [origin]);
-        const signal = AbortSignal.timeout(15000);
-        const first = await browser.tool.run({ action: "open", url: origin }, signal);
-        expect(first).toMatchObject({ authentication_required: true, text: "", links: [] });
-        expect(JSON.stringify(first)).not.toContain("fixture-secret");
-        expect(browser.takeover()).toBe("browser-fixture.example");
-
-        await expect(browser.tool.run({ action: "inspect" }, signal)).rejects.toThrow(
-          "user takeover",
+        const chrome = spawn(
+          "google-chrome",
+          [
+            "--headless",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-proxy-server",
+            `--ignore-certificate-errors-spki-list=${fingerprint}`,
+            "--disable-background-networking",
+            "--remote-debugging-port=0",
+            `--user-data-dir=${dir}`,
+            `--host-resolver-rules=MAP browser-fixture.example 127.0.0.1:${address.port}, MAP redirect-fixture.example 127.0.0.1:${address.port}`,
+            "about:blank",
+          ],
+          { stdio: "ignore", detached: true },
         );
 
-        // Drive the fixture sign-in separately from the tool, as the desktop user would.
-        const fixturePage = await command(["open", "", origin + "/authenticate", origin], signal);
-        await command(["close", JSON.parse(fixturePage).id, ""], signal);
-        browser.resume();
+        const exited = once(chrome, "close").catch(() => undefined);
+        try {
+          await once(chrome, "spawn");
+          let port = "";
 
-        await expect(
-          browser.tool.run({ action: "open", url: origin }, signal),
-        ).resolves.toMatchObject({
-          authentication_required: false,
-          text: expect.stringContaining("Verified demo account"),
-        });
+          await expect
+            .poll(
+              async () => {
+                port = (
+                  await readFile(join(dir, "DevToolsActivePort"), "utf8").catch(() => "")
+                ).split("\n")[0];
 
-        await browser.close(signal);
+                return port;
+              },
+              { timeout: 10000 },
+            )
+            .toMatch(/^\d+$/);
+
+          const endpoint = `http://127.0.0.1:${port}`;
+
+          const script = browserScriptFor(
+            `(${fixtureRequester.toString()})(require("node:https").get, ${fixturePort}, ${JSON.stringify(fixtureCertificate)})`,
+            endpoint,
+          );
+
+          const command = async (args: string[], signal: AbortSignal) =>
+            (
+              await execute(process.execPath, ["-e", script, "--", "vibestar-browser", ...args], {
+                signal,
+              })
+            ).stdout;
+
+          const browser = browserTool(command, [origin]);
+          let lease: ReturnType<typeof browser.takeover> | undefined;
+          try {
+            const signal = AbortSignal.timeout(15000);
+            const first = await browser.tool.run({ action: "open", url: origin }, signal);
+            expect(first).toMatchObject({ authentication_required: true, text: "", links: [] });
+            expect(JSON.stringify(first)).not.toContain("fixture-secret");
+            expect(browser.verified.size).toBe(0);
+            lease = browser.takeover();
+            expect(lease.hostname).toBe("browser-fixture.example");
+
+            await expect(browser.tool.run({ action: "inspect" }, signal)).rejects.toThrow(
+              "user takeover",
+            );
+
+            await lease.activate(signal);
+            const list = await fetch(endpoint + "/json/list", { signal });
+            const targets = (await list.json()) as { id: string; webSocketDebuggerUrl: string }[];
+            const target = targets.find(({ id }) => id === lease!.tab);
+            expect(target).toBeDefined();
+            const socket = new WebSocket(target!.webSocketDebuggerUrl);
+            try {
+              await once(socket, "open", { signal });
+              let id = 0;
+
+              const evaluate = async (expression: string) => {
+                const reply = once(socket, "message", { signal });
+
+                socket.send(
+                  JSON.stringify({
+                    id: ++id,
+                    method: "Runtime.evaluate",
+                    params: { expression, returnByValue: true },
+                  }),
+                );
+
+                const [message] = await reply;
+                return JSON.parse(message.data).result?.result?.value;
+              };
+
+              await expect
+                .poll(() =>
+                  evaluate("Boolean(document.querySelector('#interactive-sign-in button'))"),
+                )
+                .toBe(true);
+
+              await evaluate("document.querySelector('#interactive-sign-in button').click()");
+
+              await expect
+                .poll(() => evaluate("document.body?.innerText"))
+                .toContain("Verified demo account");
+            } finally {
+              socket.close();
+            }
+
+            lease.resume();
+
+            await expect(browser.tool.run({ action: "inspect" }, signal)).resolves.toMatchObject({
+              url: origin + "/",
+              authentication_required: false,
+              text: expect.stringContaining("Verified demo account"),
+            });
+
+            await expect(
+              browser.tool.run({ action: "follow", link: 0 }, signal),
+            ).resolves.toMatchObject({
+              url: origin + "/details",
+              authentication_required: false,
+            });
+
+            expect(browser.verified.has(origin + "/details")).toBe(true);
+
+            await expect(
+              browser.tool.run({ action: "open", url: origin + "/same-origin" }, signal),
+            ).resolves.toMatchObject({ url: origin + "/details" });
+
+            await expect(
+              browser.tool.run({ action: "open", url: origin + "/cross-origin" }, signal),
+            ).rejects.toThrow("Shared Computer could not complete the browser operation");
+
+            expect(received).toContainEqual({
+              host: "browser-fixture.example",
+              path: "/cross-origin",
+            });
+
+            expect(received.filter(({ host }) => host === "redirect-fixture.example")).toEqual([]);
+          } finally {
+            await (lease ?? browser).close(AbortSignal.timeout(5000));
+          }
+        } finally {
+          terminateChrome(chrome.pid);
+          await exited;
+        }
       } finally {
-        chrome.kill("SIGTERM");
-        await exited;
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }

@@ -218,7 +218,7 @@ flowchart LR
     Lookup -->|No| RetryLookup["Retry lookup"] --> Lookup
     Lookup -->|No existing conversation| Greeting["New Viber · Greeting, sidebar preview and timestamp"]
     Chat -->|Send| Pending["Message appears immediately · Waits if execution slots are occupied"]
-    Chat -->|Turn fails| Failure["Red Failed label above message · Plain inline error"]
+    Chat -->|Turn fails| Failure["Red Failed label or restored draft · Plain inline error"]
 ```
 
 ```mermaid
@@ -227,11 +227,14 @@ flowchart LR
     Provider --> Skill["Read built-in scheduling skill"]
     Provider --> Tools["List, create, update or delete via native tools"]
     Tools --> Schedules["Viber schedules · SQLite"]
-    Schedules -->|Due| Runtime["Local scheduler · Claim occurrence"]
-    Runtime -->|Reminder| Chat
+    Schedules -->|Due| Runtime["Local scheduler · Select eligible occurrences"]
+    Runtime -->|Reminder| Reminder["Independent delivery · Run history and notification saved together"] --> Chat
     Runtime -->|Instruction| Run["Isolated provider run with scoped browser tools"]
-    Run -->|Result or meaningful change| Chat
+    Runtime -->|Browser approval required| Approval["Wait for approved origins"]
+    Approval -->|Origins saved| Runtime
+    Run --> Verified["Verify the exact saved target"]
+    Verified -->|Result or meaningful change| Chat
     Run -->|Sign-in needed| Takeover["Chat card · Take control and sign in on Shared Computer"]
-    Takeover -->|Resume and verify| Runtime
+    Takeover -->|Resume with the same tab| Runtime
     Schedules --> Panel["Computer panel · Collapsible status, cadence, timezone and results"]
 ```

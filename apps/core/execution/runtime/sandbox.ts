@@ -264,19 +264,27 @@ export const sandboxInvocation = async (
   const configurationMounts: string[] = [];
   if (provider) {
     const state = join(home, provider === "antigravity" ? ".gemini" : ".codex");
+    const antigravityCredentials = join(home, ".config", "antigravity");
+    if (provider === "antigravity" && background) {
+      // ACP writes conversation files even for detached turns. Seed only provider
+      // credentials into writable sandbox memory so no history survives the run.
+      const cli = join(state, "antigravity-cli");
+      args.push("--tmpfs", cli, "--tmpfs", antigravityCredentials);
+      for (const [source, seed] of [
+        [join(cli, "antigravity-oauth-token"), "/tmp/vibestar-antigravity-token"],
+        [join(antigravityCredentials, "credential-user-scope"), "/tmp/vibestar-antigravity-scope"],
+      ]) {
+        if (await exists(source)) {
+          args.push("--ro-bind", await realpath(source), seed);
+        }
+      }
+    } else {
+      if (await exists(state)) {
+        args.push("--bind", await realpath(state), state);
+      }
 
-    // Keep authentication and CLI state without loading ambient tool configuration.
-    const mountedState =
-      provider === "antigravity" && background ? join(state, "antigravity-cli") : state;
-
-    if (await exists(mountedState)) {
-      args.push("--bind", await realpath(mountedState), mountedState);
-    }
-
-    if (provider === "antigravity") {
-      const credentials = join(home, ".config", "antigravity");
-      if (await exists(credentials)) {
-        args.push("--bind", await realpath(credentials), credentials);
+      if (provider === "antigravity" && (await exists(antigravityCredentials))) {
+        args.push("--bind", await realpath(antigravityCredentials), antigravityCredentials);
       }
     }
 
@@ -577,7 +585,24 @@ export const sandboxInvocation = async (
     );
   }
 
-  args.push("--chdir", executionCwd, "--", invocation.program, ...invocation.args);
+  args.push("--chdir", executionCwd, "--");
+  if (provider === "antigravity" && background) {
+    args.push(
+      "/bin/sh",
+      "-ec",
+      `umask 077
+if [ -f /tmp/vibestar-antigravity-token ]; then
+  cp /tmp/vibestar-antigravity-token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+fi
+if [ -f /tmp/vibestar-antigravity-scope ]; then
+  cp /tmp/vibestar-antigravity-scope "$HOME/.config/antigravity/credential-user-scope"
+fi
+exec "$@"`,
+      "vibestar-antigravity",
+    );
+  }
+
+  args.push(invocation.program, ...invocation.args);
   return {
     program: "bwrap",
     args,

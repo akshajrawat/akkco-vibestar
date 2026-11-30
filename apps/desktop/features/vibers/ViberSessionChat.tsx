@@ -413,6 +413,7 @@ const SessionChat = ({
               },
             ]}
             busy={!!busy || active || stopping}
+            draftLocked={busy === "sending"}
             disabled={!data || !!composerInvalid}
             stop={active || submitted ? () => void stop() : undefined}
             model={
