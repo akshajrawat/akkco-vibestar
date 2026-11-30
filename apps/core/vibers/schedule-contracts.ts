@@ -29,6 +29,7 @@ export interface ViberSchedule {
   next_run_at: number | null;
   status: ScheduleStatus;
   running?: true;
+  browser_approval_revision?: number;
   last_result?: string | null;
 }
 

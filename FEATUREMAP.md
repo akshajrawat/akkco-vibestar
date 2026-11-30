@@ -231,8 +231,8 @@ flowchart LR
     Schedules -->|Due| Runtime["Local scheduler · Select eligible occurrences"]
     Runtime -->|Reminder| Reminder["Independent delivery · Run history and notification saved together"] --> Chat
     Runtime -->|Instruction| Run["Isolated provider run with scoped browser tools"]
-    Runtime -->|Migrated watch needs browser approval| Approval["Approve github.com in the Computer panel"]
-    Approval -->|Origin approved| Runtime
+    Runtime -->|Browser access needs approval| Approval["Review and approve this schedule's origins in the Computer panel"]
+    Approval -->|Schedule revision approved| Runtime
     Run --> Verified["Verify the exact saved target"]
     Verified -->|Result or meaningful change| Chat
     Run -->|Sign-in needed| Takeover["Chat card · Take control and sign in on Shared Computer"]

@@ -71,20 +71,28 @@ const applyRunFloor = (cadence: Cadence, at: number, lastRun: number | null, tim
   return cadence.kind === "clock" ? nextScheduleRun(cadence, earliest - 1, timezone) : earliest;
 };
 
-const unpack = (row: ScheduleRow): ViberSchedule => ({
-  id: row.id,
-  name: row.name,
-  instructions: row.instructions,
-  task: JSON.parse(row.task) as ScheduleTask,
-  cadence: JSON.parse(row.cadence) as Cadence,
-  timezone: row.timezone,
-  error: row.error,
-  last_run_at: row.last_run_at,
-  next_run_at: row.status === "blocked_sign_in" ? null : row.next_run_at,
-  last_result: row.last_result ?? null,
-  status: row.status,
-  ...(row.claim ? { running: true } : {}),
-});
+const browserApprovalError = "Approve browser origins in the Computer panel.";
+
+const unpack = (row: ScheduleRow): ViberSchedule => {
+  const task = JSON.parse(row.task) as ScheduleTask;
+  return {
+    id: row.id,
+    name: row.name,
+    instructions: row.instructions,
+    task,
+    cadence: JSON.parse(row.cadence) as Cadence,
+    timezone: row.timezone,
+    error: row.error,
+    last_run_at: row.last_run_at,
+    next_run_at: row.status === "blocked_sign_in" ? null : row.next_run_at,
+    last_result: row.last_result ?? null,
+    status: row.status,
+    ...(row.claim ? { running: true } : {}),
+    ...(task.kind === "instruction" && task.browser_approval_required
+      ? { browser_approval_revision: row.revision }
+      : {}),
+  };
+};
 
 export class ViberSchedules {
   private inFlight?: {
@@ -378,6 +386,7 @@ export class ViberSchedules {
     cadence: Cadence,
     previous?: ScheduleTask,
     approveBrowser = false,
+    instructionsChanged = false,
   ): ScheduleTask => {
     if ((input.task ?? previous?.kind) === "reminder") {
       return { kind: "reminder" };
@@ -388,14 +397,26 @@ export class ViberSchedules {
     const changesOnly =
       cadence.kind !== "once" && (input.changes_only ?? instruction?.changes_only);
 
-    const origins = input.browser_origins?.map(browserOrigin) ?? instruction?.browser_origins;
+    const legacyPending =
+      instruction?.browser_approval_required && !instruction.browser_origins?.length;
 
-    const approvalRequired = instruction?.browser_approval_required && !approveBrowser;
+    const origins =
+      legacyPending && !approveBrowser
+        ? undefined
+        : [...new Set(input.browser_origins?.map(browserOrigin) ?? instruction?.browser_origins)];
+
+    const approvalRequired =
+      !approveBrowser &&
+      (legacyPending ||
+        (origins?.length &&
+          (instruction?.browser_approval_required ||
+            instructionsChanged ||
+            origins.some((origin) => !instruction?.browser_origins?.includes(origin)))));
 
     return {
       kind: "instruction",
       ...(changesOnly ? { changes_only: true } : {}),
-      ...(!approvalRequired && origins?.length ? { browser_origins: [...new Set(origins)] } : {}),
+      ...(origins?.length ? { browser_origins: origins } : {}),
       ...(approvalRequired ? { browser_approval_required: true } : {}),
     };
   };
@@ -426,8 +447,8 @@ export class ViberSchedules {
     const cursor = this.initialCursor(task, input.initial_result);
 
     this.db.run(
-      `INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,timezone,next_run_at,status,cursor)
-       VALUES(?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,timezone,next_run_at,status,cursor,error)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
       id,
       profileId,
       redact(input.name),
@@ -438,6 +459,7 @@ export class ViberSchedules {
       nextScheduleRun(cadence, time, timezone),
       "active",
       cursor,
+      task.kind === "instruction" && task.browser_approval_required ? browserApprovalError : null,
     );
 
     return this.get(profileId, id);
@@ -474,6 +496,7 @@ export class ViberSchedules {
       if (
         task.kind === "instruction" &&
         task.browser_approval_required &&
+        !task.browser_origins?.length &&
         input.task === "reminder"
       ) {
         throw new AdeError(
@@ -482,20 +505,25 @@ export class ViberSchedules {
         );
       }
 
-      task = this.task(input, cadence, task, approveBrowser);
       name = input.name ? redact(input.name) : name;
       instructions = input.instructions ? redact(input.instructions) : instructions;
 
+      task = this.task(
+        input,
+        cadence,
+        task,
+        approveBrowser,
+        instructions !== schedule.instructions,
+      );
+
       reset =
         instructions !== schedule.instructions ||
-        JSON.stringify(task) !== JSON.stringify(schedule.task);
+        (!approveBrowser && JSON.stringify(task) !== JSON.stringify(schedule.task));
 
       if (
         schedule.task.kind === "instruction" &&
         schedule.task.browser_approval_required &&
-        task.kind === "instruction" &&
-        task.browser_origins?.length &&
-        !task.browser_approval_required
+        !(task.kind === "instruction" && task.browser_approval_required)
       ) {
         error = null;
       }
@@ -517,7 +545,7 @@ export class ViberSchedules {
         timezone !== schedule.timezone ||
         JSON.stringify(cadence) !== JSON.stringify(schedule.cadence);
 
-      if (!reset && !timingChanged && cursor === null) {
+      if (!reset && !approveBrowser && !timingChanged && cursor === null) {
         if (name !== schedule.name) {
           this.db.run(
             "UPDATE viber_schedules SET name=? WHERE id=? AND profile_id=?",
@@ -542,6 +570,10 @@ export class ViberSchedules {
         status = "active";
         error = null;
         due = nextScheduleRun(cadence, time, timezone);
+      }
+
+      if (!terminal(status) && task.kind === "instruction" && task.browser_approval_required) {
+        error = browserApprovalError;
       }
     } else if (input.action === "pause") {
       if (terminal(status) || status === "paused") {
@@ -643,14 +675,18 @@ export class ViberSchedules {
     this.wake();
   };
 
-  approveMigratedBrowser = (profileId: string, id: string) => {
+  approveBrowser = (profileId: string, id: string, revision: number) => {
     const [schedule] = this.select(profileId, [id]);
+    const { task } = schedule;
     if (
       terminal(schedule.status) ||
-      schedule.task.kind !== "instruction" ||
-      !schedule.task.browser_approval_required
+      task.kind !== "instruction" ||
+      schedule.browser_approval_revision !== revision
     ) {
-      throw new AdeError("schedule_state", "This schedule is no longer awaiting browser approval.");
+      throw new AdeError(
+        "schedule_state",
+        "The browser approval request changed. Review the current schedule.",
+      );
     }
 
     const approved = this.db.transaction(() =>
@@ -660,7 +696,7 @@ export class ViberSchedules {
         {
           action: "update",
           targets: [id],
-          browser_origins: ["https://github.com"],
+          browser_origins: task.browser_origins ?? ["https://github.com"],
           name: undefined,
           instructions: undefined,
         },

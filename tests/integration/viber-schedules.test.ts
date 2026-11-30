@@ -167,8 +167,12 @@ const scope = () => ({ profileId, sessionId: session.id });
 const list = () =>
   rpc.call("viber.schedule.list", { profile_id: profileId }) as Promise<ViberSchedule[]>;
 
-const create = (input: unknown) =>
-  engine.schedules.trigger(scope(), TriggerInput.parse(input)).schedules[0];
+const create = (input: unknown) => {
+  const schedule = engine.schedules.trigger(scope(), TriggerInput.parse(input)).schedules[0];
+  return schedule.browser_approval_revision === undefined
+    ? schedule
+    : engine.schedules.approveBrowser(profileId, schedule.id, schedule.browser_approval_revision);
+};
 
 const due = (id: string) => {
   const time = Date.now();
@@ -608,7 +612,7 @@ it("invalidates a pending sign-in when the schedule is actually edited", async (
   expect(edited).toMatchObject({
     status: "paused",
     next_run_at: null,
-    error: "The schedule changed. Resume it to check whether sign-in is still needed.",
+    error: "Approve browser origins in the Computer panel.",
   });
 
   expect(engine.viberSessions.detail(session.id, profileId).user_actions).toEqual([]);
@@ -850,6 +854,50 @@ it("delivers a due reminder while the original instruction run is retrying final
   expect(afterBulkRun.schedules).toEqual([]);
 });
 
+it("requires user approval on creation and when the schedule's browser scope changes", async () => {
+  const [schedule] = engine.schedules.trigger(
+    scope(),
+    TriggerInput.parse(monitor("Pending browser access")),
+  ).schedules;
+
+  const approve = (revision: number) =>
+    rpc.call("viber.schedule.approveBrowser", {
+      profile_id: profileId,
+      schedule_id: schedule.id,
+      revision,
+    });
+
+  const edit = (instructions: string) =>
+    engine.schedules.trigger(
+      scope(),
+      TriggerInput.parse({ action: "update", targets: [schedule.id], instructions }),
+    ).schedules[0];
+
+  expect(schedule.task).toMatchObject({
+    browser_approval_required: true,
+    browser_origins: [browserOrigin],
+  });
+
+  expect(() =>
+    engine.schedules.trigger(scope(), { action: "run_now", targets: [schedule.id] }),
+  ).toThrow("Approve browser origins");
+
+  const changed = edit(`Target URL: ${browserOrigin}/changed`);
+
+  await expect(approve(schedule.browser_approval_revision!)).rejects.toThrow(
+    "approval request changed",
+  );
+
+  await expect(approve(changed.browser_approval_revision!)).resolves.toMatchObject({
+    task: { browser_origins: [browserOrigin] },
+    error: null,
+  });
+
+  expect(edit(`Target URL: ${browserOrigin}/another`).task).toMatchObject({
+    browser_approval_required: true,
+  });
+});
+
 it("keeps an unapproved migrated schedule visible until the user approves GitHub", async () => {
   const schedule = create(monitor("Needs browser approval"));
   const notice = create(reminder("Independent reminder"));
@@ -888,9 +936,10 @@ it("keeps an unapproved migrated schedule visible until the user approves GitHub
   expect(attempted.task).toMatchObject({ browser_approval_required: true });
   expect(() => trigger({ action: "run_now" })).toThrow("Approve browser origins");
 
-  const approved = (await rpc.call("viber.schedule.approveMigratedBrowser", {
+  const approved = (await rpc.call("viber.schedule.approveBrowser", {
     profile_id: profileId,
     schedule_id: schedule.id,
+    revision: attempted.browser_approval_revision,
   })) as ViberSchedule;
 
   expect(approved.status).toBe("active");
@@ -1233,7 +1282,25 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
       .prepare("INSERT OR REPLACE INTO settings VALUES('github_schedule_account','owner')")
       .run();
 
+    legacy.prepare("DELETE FROM settings WHERE key='schedule_browser_grants_v1'").run();
+
     expect((await readFile(`${databasePath}-wal`)).length).toBeGreaterThan(0);
+
+    legacy.exec(`CREATE TRIGGER fail_legacy_conversion BEFORE DELETE ON settings
+      WHEN OLD.key='github_schedule_account' BEGIN SELECT raise(ABORT, 'Test conversion failure'); END`);
+
+    try {
+      await expect(open()).rejects.toThrow("Test conversion failure");
+
+      expect(
+        (await readdir(join(directory, "state"))).filter((name) =>
+          name.includes("before-generic-schedules"),
+        ),
+      ).toEqual([`${VIBESTAR_DB_NAME}.before-generic-schedules`]);
+    } finally {
+      legacy.exec("DROP TRIGGER fail_legacy_conversion");
+    }
+
     await open();
   } finally {
     legacy.close();
@@ -1251,7 +1318,12 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
   expect(rows.find(({ id }) => id === approvedGithub)).toMatchObject({
     status: "paused",
     instructions: "Watch PR #10\nTarget URL: https://github.com/owner/example",
-    task: { kind: "instruction", changes_only: true, browser_origins: ["https://github.com"] },
+    task: {
+      kind: "instruction",
+      changes_only: true,
+      browser_origins: ["https://github.com"],
+      browser_approval_required: true,
+    },
   });
 
   expect(rows.find(({ id }) => id === active)).toMatchObject({
@@ -1279,13 +1351,10 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
   expect(messages().find(({ id }) => id === transcript)).toMatchObject({ local_schedule: true });
 
   const stateDirectory = join(directory, "state");
-  const backupPrefix = `${VIBESTAR_DB_NAME}.before-generic-schedules-`;
+  const backupPrefix = `${VIBESTAR_DB_NAME}.before-generic-schedules`;
 
   const backups = async () =>
-    (await readdir(stateDirectory)).filter((name) => {
-      const suffix = name.slice(backupPrefix.length);
-      return name.startsWith(backupPrefix) && /^[0-9a-f]{16}$/.test(suffix);
-    });
+    (await readdir(stateDirectory)).filter((name) => name.startsWith(backupPrefix));
 
   expect(await backups()).toHaveLength(1);
   const [backupName] = await backups();
@@ -1337,6 +1406,13 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
   await copyFile(backupPath, restoredDatabase);
   await copyFile(`${databasePath}.viber-key`, restoredKey);
   await chmod(restoredKey, 0o600);
+
+  const restoreFixture = new BetterSqlite3(restoredDatabase, { fileMustExist: true });
+  try {
+    restoreFixture.exec("DROP TRIGGER fail_legacy_conversion");
+  } finally {
+    restoreFixture.close();
+  }
 
   const restored = await Engine.create(restoreRoot);
   try {

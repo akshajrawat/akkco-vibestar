@@ -228,6 +228,7 @@ export const ViberSchedules = ({
 
                     {schedule.task.kind === "instruction" &&
                       schedule.task.browser_approval_required &&
+                      schedule.browser_approval_revision !== undefined &&
                       schedule.status !== "cancelled" &&
                       schedule.status !== "completed" && (
                         <div className="mt-1 text-xs">
@@ -237,9 +238,10 @@ export const ViberSchedules = ({
                             onClick={() => {
                               setApprovalError(undefined);
 
-                              void rpc<ViberSchedule>("viber.schedule.approveMigratedBrowser", {
+                              void rpc<ViberSchedule>("viber.schedule.approveBrowser", {
                                 profile_id: profileId,
                                 schedule_id: schedule.id,
+                                revision: schedule.browser_approval_revision,
                               })
                                 .then((approved) => {
                                   setSchedules((rows) =>
@@ -254,7 +256,8 @@ export const ViberSchedules = ({
                                 );
                             }}
                           >
-                            Approve browser access to github.com
+                            Approve browser access to{" "}
+                            {schedule.task.browser_origins?.join(", ") ?? "github.com"}
                           </button>
                           {approvalError?.id === schedule.id && (
                             <p role="alert" className="mt-1 text-accent-red">

@@ -441,6 +441,7 @@ it("renders schedules, collapses the section and refreshes results when the runt
       name: "Check repo issues",
       instructions: "Check issues",
       task: { kind: "instruction", browser_approval_required: true },
+      browser_approval_revision: 2,
       cadence: { kind: "interval", minutes: 15 },
       timezone: "UTC",
       error: "Sign in on Shared Computer to continue.",
@@ -475,7 +476,7 @@ it("renders schedules, collapses the section and refreshes results when the runt
   ];
 
   rpc.mockImplementation(async (method: string) => {
-    if (method === "viber.schedule.approveMigratedBrowser") {
+    if (method === "viber.schedule.approveBrowser") {
       return { ...rows[2], task: { kind: "instruction", browser_origins: ["https://github.com"] } };
     }
 
@@ -495,9 +496,10 @@ it("renders schedules, collapses the section and refreshes results when the runt
   const approveName = "Approve browser access to github.com";
   fireEvent.click(screen.getByRole("button", { name: approveName }));
 
-  expect(rpc).toHaveBeenCalledWith("viber.schedule.approveMigratedBrowser", {
+  expect(rpc).toHaveBeenCalledWith("viber.schedule.approveBrowser", {
     profile_id: "profile-1",
     schedule_id: "3",
+    revision: 2,
   });
 
   await waitFor(() => expect(screen.queryByRole("button", { name: approveName })).toBeNull());

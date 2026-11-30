@@ -19,7 +19,7 @@ export const viberSessionMethods = [
   "viber.session.list",
   "viber.session.detail",
   "viber.schedule.list",
-  "viber.schedule.approveMigratedBrowser",
+  "viber.schedule.approveBrowser",
   "viber.userAction.takeControl",
   "viber.userAction.resolve",
   "viber.session.send",
@@ -88,17 +88,18 @@ export const callViberSessions = async (
         z.object({ profile_id: z.string().uuid() }).strict().parse(raw).profile_id,
       );
 
-    case "viber.schedule.approveMigratedBrowser": {
+    case "viber.schedule.approveBrowser": {
       engine.assertAvailable();
 
-      const { profile_id, schedule_id } = z
+      const { profile_id, schedule_id, revision } = z
         .strictObject({
           profile_id: z.uuid(),
           schedule_id: z.uuid(),
+          revision: z.number().int().nonnegative(),
         })
         .parse(raw);
 
-      return engine.schedules.approveMigratedBrowser(profile_id, schedule_id);
+      return engine.schedules.approveBrowser(profile_id, schedule_id, revision);
     }
 
     case "viber.userAction.takeControl": {

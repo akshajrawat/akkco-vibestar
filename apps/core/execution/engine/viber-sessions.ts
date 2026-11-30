@@ -270,7 +270,9 @@ export class ViberSessions {
         const workspace = await this.prepareWorkspace(sessionId, profileId, runSignal);
 
         const origins =
-          schedule.task.kind === "instruction" ? schedule.task.browser_origins : undefined;
+          schedule.task.kind === "instruction" && !schedule.task.browser_approval_required
+            ? schedule.task.browser_origins
+            : undefined;
 
         const allowed =
           Boolean(origins?.length) && this.host.db.settings().allow_viber_communication;
