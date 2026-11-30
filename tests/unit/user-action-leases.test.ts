@@ -6,6 +6,30 @@ import { UserActions } from "../../apps/core/tools/user-actions/service";
 import { ViberSessionStore } from "../../apps/core/vibers/store";
 import { createTestProfiles, testProfileIds } from "../helpers/viber-fixtures";
 
+it("recovers persisted sign-in tabs and keeps their records until closure succeeds", async () => {
+  const db = await Database.open(":memory:");
+  db.run("INSERT INTO viber_sign_in_tabs(tab) VALUES(?)", "abcd");
+  const actions = new UserActions(db, () => {});
+
+  const close = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Computer is unavailable"))
+    .mockResolvedValue(undefined);
+
+  try {
+    actions.recoverTabs(close);
+    expect(close).toHaveBeenCalledWith("abcd", expect.any(AbortSignal));
+    expect(db.all("SELECT tab FROM viber_sign_in_tabs")).toEqual([{ tab: "abcd" }]);
+
+    await actions.close();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(db.all("SELECT tab FROM viber_sign_in_tabs")).toEqual([]);
+  } finally {
+    await actions.close();
+    db.close();
+  }
+});
+
 it("releases a stopped foreground handoff even when its row and tab cleanup fail once", async () => {
   const db = await Database.open(":memory:");
   createTestProfiles(db);
@@ -25,7 +49,6 @@ it("releases a stopped foreground handoff even when its row and tab cleanup fail
       signInOrigin: () => undefined,
       tab: "abcd",
       resume: vi.fn(),
-      abandon: vi.fn(),
       activate: vi.fn().mockResolvedValue(undefined),
       close: vi
         .fn()

@@ -82,6 +82,7 @@ export const ViberSchedules = ({
 }) => {
   const [schedules, setSchedules] = useState<ViberSchedule[]>();
   const [error, setError] = useState("");
+  const [approvalError, setApprovalError] = useState<{ id: string; message: string }>();
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
   const sectionId = useId();
@@ -224,6 +225,44 @@ export const ViberSchedules = ({
                         {schedule.error.replaceAll("**", "")}
                       </p>
                     )}
+
+                    {schedule.task.kind === "instruction" &&
+                      schedule.task.browser_approval_required &&
+                      schedule.status !== "cancelled" &&
+                      schedule.status !== "completed" && (
+                        <div className="mt-1 text-xs">
+                          <button
+                            type="button"
+                            className="text-ink-secondary underline hover:text-foreground"
+                            onClick={() => {
+                              setApprovalError(undefined);
+
+                              void rpc<ViberSchedule>("viber.schedule.approveMigratedBrowser", {
+                                profile_id: profileId,
+                                schedule_id: schedule.id,
+                              })
+                                .then((approved) => {
+                                  setSchedules((rows) =>
+                                    rows?.map((row) => (row.id === approved.id ? approved : row)),
+                                  );
+                                })
+                                .catch((reason: unknown) =>
+                                  setApprovalError({
+                                    id: schedule.id,
+                                    message: errorMessage(reason),
+                                  }),
+                                );
+                            }}
+                          >
+                            Approve browser access to github.com
+                          </button>
+                          {approvalError?.id === schedule.id && (
+                            <p role="alert" className="mt-1 text-accent-red">
+                              {approvalError.message}
+                            </p>
+                          )}
+                        </div>
+                      )}
 
                     {schedule.last_result && schedule.last_result !== schedule.error && (
                       <details className="mt-1 text-xs text-ink-secondary">

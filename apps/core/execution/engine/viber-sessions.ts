@@ -53,6 +53,10 @@ export class ViberSessions {
   ) {
     this.store = new ViberSessionStore(host.db);
     this.userActions = new UserActions(host.db, host.changed, host.startWaiting);
+
+    this.userActions.recoverTabs((tab, signal) =>
+      host.computers.runBrowser(["close", tab, ""], signal),
+    );
   }
 
   prepareWorkspace = async (sessionId: string, profileId: string, signal?: AbortSignal) => {
@@ -201,7 +205,7 @@ export class ViberSessions {
     retained?: { tab: string; signInOrigin?: string },
   ) => {
     const browser = browserTool(
-      (args, signal) => {
+      async (args, signal) => {
         const available = () =>
           args[0] === "close" ||
           (this.host.db.settings().allow_viber_communication &&
@@ -211,7 +215,12 @@ export class ViberSessions {
           throw new AdeError("busy", "Shared Computer permission or availability changed.");
         }
 
-        return this.host.computers.runBrowser(args, signal, insideTurn, available);
+        const result = await this.host.computers.runBrowser(args, signal, insideTurn, available);
+        if (args[0] === "close") {
+          this.userActions.forgetTab(args[1]);
+        }
+
+        return result;
       },
       origins,
       retained,

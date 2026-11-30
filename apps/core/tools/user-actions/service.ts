@@ -25,7 +25,7 @@ export class UserActions {
     { browser: BrowserLease; scheduleId?: string; approval?: ScheduleApproval }
   >();
 
-  private readonly resumed = new Map<string, BrowserLease>();
+  private readonly resumed = new Map<string, { browser: BrowserLease; revision: number }>();
 
   private readonly discard = new Set<string>();
 
@@ -87,13 +87,8 @@ export class UserActions {
         }
       }
 
-      for (const [scheduleId, browser] of this.resumed) {
-        if (
-          !this.db.all(
-            "SELECT 1 FROM viber_schedules WHERE id=? AND status IN ('active','retrying')",
-            scheduleId,
-          ).length
-        ) {
+      for (const [scheduleId, { browser, revision }] of this.resumed) {
+        if (!this.matchesResumedSchedule(scheduleId, revision)) {
           this.resumed.delete(scheduleId);
           this.closing.add(browser.close);
         }
@@ -162,6 +157,23 @@ export class UserActions {
     this.closeReleased();
   };
 
+  private rememberTab = (tab: string) => {
+    this.db.run("INSERT OR IGNORE INTO viber_sign_in_tabs(tab) VALUES(?)", tab);
+  };
+
+  forgetTab = (tab: string) => {
+    this.db.run("DELETE FROM viber_sign_in_tabs WHERE tab=?", tab);
+  };
+
+  recoverTabs = (close: (tab: string, signal: AbortSignal) => Promise<unknown>) => {
+    for (const { tab } of this.db.all<{ tab: string }>("SELECT tab FROM viber_sign_in_tabs")) {
+      this.retryClose(async (signal) => {
+        await close(tab, signal);
+        this.forgetTab(tab);
+      });
+    }
+  };
+
   private release = (id: string, browser: BrowserLease) => {
     this.leases.delete(id);
     if (this.activation?.id === id) {
@@ -170,9 +182,7 @@ export class UserActions {
 
     if (this.takeover === id) {
       this.takeover = undefined;
-      browser.abandon();
       this.wakeQueue();
-      return;
     }
 
     browser.resume();
@@ -232,8 +242,8 @@ export class UserActions {
       this.release(id, browser);
     }
 
-    for (const lease of this.resumed.values()) {
-      this.closing.add(lease.close);
+    for (const { browser } of this.resumed.values()) {
+      this.closing.add(browser.close);
     }
 
     this.resumed.clear();
@@ -249,15 +259,27 @@ export class UserActions {
     }
   };
 
+  private matchesResumedSchedule = (scheduleId: string, revision: number) =>
+    this.db.all(
+      "SELECT 1 FROM viber_schedules WHERE id=? AND revision=? AND status IN ('active','retrying')",
+      scheduleId,
+      revision,
+    ).length > 0;
+
   reclaim = (scheduleId: string, allowed: boolean) => {
     const lease = this.resumed.get(scheduleId);
-    this.resumed.delete(scheduleId);
-    if (lease && !allowed) {
-      this.retryClose(lease.close);
+    if (!lease) {
       return;
     }
 
-    return lease && { tab: lease.tab, signInOrigin: lease.signInOrigin() };
+    const reuse = allowed && this.matchesResumedSchedule(scheduleId, lease.revision);
+    this.resumed.delete(scheduleId);
+    if (!reuse) {
+      this.retryClose(lease.browser.close);
+      return;
+    }
+
+    return { tab: lease.browser.tab, signInOrigin: lease.browser.signInOrigin() };
   };
 
   browserAction = (
@@ -283,6 +305,8 @@ export class UserActions {
       let continueBrowser = false;
       this.leases.set(id, { browser: lease, scheduleId, approval });
       try {
+        this.rememberTab(lease.tab);
+
         this.db.run(
           "INSERT INTO viber_user_actions(id,session_id,schedule_id,hostname,created_at,ready) VALUES(?,?,?,?,?,?)",
           id,
@@ -412,8 +436,9 @@ export class UserActions {
       const lease = this.leases.get(id)!;
       const { browser } = lease;
       this.leases.delete(id);
-      if (!dismiss) {
-        this.resumed.set(action.schedule_id, browser);
+      if (!dismiss && lease.approval) {
+        // Resuming increments the revision before notifying synchronous listeners.
+        this.resumed.set(action.schedule_id, { browser, revision: lease.approval.revision + 1 });
       }
 
       try {

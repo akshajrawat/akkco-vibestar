@@ -440,7 +440,7 @@ it("renders schedules, collapses the section and refreshes results when the runt
       id: "3",
       name: "Check repo issues",
       instructions: "Check issues",
-      task: { kind: "instruction" },
+      task: { kind: "instruction", browser_approval_required: true },
       cadence: { kind: "interval", minutes: 15 },
       timezone: "UTC",
       error: "Sign in on Shared Computer to continue.",
@@ -474,9 +474,13 @@ it("renders schedules, collapses the section and refreshes results when the runt
     },
   ];
 
-  rpc.mockImplementation((method: string) =>
-    method === "viber.schedule.list" ? Promise.resolve(rows) : Promise.resolve({}),
-  );
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.schedule.approveMigratedBrowser") {
+      return { ...rows[2], task: { kind: "instruction", browser_origins: ["https://github.com"] } };
+    }
+
+    return method === "viber.schedule.list" ? rows : {};
+  });
 
   const { rerender } = render(
     <ComputerPanel supported status={{ ...stopped, status: "ready" }} profileId="profile-1" />,
@@ -488,6 +492,16 @@ it("renders schedules, collapses the section and refreshes results when the runt
   expect(screen.queryByText("Old check")).toBeNull();
 
   expect(screen.getByText("Sign in on Shared Computer to continue.")).toBeTruthy();
+  const approveName = "Approve browser access to github.com";
+  fireEvent.click(screen.getByRole("button", { name: approveName }));
+
+  expect(rpc).toHaveBeenCalledWith("viber.schedule.approveMigratedBrowser", {
+    profile_id: "profile-1",
+    schedule_id: "3",
+  });
+
+  await waitFor(() => expect(screen.queryByRole("button", { name: approveName })).toBeNull());
+
   fireEvent.click(screen.getByRole("button", { name: "Collapse schedules" }));
 
   expect(

@@ -206,10 +206,19 @@ export class Database {
 
     // Earlier GitHub connectors authorized API reads. Only explicit browser approval carries forward.
     this.run(`
+      WITH legacy_targets AS (
+        SELECT id, json_extract(task,'$.pull') AS pull, json_extract(task,'$.repository') AS repo
+        FROM viber_schedules WHERE json_extract(task,'$.kind')='github'
+      )
       UPDATE viber_schedules
       SET instructions=instructions || CASE
-            WHEN json_extract(task,'$.pull') IS NOT NULL THEN char(10) || 'Target: ' || json_extract(task,'$.pull')
-            WHEN json_extract(task,'$.repository') IS NOT NULL THEN char(10) || 'Target repository: ' || json_extract(task,'$.repository')
+            WHEN pull GLOB 'https://github.com/*' THEN char(10) || 'Target URL: ' || pull
+            WHEN repo GLOB 'https://github.com/*' THEN char(10) || 'Target URL: ' || repo
+            WHEN repo GLOB '?*/?*' AND repo NOT GLOB '*[^a-zA-Z0-9_./-]*'
+              AND repo NOT GLOB '*/*/*'
+              AND substr(repo,1,instr(repo,'/')-1) NOT IN ('.','..')
+              AND substr(repo,instr(repo,'/')+1) NOT IN ('.','..')
+              THEN char(10) || 'Target URL: https://github.com/' || repo
             ELSE '' END || CASE json_extract(task,'$.events')
               WHEN 'review_requested' THEN char(10) || 'Only notify for newly requested reviews.'
               WHEN 'changes_requested' THEN char(10) || 'Only notify for newly requested changes.'
@@ -227,7 +236,7 @@ export class Database {
             ) THEN 'Approve the GitHub browser origin before resuming.'
             WHEN status='blocked_sign_in' THEN 'Sign in on Shared Computer before resuming.'
             ELSE error END
-      WHERE json_extract(task,'$.kind')='github'
+      FROM legacy_targets WHERE viber_schedules.id=legacy_targets.id
     `);
 
     this.run(`

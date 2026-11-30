@@ -377,6 +377,7 @@ export class ViberSchedules {
     input: Extract<TriggerInput, { action: "create" | "update" }>,
     cadence: Cadence,
     previous?: ScheduleTask,
+    approveBrowser = false,
   ): ScheduleTask => {
     if ((input.task ?? previous?.kind) === "reminder") {
       return { kind: "reminder" };
@@ -389,13 +390,12 @@ export class ViberSchedules {
 
     const origins = input.browser_origins?.map(browserOrigin) ?? instruction?.browser_origins;
 
-    const approvalRequired =
-      instruction?.browser_approval_required && !input.browser_origins?.length;
+    const approvalRequired = instruction?.browser_approval_required && !approveBrowser;
 
     return {
       kind: "instruction",
       ...(changesOnly ? { changes_only: true } : {}),
-      ...(origins?.length ? { browser_origins: [...new Set(origins)] } : {}),
+      ...(!approvalRequired && origins?.length ? { browser_origins: [...new Set(origins)] } : {}),
       ...(approvalRequired ? { browser_approval_required: true } : {}),
     };
   };
@@ -463,6 +463,7 @@ export class ViberSchedules {
     input: Exclude<TriggerInput, { action: "create" }>,
     time: number,
     invalidated?: string[],
+    approveBrowser = false,
   ) => {
     let { name, instructions, cadence, timezone, task, status, error, next_run_at: due } = schedule;
     let reset = false;
@@ -470,7 +471,18 @@ export class ViberSchedules {
     if (input.action === "update") {
       const timing = scheduleTiming(input, time, schedule);
       ({ cadence, timezone } = timing);
-      task = this.task(input, cadence, task);
+      if (
+        task.kind === "instruction" &&
+        task.browser_approval_required &&
+        input.task === "reminder"
+      ) {
+        throw new AdeError(
+          "browser_origin",
+          "Approve browser access or delete this migrated schedule.",
+        );
+      }
+
+      task = this.task(input, cadence, task, approveBrowser);
       name = input.name ? redact(input.name) : name;
       instructions = input.instructions ? redact(input.instructions) : instructions;
 
@@ -550,13 +562,13 @@ export class ViberSchedules {
       if (task.kind === "instruction" && task.browser_approval_required) {
         throw new AdeError(
           "browser_origin",
-          "Approve browser origins before running this schedule.",
+          "Approve browser origins in the Computer panel before running this schedule.",
         );
       }
 
       if (
         input.action === "resume" &&
-        !["paused", "blocked_sign_in", "retrying"].includes(status)
+        (schedule.running || !["paused", "blocked_sign_in", "retrying"].includes(status))
       ) {
         return schedule;
       }
@@ -629,6 +641,38 @@ export class ViberSchedules {
 
     this.changed();
     this.wake();
+  };
+
+  approveMigratedBrowser = (profileId: string, id: string) => {
+    const [schedule] = this.select(profileId, [id]);
+    if (
+      terminal(schedule.status) ||
+      schedule.task.kind !== "instruction" ||
+      !schedule.task.browser_approval_required
+    ) {
+      throw new AdeError("schedule_state", "This schedule is no longer awaiting browser approval.");
+    }
+
+    const approved = this.db.transaction(() =>
+      this.update(
+        profileId,
+        schedule,
+        {
+          action: "update",
+          targets: [id],
+          browser_origins: ["https://github.com"],
+          name: undefined,
+          instructions: undefined,
+        },
+        Date.now(),
+        undefined,
+        true,
+      ),
+    );
+
+    this.changed();
+    this.wake();
+    return approved;
   };
 
   private runDue = () => {

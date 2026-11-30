@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS viber_user_actions(
   resolved INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS viber_user_action_session ON viber_user_actions(session_id, resolved);
+CREATE TABLE IF NOT EXISTS viber_sign_in_tabs(tab TEXT PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS viber_schedule_profile ON viber_schedules(profile_id);
 CREATE INDEX IF NOT EXISTS viber_schedule_due ON viber_schedules(next_run_at) WHERE next_run_at IS NOT NULL;
 `;

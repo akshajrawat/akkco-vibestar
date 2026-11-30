@@ -170,7 +170,7 @@ flowchart LR
     Prompt -- "Keep isolated" --> Isolated
     Shared --> Wait["Wait for exclusive Shared Computer access"]
     Wait --> Verify
-    Shared --> Access{"Turn access"}
+    Verify -->|Yes| Access{"Turn access"}
     Access -- "Read-only" --> SharedFiles["Read shared files"]
     Access -- "Workspace-write" --> Guest["Shared files, guest services, and Linux commands"]
     SharedFiles --> StartFolder{"Existing private files or linked repository?"}
@@ -231,8 +231,8 @@ flowchart LR
     Schedules -->|Due| Runtime["Local scheduler · Select eligible occurrences"]
     Runtime -->|Reminder| Reminder["Independent delivery · Run history and notification saved together"] --> Chat
     Runtime -->|Instruction| Run["Isolated provider run with scoped browser tools"]
-    Runtime -->|Browser approval required| Approval["Wait for approved origins"]
-    Approval -->|Origins saved| Runtime
+    Runtime -->|Migrated watch needs browser approval| Approval["Approve github.com in the Computer panel"]
+    Approval -->|Origin approved| Runtime
     Run --> Verified["Verify the exact saved target"]
     Verified -->|Result or meaningful change| Chat
     Run -->|Sign-in needed| Takeover["Chat card · Take control and sign in on Shared Computer"]

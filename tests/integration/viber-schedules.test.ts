@@ -664,13 +664,53 @@ it("rechecks the approval after an in-flight takeover opens the sign-in page", a
   });
 
   const takeover = userAction("takeControl", action.id);
-  await started;
+  try {
+    await Promise.race([
+      started,
+      takeover.then(() => {
+        throw new Error("Takeover finished before browser activation.");
+      }),
+    ]);
 
-  engine.db.run("UPDATE viber_schedules SET revision=revision+1 WHERE id=?", schedule.id);
-  finish();
+    engine.db.run("UPDATE viber_schedules SET revision=revision+1 WHERE id=?", schedule.id);
+  } finally {
+    finish();
+    await takeover.catch(() => {});
+  }
 
   await expect(takeover).rejects.toThrow("Request sign-in again");
 });
+
+it.each([false, true])(
+  "reclaims a resumed sign-in tab only at the saved revision (edited: %s)",
+  async (edited) => {
+    const { schedule, action } = await signInPending("Resume after sign-in");
+    await userAction("takeControl", action.id);
+    await userAction("resolve", action.id);
+
+    engine.schedules.trigger(
+      scope(),
+      TriggerInput.parse({
+        action: "update",
+        targets: [schedule.id],
+        ...(edited
+          ? { instructions: `Target URL: ${browserOrigin}/new` }
+          : { name: "Renamed check" }),
+      }),
+    );
+
+    const retained = engine.viberSessions.userActions.reclaim(schedule.id, true);
+    expect(retained).toEqual(edited ? undefined : { tab: "abcd", signInOrigin: browserOrigin });
+    if (edited) {
+      expect(engine.computers.runBrowser).toHaveBeenCalledWith(
+        ["close", "abcd", ""],
+        expect.any(AbortSignal),
+        false,
+        expect.any(Function),
+      );
+    }
+  },
+);
 
 it("keeps an admitted Shared Computer send queued through scheduled sign-in", async () => {
   const { action } = await signInPending("Sign in before dispatch");
@@ -810,7 +850,7 @@ it("delivers a due reminder while the original instruction run is retrying final
   expect(afterBulkRun.schedules).toEqual([]);
 });
 
-it("keeps an unapproved schedule visible and requires a nonempty origins edit before running", async () => {
+it("keeps an unapproved migrated schedule visible until the user approves GitHub", async () => {
   const schedule = create(monitor("Needs browser approval"));
   const notice = create(reminder("Independent reminder"));
 
@@ -840,20 +880,52 @@ it("keeps an unapproved schedule visible and requires a nonempty origins edit be
   expect(() => trigger({ action: "resume" })).toThrow("Approve browser origins");
   expect(() => trigger({ action: "run_now" })).toThrow("Approve browser origins");
 
-  const [approved] = trigger({
+  const [attempted] = trigger({
     action: "update",
     browser_origins: ["https://example.com"],
   }).schedules;
+
+  expect(attempted.task).toMatchObject({ browser_approval_required: true });
+  expect(() => trigger({ action: "run_now" })).toThrow("Approve browser origins");
+
+  const approved = (await rpc.call("viber.schedule.approveMigratedBrowser", {
+    profile_id: profileId,
+    schedule_id: schedule.id,
+  })) as ViberSchedule;
 
   expect(approved.status).toBe("active");
 
   expect(approved.task).toEqual({
     kind: "instruction",
     changes_only: true,
-    browser_origins: ["https://example.com"],
+    browser_origins: ["https://github.com"],
   });
 
   expect(trigger({ action: "run_now" }).schedules[0].status).toBe("active");
+});
+
+it("keeps the current claim when a running retry receives Resume again", () => {
+  const schedule = create(monitor("Retry in progress"));
+  const claim = randomUUID();
+
+  engine.db.run(
+    "UPDATE viber_schedules SET status='retrying',claim=? WHERE id=?",
+    claim,
+    schedule.id,
+  );
+
+  const [before] = engine.db.all(
+    "SELECT claim,revision,next_run_at FROM viber_schedules WHERE id=?",
+    schedule.id,
+  );
+
+  const result = engine.schedules.trigger(scope(), { action: "resume", targets: [schedule.id] });
+
+  expect(result.schedules[0]).toMatchObject({ running: true, status: "retrying" });
+
+  expect(
+    engine.db.all("SELECT claim,revision,next_run_at FROM viber_schedules WHERE id=?", schedule.id),
+  ).toEqual([before]);
 });
 
 it("checks maintenance admission before aborting and retries release of the original claim", async () => {
@@ -1062,6 +1134,23 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
   const approvedGithub = randomUUID();
   const transcript = randomUUID();
 
+  const sealedRequest = {
+    session_id: session.id,
+    profile_id: profileId,
+    request_id: randomUUID(),
+    content: "A sealed message before migration.",
+    history_ids: [],
+  };
+
+  await completed(engine.viberSessions.send(sealedRequest));
+
+  expect(
+    engine.db.all(
+      "SELECT json_type(configuration,'$.sealed') AS sealed FROM viber_messages WHERE id=?",
+      sealedRequest.request_id,
+    ),
+  ).toEqual([{ sealed: "text" }]);
+
   engine.db.run("ALTER TABLE viber_messages DROP COLUMN timeline_kind");
   engine.db.run("ALTER TABLE viber_schedules ADD COLUMN account TEXT");
 
@@ -1110,7 +1199,7 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
     "Watch PR #10",
     JSON.stringify({
       kind: "github",
-      pull,
+      repository: "owner/example",
       browser_origins: ["https://github.com/", "https://unrelated.example.org"],
     }),
     JSON.stringify({ kind: "interval", minutes: 5 }),
@@ -1161,6 +1250,7 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
 
   expect(rows.find(({ id }) => id === approvedGithub)).toMatchObject({
     status: "paused",
+    instructions: "Watch PR #10\nTarget URL: https://github.com/owner/example",
     task: { kind: "instruction", changes_only: true, browser_origins: ["https://github.com"] },
   });
 
@@ -1177,7 +1267,7 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
 
   expect(rows.find(({ id }) => id === oldGithub)).toMatchObject({
     status: "blocked_sign_in",
-    instructions: `Watch PR #10\nTarget: ${pull}\nOnly notify for newly requested reviews.`,
+    instructions: `Watch PR #10\nTarget URL: ${pull}\nOnly notify for newly requested reviews.`,
     task: { kind: "instruction", changes_only: true, browser_approval_required: true },
     error: "Approve the GitHub browser origin before resuming.",
   });
@@ -1273,11 +1363,17 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
 
     expect(restoredRows.find(({ id }) => id === oldGithub)).toMatchObject({
       status: "blocked_sign_in",
-      instructions: `Watch PR #10\nTarget: ${pull}\nOnly notify for newly requested reviews.`,
+      instructions: `Watch PR #10\nTarget URL: ${pull}\nOnly notify for newly requested reviews.`,
       error: "Approve the GitHub browser origin before resuming.",
     });
 
     expect(await readFile(restoredKey)).toEqual(key);
+
+    expect(restored.viberSessions.send(sealedRequest)).toMatchObject({
+      id: sealedRequest.request_id,
+      content: sealedRequest.content,
+      status: "completed",
+    });
   } finally {
     await restored.close();
   }

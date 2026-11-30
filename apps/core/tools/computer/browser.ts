@@ -257,7 +257,6 @@ export interface BrowserLease {
   signInOrigin: () => string | undefined;
   activate: (signal: AbortSignal, assertCurrent?: () => void) => Promise<void>;
   resume: () => void;
-  abandon: () => void;
   close: (signal: AbortSignal) => Promise<void>;
 }
 
@@ -415,11 +414,6 @@ export const browserTool = (
           if (activated) {
             resumedOrigin = initiatingPage.origin;
           }
-        },
-        abandon: () => {
-          tab = "";
-          signIn = undefined;
-          handover = false;
         },
         close: async (signal) => {
           handover = false;
