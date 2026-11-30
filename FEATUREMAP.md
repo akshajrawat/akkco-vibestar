@@ -168,7 +168,8 @@ flowchart LR
     Gate -- "On + Full permission" --> Shared["Shared Computer Access"]
     Prompt -- "Allow for this turn" --> Shared
     Prompt -- "Keep isolated" --> Isolated
-    Shared --> Verify
+    Shared --> Wait["Wait for exclusive Shared Computer access"]
+    Wait --> Verify
     Shared --> Access{"Turn access"}
     Access -- "Read-only" --> SharedFiles["Read shared files"]
     Access -- "Workspace-write" --> Guest["Shared files, guest services, and Linux commands"]
@@ -235,8 +236,11 @@ flowchart LR
     Run --> Verified["Verify the exact saved target"]
     Verified -->|Result or meaningful change| Chat
     Run -->|Sign-in needed| Takeover["Chat card · Take control and sign in on Shared Computer"]
-    Takeover --> Destination["Show the sign-in destination · Reopen the initiating page"]
+    Takeover -->|Current schedule and browser approval| Destination["Reopen the initiating page with the displayed destination"]
+    Takeover -->|Schedule or approval changed| Stale["Request fresh sign-in"]
+    Destination -->|Destination changed| Stale
     Destination -->|Continue after sign-in| Runtime
     Runtime -->|Sign-in requires page scripts or tab storage| Unsupported["Pause and report unsupported sign-in"]
     Schedules --> Panel["Computer panel · Collapsible status, cadence, timezone and results"]
+    Legacy["Legacy watch data"] --> Backup["Save the original SQLite database for rollback"] --> Schedules
 ```

@@ -175,8 +175,21 @@ it("restarts takeover at the initiating page and rejects an unverified sign-in a
     initiatingHostname: "site.example.org",
   });
 
+  await expect(
+    lease.activate(signal, () => {
+      throw new Error("Approval changed during activation.");
+    }),
+  ).rejects.toThrow("Approval changed during activation.");
+
+  expect(lease.signInOrigin()).toBeUndefined();
+
   await lease.activate(signal);
-  expect(command).toHaveBeenLastCalledWith(["activate", "abcd", initiating], signal);
+
+  expect(command).toHaveBeenLastCalledWith(
+    ["activate", "abcd", initiating, "https://identity.example.org"],
+    signal,
+  );
+
   lease.resume();
 
   await expect(browser.tool.run({ action: "open", url: initiating }, signal)).rejects.toThrow(

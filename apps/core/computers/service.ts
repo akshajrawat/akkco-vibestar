@@ -56,6 +56,8 @@ export class Computers {
 
   private clients = 0;
 
+  private reservations = 0;
+
   private readonly turns = new Set<Promise<unknown>>();
 
   private revision = 0;
@@ -74,7 +76,7 @@ export class Computers {
   constructor(
     private readonly engine: Pick<
       Engine,
-      "root" | "db" | "publish" | "assertAvailable" | "trackActivity"
+      "root" | "db" | "publish" | "assertAvailable" | "trackActivity" | "startWaiting"
     >,
   ) {
     this.docker = new ComputerDocker(engine.root);
@@ -307,6 +309,27 @@ export class Computers {
     }
 
     return revision === this.revision ? result : this.status();
+  };
+
+  busy = () => Boolean(this.operation) || this.clients > 0 || this.reservations > 0;
+
+  reserve = () => {
+    this.engine.assertAvailable();
+    if (this.operation || this.clients || this.reservations) {
+      throw new AdeError("busy", "Shared Computer is in use by another execution.");
+    }
+
+    this.reservations++;
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+
+      released = true;
+      this.reservations--;
+      this.engine.startWaiting();
+    };
   };
 
   private ensure = async (socket: string) => {
@@ -599,7 +622,7 @@ export class Computers {
 
   control = (action: Action) => {
     this.engine.assertAvailable();
-    if (this.operation || this.clients) {
+    if (this.busy()) {
       throw new AdeError(
         "busy",
         "Wait for the current Shared Computer operation or opted-in Viber turn.",
@@ -627,6 +650,7 @@ export class Computers {
       this.operation = undefined;
       this.revision++;
       release();
+      this.engine.startWaiting();
     });
 
     this.publish(this.starting);
@@ -746,13 +770,22 @@ export class Computers {
       }
     };
 
+    const closing = args[0] === "close";
     assertAvailable();
     if (!insideTurn) {
-      if (this.clients) {
-        throw new AdeError("busy", "Shared Computer is in use by another execution.");
+      if (this.reservations) {
+        throw new AdeError("busy", "Shared Computer is reserved by another Viber turn.");
       }
 
-      if (args[0] !== "close") {
+      if (closing && !this.verified) {
+        throw new AdeError("computer_stopped", "Shared Computer is unavailable. Check its status.");
+      }
+
+      if (!closing) {
+        if (this.clients) {
+          throw new AdeError("busy", "Shared Computer is in use by another execution.");
+        }
+
         await this.operation;
         assertAvailable();
         const current = await this.running().catch(() => undefined);
@@ -766,13 +799,13 @@ export class Computers {
             );
           }
         }
-      }
 
-      if (this.clients || this.operation) {
-        throw new AdeError("busy", "Shared Computer is in use by another execution.");
-      }
+        if (this.busy()) {
+          throw new AdeError("busy", "Shared Computer is in use by another execution.");
+        }
 
-      this.clients++;
+        this.clients++;
+      }
     }
 
     const operation = (async () => {
@@ -803,8 +836,9 @@ export class Computers {
       return await operation;
     } finally {
       this.turns.delete(operation);
-      if (!insideTurn) {
+      if (!insideTurn && !closing) {
         this.clients--;
+        this.engine.startWaiting();
       }
     }
   };
@@ -869,6 +903,7 @@ export class Computers {
     } finally {
       this.turns.delete(operation);
       this.clients--;
+      this.engine.startWaiting();
     }
   };
 

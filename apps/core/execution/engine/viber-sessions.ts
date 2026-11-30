@@ -204,7 +204,7 @@ export class ViberSessions {
         const available = () =>
           args[0] === "close" ||
           (this.host.db.settings().allow_viber_communication &&
-            (args[0] === "activate" || !this.userActions.active()));
+            (args[0] === "activate" ? this.userActions.canActivate() : !this.userActions.active()));
 
         if (!available()) {
           throw new AdeError("busy", "Shared Computer permission or availability changed.");
@@ -389,6 +389,24 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     }
 
     const snapshot = this.store.capture(input);
+    const allowed = () => this.host.db.settings().allow_viber_communication;
+
+    const resource = shareWorkspace
+      ? {
+          id: "shared-computer",
+          ready: () => {
+            if (!allowed()) {
+              throw new AdeError(
+                "computer_permission",
+                "Shared Computer access was revoked before dispatch.",
+              );
+            }
+
+            return !this.host.computers.busy();
+          },
+          reserve: this.host.computers.reserve,
+        }
+      : undefined;
 
     const completed = this.operations.queueExecution(
       key,
@@ -539,6 +557,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           this.host.changed();
         }
       },
+      resource,
     );
 
     // A failed admission must finish the captured message even if no turn started.

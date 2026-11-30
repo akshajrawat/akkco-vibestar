@@ -1,12 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import BetterSqlite3 from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Engine } from "../../apps/core/execution/engine";
 import { CodexProvider } from "../../apps/core/execution/providers/codex";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 import { Rpc } from "../../apps/core/rpc";
+import { VIBESTAR_DB_NAME } from "../../apps/core/storage/contracts";
 import type { ViberMessage, ViberSession } from "../../apps/core/vibers/contracts";
 import type { ViberSchedule } from "../../apps/core/vibers/schedule-contracts";
 import { TriggerInput } from "../../apps/core/tools/scheduling/inputs";
@@ -171,6 +182,51 @@ const due = (id: string) => {
 
   engine.schedules.wake();
 };
+
+const signInPending = async (name: string, activate?: () => Promise<void>) => {
+  vi.spyOn(engine.computers, "runBrowser").mockImplementation(async ([action]) => {
+    if (action === "close") {
+      return "";
+    }
+
+    if (action === "activate") {
+      await activate?.();
+      return "";
+    }
+
+    return JSON.stringify({
+      id: "abcd",
+      url: `${browserOrigin}/login`,
+      title: "",
+      text: "",
+      authentication_required: true,
+      verified: false,
+      links: [],
+    });
+  });
+
+  const schedule = create(monitor(name));
+
+  provider.script = () => [
+    call("computer_browser", { action: "open", url: browserTarget }),
+    call("request_user_action", { action: "authenticate" }),
+  ];
+
+  due(schedule.id);
+  await expect.poll(async () => (await list())[0]?.status).toBe("blocked_sign_in");
+
+  const [action] = engine.viberSessions.detail(session.id, profileId).user_actions;
+  expect(action).toBeDefined();
+
+  return { schedule, action };
+};
+
+const userAction = (method: "takeControl" | "resolve", actionId: string) =>
+  rpc.call(`viber.userAction.${method}`, {
+    profile_id: profileId,
+    session_id: session.id,
+    action_id: actionId,
+  });
 
 it("loads the skill, schedules, handles contextual updates and deletes both from normal resumed conversation", async () => {
   provider.script = () => [
@@ -531,10 +587,89 @@ it("persists and releases scheduled sign-in, without crossing browser origins", 
 
   expect(browser.mock.calls.map(([args]) => args)).toEqual([
     ["open", "", browserTarget, browserOrigin],
-    ["activate", "abcd", browserTarget],
+    ["activate", "abcd", browserTarget, browserOrigin],
     ["open", "abcd", browserTarget, browserOrigin],
     ["close", "abcd", ""],
   ]);
+});
+
+it("invalidates a pending sign-in when the schedule is actually edited", async () => {
+  const { schedule, action } = await signInPending("Edit during sign-in");
+
+  const [edited] = engine.schedules.trigger(
+    scope(),
+    TriggerInput.parse({
+      action: "update",
+      targets: [schedule.id],
+      instructions: "Check the updated target.",
+    }),
+  ).schedules;
+
+  expect(edited).toMatchObject({
+    status: "paused",
+    next_run_at: null,
+    error: "The schedule changed. Resume it to check whether sign-in is still needed.",
+  });
+
+  expect(engine.viberSessions.detail(session.id, profileId).user_actions).toEqual([]);
+
+  expect(() => engine.schedules.resumeAfterAuthentication(profileId, schedule.id)).toThrow(
+    "no longer waiting for sign-in",
+  );
+
+  await expect(userAction("takeControl", action.id)).rejects.toThrow("no longer pending");
+  await expect(userAction("resolve", action.id)).rejects.toThrow("no longer pending");
+});
+
+it("rechecks persisted revision and browser approval before takeover or resume", async () => {
+  const { schedule, action } = await signInPending("Revise during sign-in");
+
+  const [approval] = engine.db.all<{ revision: number; task: string }>(
+    "SELECT revision,task FROM viber_schedules WHERE id=?",
+    schedule.id,
+  );
+
+  engine.db.run("UPDATE viber_schedules SET revision=revision+1 WHERE id=?", schedule.id);
+
+  await expect(userAction("takeControl", action.id)).rejects.toThrow("Request sign-in again");
+  await expect(userAction("resolve", action.id)).rejects.toThrow("Request sign-in again");
+
+  engine.db.run(
+    `UPDATE viber_schedules SET revision=?,
+      task=json_set(task,'$.browser_approval_required',json('true')) WHERE id=?`,
+    approval.revision,
+    schedule.id,
+  );
+
+  await expect(userAction("takeControl", action.id)).rejects.toThrow("Request sign-in again");
+  await expect(userAction("resolve", action.id)).rejects.toThrow("Request sign-in again");
+});
+
+it("rechecks the approval after an in-flight takeover opens the sign-in page", async () => {
+  let start = () => {};
+
+  let finish = () => {};
+
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+
+  const { schedule, action } = await signInPending("In-flight sign-in", () => {
+    start();
+    return gate;
+  });
+
+  const takeover = userAction("takeControl", action.id);
+  await started;
+
+  engine.db.run("UPDATE viber_schedules SET revision=revision+1 WHERE id=?", schedule.id);
+  finish();
+
+  await expect(takeover).rejects.toThrow("Request sign-in again");
 });
 
 it("rolls back a reminder occurrence and retries delivery after a failed notification insert", async () => {
@@ -942,8 +1077,6 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
     "paused",
   );
 
-  engine.db.run("INSERT OR REPLACE INTO settings VALUES('github_schedule_account','owner')");
-
   engine.db.run(
     `INSERT INTO viber_messages(id,session_id,role,content,status,configuration,created_at,effects)
       VALUES(?,?,'assistant','Archived schedule notice','completed','{"kind":"pr_watch"}',?,'none')`,
@@ -952,8 +1085,29 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
     new Date().toISOString(),
   );
 
+  const databasePath = join(directory, "state", VIBESTAR_DB_NAME);
+  const key = await readFile(`${databasePath}.viber-key`);
+  const watches = engine.db.all("SELECT * FROM viber_pr_watches ORDER BY id");
+
+  const [github] = engine.db.all(
+    "SELECT task,cursor,status FROM viber_schedules WHERE id=?",
+    oldGithub,
+  );
+
   await close();
-  await open();
+  const legacy = new BetterSqlite3(databasePath, { fileMustExist: true });
+  try {
+    legacy.pragma("wal_autocheckpoint = 0");
+
+    legacy
+      .prepare("INSERT OR REPLACE INTO settings VALUES('github_schedule_account','owner')")
+      .run();
+
+    expect((await readFile(`${databasePath}-wal`)).length).toBeGreaterThan(0);
+    await open();
+  } finally {
+    legacy.close();
+  }
 
   expect(engine.db.all("SELECT name FROM sqlite_schema WHERE name='viber_pr_watches'")).toEqual([]);
   expect(engine.db.all("SELECT key FROM settings WHERE key='github_schedule_account'")).toEqual([]);
@@ -992,4 +1146,98 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
   ]);
 
   expect(messages().find(({ id }) => id === transcript)).toMatchObject({ local_schedule: true });
+
+  const stateDirectory = join(directory, "state");
+  const backupPrefix = `${VIBESTAR_DB_NAME}.before-generic-schedules-`;
+
+  const backups = async () =>
+    (await readdir(stateDirectory)).filter((name) => {
+      const suffix = name.slice(backupPrefix.length);
+      return name.startsWith(backupPrefix) && /^[0-9a-f]{16}$/.test(suffix);
+    });
+
+  expect(await backups()).toHaveLength(1);
+  const [backupName] = await backups();
+  const backupPath = join(stateDirectory, backupName);
+
+  const backup = new BetterSqlite3(backupPath, { readonly: true, fileMustExist: true });
+  try {
+    expect(backup.prepare("SELECT * FROM viber_pr_watches ORDER BY id").all()).toEqual(watches);
+
+    expect(
+      backup.prepare("SELECT task,cursor,status FROM viber_schedules WHERE id=?").get(oldGithub),
+    ).toEqual(github);
+
+    expect(
+      backup.prepare("SELECT value FROM settings WHERE key='github_schedule_account'").get(),
+    ).toEqual({ value: "owner" });
+
+    expect(
+      backup
+        .prepare("SELECT name FROM pragma_table_info('viber_schedules') WHERE name='account'")
+        .get(),
+    ).toBeTruthy();
+
+    expect(
+      backup
+        .prepare("SELECT name FROM pragma_table_info('viber_messages') WHERE name='timeline_kind'")
+        .get(),
+    ).toBeFalsy();
+
+    expect(backup.pragma("user_version", { simple: true })).toBe(0);
+  } finally {
+    backup.close();
+  }
+
+  const backupBytes = await readFile(backupPath);
+
+  await close();
+  await open();
+
+  expect(await backups()).toEqual([backupName]);
+  expect(await readFile(backupPath)).toEqual(backupBytes);
+  expect(await readFile(`${databasePath}.viber-key`)).toEqual(key);
+
+  const restoreRoot = join(directory, "restored");
+  const restoreDirectory = join(restoreRoot, "state");
+  await mkdir(restoreDirectory, { recursive: true, mode: 0o700 });
+  const restoredDatabase = join(restoreDirectory, VIBESTAR_DB_NAME);
+  const restoredKey = `${restoredDatabase}.viber-key`;
+  await copyFile(backupPath, restoredDatabase);
+  await copyFile(`${databasePath}.viber-key`, restoredKey);
+  await chmod(restoredKey, 0o600);
+
+  const restored = await Engine.create(restoreRoot);
+  try {
+    expect(restored.db.all("SELECT name FROM sqlite_schema WHERE name='viber_pr_watches'")).toEqual(
+      [],
+    );
+
+    expect(
+      restored.db
+        .all<{ name: string }>("PRAGMA table_info(viber_schedules)")
+        .map(({ name }) => name),
+    ).not.toContain("account");
+
+    expect(
+      restored.db.all("SELECT value FROM settings WHERE key='github_schedule_account'"),
+    ).toEqual([]);
+
+    const restoredRows = restored.schedules.list(profileId);
+
+    expect(restoredRows.find(({ id }) => id === active)).toMatchObject({
+      status: "active",
+      task: { kind: "instruction", changes_only: true, browser_approval_required: true },
+    });
+
+    expect(restoredRows.find(({ id }) => id === oldGithub)).toMatchObject({
+      status: "blocked_sign_in",
+      instructions: `Watch PR #10\nTarget: ${pull}\nOnly notify for newly requested reviews.`,
+      error: "Approve the GitHub browser origin before resuming.",
+    });
+
+    expect(await readFile(restoredKey)).toEqual(key);
+  } finally {
+    await restored.close();
+  }
 });

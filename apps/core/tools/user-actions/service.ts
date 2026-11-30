@@ -12,10 +12,18 @@ export interface UserAction {
   initiating_hostname?: string;
 }
 
+interface ScheduleApproval {
+  revision: number;
+  task: string;
+}
+
 export class UserActions {
   private readonly waiting = new Map<string, (dismiss: boolean) => void>();
 
-  private readonly leases = new Map<string, { browser: BrowserLease; scheduleId?: string }>();
+  private readonly leases = new Map<
+    string,
+    { browser: BrowserLease; scheduleId?: string; approval?: ScheduleApproval }
+  >();
 
   private readonly resumed = new Map<string, BrowserLease>();
 
@@ -26,6 +34,10 @@ export class UserActions {
   private cleanup?: Promise<void>;
 
   private cleanupTimer?: ReturnType<typeof setTimeout>;
+
+  private cleanupDelay = 1000;
+
+  private cleanupAfter = 0;
 
   private closed = false;
 
@@ -64,6 +76,10 @@ export class UserActions {
     }
 
     try {
+      if (this.activation && !this.canProceed(this.activation.id)) {
+        this.activation.controller.abort();
+      }
+
       for (const [id, { browser, scheduleId }] of this.leases) {
         if (scheduleId && !this.db.all("SELECT 1 FROM viber_user_actions WHERE id=?", id).length) {
           this.release(id, browser);
@@ -88,12 +104,20 @@ export class UserActions {
     this.closeReleased();
   };
 
-  private closeReleased = () => {
-    if (this.cleanup || !this.closing.size) {
+  private closeReleased = (immediate = false) => {
+    if (this.cleanup || !this.closing.size || (this.closed && !immediate)) {
+      return;
+    }
+
+    const now = Date.now();
+    if (!immediate && now < this.cleanupAfter) {
+      this.scheduleClose(this.cleanupAfter - now);
       return;
     }
 
     clearTimeout(this.cleanupTimer);
+    this.cleanupTimer = undefined;
+    let failed = false;
 
     this.cleanup = (async () => {
       for (const close of [...this.closing]) {
@@ -101,16 +125,35 @@ export class UserActions {
           await close(AbortSignal.timeout(12000));
           this.closing.delete(close);
         } catch {
+          failed = true;
           // Keep ownership until the computer is available and the tab closes.
         }
       }
     })().finally(() => {
       this.cleanup = undefined;
-      if (!this.closed && this.closing.size) {
-        this.cleanupTimer = setTimeout(this.closeReleased, 1000);
-        this.cleanupTimer.unref();
+      if (this.closed || !this.closing.size) {
+        this.cleanupDelay = 1000;
+        this.cleanupAfter = 0;
+        return;
+      }
+
+      this.cleanupAfter = Date.now() + this.cleanupDelay;
+      this.scheduleClose(this.cleanupDelay);
+      if (failed) {
+        this.cleanupDelay = Math.min(this.cleanupDelay * 2, 60000);
       }
     });
+  };
+
+  private scheduleClose = (delay: number) => {
+    clearTimeout(this.cleanupTimer);
+
+    this.cleanupTimer = setTimeout(() => {
+      this.cleanupTimer = undefined;
+      this.closeReleased();
+    }, delay);
+
+    this.cleanupTimer.unref();
   };
 
   retryClose = (close: BrowserLease["close"]) => {
@@ -134,6 +177,52 @@ export class UserActions {
     this.retryClose(browser.close);
   };
 
+  private scheduleApproval = (id: string) =>
+    this.db.all<ScheduleApproval>("SELECT revision,task FROM viber_schedules WHERE id=?", id)[0];
+
+  private canProceed = (id: string, requireComputer = true) => {
+    const lease = this.leases.get(id);
+    if (!lease || (requireComputer && !this.db.settings().allow_viber_communication)) {
+      return false;
+    }
+
+    if (!lease.scheduleId) {
+      return true;
+    }
+
+    const [schedule] = this.db.all<ScheduleApproval>(
+      `SELECT s.revision,s.task FROM viber_schedules s JOIN viber_user_actions a
+       ON a.schedule_id=s.id WHERE a.id=? AND s.id=? AND a.ready=1 AND a.resolved=0
+       AND s.status='blocked_sign_in' AND json_type(s.task,'$.browser_origins')='array'
+       AND json_array_length(s.task,'$.browser_origins')>0
+       AND json_extract(s.task,'$.browser_approval_required') IS NOT 1`,
+      id,
+      lease.scheduleId,
+    );
+
+    return Boolean(
+      schedule &&
+      schedule.revision === lease.approval?.revision &&
+      schedule.task === lease.approval.task,
+    );
+  };
+
+  canActivate = () =>
+    Boolean(
+      this.activation &&
+      !this.activation.controller.signal.aborted &&
+      this.canProceed(this.activation.id),
+    );
+
+  private assertCanProceed = (id: string, requireComputer = true) => {
+    if (!this.canProceed(id, requireComputer)) {
+      throw new AdeError(
+        "user_action",
+        "The schedule or Shared Computer permission changed. Request sign-in again.",
+      );
+    }
+  };
+
   close = async () => {
     this.closed = true;
     clearTimeout(this.cleanupTimer);
@@ -147,9 +236,9 @@ export class UserActions {
 
     this.resumed.clear();
     await this.cleanup;
-    this.closeReleased();
+    this.closeReleased(true);
     await this.cleanup;
-    this.closeReleased();
+    this.closeReleased(true);
     await this.cleanup;
     if (this.closing.size) {
       process.stderr.write(
@@ -185,11 +274,12 @@ export class UserActions {
         throw new AdeError("busy", "Another sign-in request is using Shared Computer.");
       }
 
+      const approval = scheduleId ? this.scheduleApproval(scheduleId) : undefined;
       const lease = browser.takeover();
       const id = randomUUID();
       let suspended = false;
       let continueBrowser = false;
-      this.leases.set(id, { browser: lease, scheduleId });
+      this.leases.set(id, { browser: lease, scheduleId, approval });
       try {
         this.db.run(
           "INSERT INTO viber_user_actions(id,session_id,schedule_id,hostname,created_at,ready) VALUES(?,?,?,?,?,?)",
@@ -263,7 +353,8 @@ export class UserActions {
       sessionId,
     );
 
-    if (!action || !this.leases.has(id)) {
+    const lease = this.leases.get(id);
+    if (!action || !lease || action.schedule_id !== (lease.scheduleId ?? null)) {
       throw new AdeError("user_action", "This sign-in request is no longer pending.");
     }
 
@@ -276,6 +367,7 @@ export class UserActions {
     }
 
     this.pending(sessionId, id);
+    this.assertCanProceed(id);
     if (this.activation?.id === id) {
       throw new AdeError("busy", "Wait for Shared Computer to open the sign-in page.");
     }
@@ -284,19 +376,15 @@ export class UserActions {
       return;
     }
 
-    this.takeover = id;
     const controller = new AbortController();
     this.activation = { id, controller };
     try {
       await this.leases
         .get(id)!
-        .browser.activate(AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
-    } catch (error) {
-      if (this.takeover === id) {
-        this.takeover = undefined;
-      }
-
-      throw error;
+        .browser.activate(AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]), () => {
+          this.assertCanProceed(id);
+          this.takeover = id;
+        });
     } finally {
       if (this.activation?.controller === controller) {
         this.activation = undefined;
@@ -314,6 +402,8 @@ export class UserActions {
     if (!dismiss && this.activation?.id === id) {
       throw new AdeError("busy", "Wait for Shared Computer to open the sign-in page.");
     }
+
+    this.assertCanProceed(id, !dismiss);
 
     if (action.schedule_id) {
       const lease = this.leases.get(id)!;
@@ -356,7 +446,8 @@ export class UserActions {
   active = (except = "") => {
     this.reconcile();
     return [...this.leases].some(
-      ([id, { scheduleId }]) => id !== except && (!scheduleId || id === this.takeover),
+      ([id, { scheduleId }]) =>
+        id !== except && (!scheduleId || id === this.takeover || id === this.activation?.id),
     );
   };
 }

@@ -44,7 +44,7 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
         "-subj",
         "/CN=browser-fixture.example",
         "-addext",
-        "subjectAltName=DNS:browser-fixture.example,DNS:redirect-fixture.example",
+        "subjectAltName=DNS:browser-fixture.example,DNS:redirect-fixture.example,DNS:redirect-changed.example",
         "-keyout",
         key,
         "-out",
@@ -59,6 +59,7 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
 
       const received: { host: string | undefined; path: string | undefined }[] = [];
       let transactionVerified = false;
+      let changedDestination = false;
 
       const server = createServer({ key: await readFile(key), cert: certificate }, (req, res) => {
         received.push({ host: req.headers.host, path: req.url });
@@ -71,7 +72,9 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
         } else if (req.url === "/begin-sign-in") {
           res
             .writeHead(302, {
-              Location: "https://redirect-fixture.example/oauth/login",
+              Location: changedDestination
+                ? "https://redirect-changed.example/oauth/login"
+                : "https://redirect-fixture.example/oauth/login",
               "Set-Cookie": "fixture_transaction=start; Secure; HttpOnly",
             })
             .end();
@@ -166,7 +169,7 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
             "--disable-background-networking",
             "--remote-debugging-port=0",
             `--user-data-dir=${dir}`,
-            `--host-resolver-rules=MAP browser-fixture.example 127.0.0.1:${address.port}, MAP redirect-fixture.example 127.0.0.1:${address.port}`,
+            `--host-resolver-rules=MAP browser-fixture.example 127.0.0.1:${address.port}, MAP redirect-fixture.example 127.0.0.1:${address.port}, MAP redirect-changed.example 127.0.0.1:${address.port}`,
             "about:blank",
           ],
           { stdio: "ignore", detached: true },
@@ -325,6 +328,11 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
 
             lease = browser.takeover();
             expect(lease.hostname).toBe("redirect-fixture.example");
+            changedDestination = true;
+            await expect(lease.activate(signal)).rejects.toThrow();
+            expect(received.some(({ host }) => host === "redirect-changed.example")).toBe(false);
+            expect(lease.signInOrigin()).toBeUndefined();
+            changedDestination = false;
             await lease.activate(signal);
             await expect.poll(() => transactionVerified).toBe(true);
           } finally {

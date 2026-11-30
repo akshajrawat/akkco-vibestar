@@ -67,6 +67,78 @@ it("releases a stopped foreground handoff even when its row and tab cleanup fail
   }
 });
 
+it("backs off failed tab closes without probing on routine reconciliation", async () => {
+  const db = await Database.open(":memory:");
+  const actions = new UserActions(db, () => {});
+  const times: number[] = [];
+
+  try {
+    vi.useFakeTimers();
+
+    actions.retryClose(async () => {
+      times.push(Date.now());
+      throw new Error("Shared Computer is stopped");
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(times).toHaveLength(1);
+    const first = times[0];
+
+    actions.reconcile();
+    actions.reconcile();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(times).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(times).toHaveLength(2);
+    expect(times[1] - first).toBeGreaterThanOrEqual(1000);
+
+    actions.reconcile();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(times).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(times).toHaveLength(3);
+    expect(times[2] - times[1]).toBeGreaterThanOrEqual(2000);
+  } finally {
+    await actions.close();
+    vi.useRealTimers();
+    db.close();
+  }
+});
+
+it("keeps the close cooldown when another tab starts closing", async () => {
+  const db = await Database.open(":memory:");
+  const actions = new UserActions(db, () => {});
+  const attempts: string[] = [];
+
+  try {
+    vi.useFakeTimers();
+
+    actions.retryClose(async () => {
+      attempts.push("first");
+      throw new Error("Shared Computer is stopped");
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toEqual(["first"]);
+
+    actions.retryClose(async () => {
+      attempts.push("second");
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toEqual(["first"]);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(attempts).toEqual(["first", "first", "second"]);
+  } finally {
+    await actions.close();
+    vi.useRealTimers();
+    db.close();
+  }
+});
+
 it("serializes owned tab closes and retries an unavailable tab at shutdown", async () => {
   const db = await Database.open(":memory:");
   const actions = new UserActions(db, () => {});

@@ -6,7 +6,7 @@ import {
 } from "./schema";
 import BetterSqlite3 from "better-sqlite3";
 import { randomBytes } from "node:crypto";
-import { lstat } from "node:fs/promises";
+import { lstat, open, rm } from "node:fs/promises";
 import { exists } from "../workspace/paths";
 import { PersistedRecords } from "./records";
 import { RepositoryRecordSchema, sqliteFilePaths } from "./contracts";
@@ -86,6 +86,43 @@ export class Database {
               )
               .get(),
           );
+
+          if (
+            objects.includes("viber_pr_watches") ||
+            (objects.includes("viber_schedules") &&
+              (source
+                .prepare("SELECT 1 FROM pragma_table_info('viber_schedules') WHERE name='account'")
+                .get() ||
+                source
+                  .prepare(
+                    `SELECT 1 FROM viber_schedules WHERE json_extract(task,'$.kind')='github'
+                  OR json_type(task,'$.connector') IS NOT NULL LIMIT 1`,
+                  )
+                  .get())) ||
+            source.prepare("SELECT 1 FROM settings WHERE key='github_schedule_account'").get()
+          ) {
+            // SQLite's backup includes committed WAL data before the conversion overwrites it.
+            const backup = `${path}.before-generic-schedules-${randomBytes(8).toString("hex")}`;
+            const file = await open(backup, "wx", 0o600);
+            try {
+              await file.close();
+              await source.backup(backup);
+              const copy = new BetterSqlite3(backup, { readonly: true, fileMustExist: true });
+              try {
+                if (copy.pragma("quick_check", { simple: true }) !== "ok") {
+                  throw new AdeError(
+                    "backup",
+                    "The pre-upgrade schedule backup did not pass SQLite validation.",
+                  );
+                }
+              } finally {
+                copy.close();
+              }
+            } catch (error) {
+              await rm(backup, { force: true });
+              throw error;
+            }
+          }
         }
       } finally {
         source.close();

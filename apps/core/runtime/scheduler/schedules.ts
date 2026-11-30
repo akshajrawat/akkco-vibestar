@@ -519,7 +519,11 @@ export class ViberSchedules {
       }
 
       if (status === "blocked_sign_in") {
-        due = schedule.last_run_at ?? time;
+        status = "paused";
+        due = null;
+        if (task.kind !== "instruction" || !task.browser_approval_required) {
+          error = "The schedule changed. Resume it to check whether sign-in is still needed.";
+        }
       }
 
       if (timingChanged && !terminal(status) && !["paused", "blocked_sign_in"].includes(status)) {

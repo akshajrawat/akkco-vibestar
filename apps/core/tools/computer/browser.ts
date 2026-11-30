@@ -100,10 +100,41 @@ const isLogin = (url) => /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth2?|sso)(?:
   });
   try {
     if (action === "activate") {
-      if (!publicUrl(new URL(address))) { throw new Error("Invalid sign-in address."); }
+      const initiating = new URL(address);
+      const expected = new URL(allowed[0]);
+      if (!publicUrl(initiating) || !publicUrl(expected)) { throw new Error("Invalid sign-in address."); }
+      const approved = (url) => url && publicUrl(url) &&
+        (url.origin === initiating.origin || url.origin === expected.origin);
+      const parse = (value) => URL.canParse(value) ? new URL(value) : undefined;
+      await send("Page.enable");
+      await send("Network.enable");
+      await send("Network.setBypassServiceWorker", { bypass: true });
+      await send("Network.setCacheDisabled", { cacheDisabled: true });
+      const { frameTree } = await send("Page.getFrameTree");
+      let refused = false;
+      let visitedExpected = false;
+      socket.addEventListener("message", ({ data }) => {
+        const event = JSON.parse(data);
+        if (event.method !== "Fetch.requestPaused") { return; }
+        const { requestId, request, frameId } = event.params;
+        if (frameId === frameTree.frame.id) {
+          const url = parse(request.url);
+          if (!approved(url)) {
+            refused = true;
+            void send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }).catch(() => {});
+            return;
+          }
+          visitedExpected ||= url.origin === expected.origin;
+        }
+        void send("Fetch.continueRequest", { requestId }).catch(() => {});
+      });
+      await send("Fetch.enable", { patterns: [{ resourceType: "Document" }] });
+      const navigation = await send("Page.navigate", { url: initiating.href });
+      const current = await send("Page.getFrameTree");
+      if (refused || !visitedExpected || navigation.errorText || !approved(parse(current.frameTree.frame.url))) {
+        throw new Error("The sign-in destination changed. Request sign-in again.");
+      }
       await send("Page.bringToFront");
-      const navigation = await send("Page.navigate", { url: address });
-      if (navigation.errorText) { throw new Error("Chromium could not open the address."); }
       return;
     }
 
@@ -224,7 +255,7 @@ export interface BrowserLease {
   hostname: string;
   initiatingHostname: string;
   signInOrigin: () => string | undefined;
-  activate: (signal: AbortSignal) => Promise<void>;
+  activate: (signal: AbortSignal, assertCurrent?: () => void) => Promise<void>;
   resume: () => void;
   abandon: () => void;
   close: (signal: AbortSignal) => Promise<void>;
@@ -373,8 +404,10 @@ export const browserTool = (
         hostname: destination.hostname,
         initiatingHostname: initiatingPage.hostname,
         signInOrigin: () => (activated ? initiatingPage.origin : undefined),
-        activate: async (signal) => {
-          await command(["activate", tab, initiatingPage.href], signal);
+        activate: async (signal, assertCurrent) => {
+          await command(["activate", tab, initiatingPage.href, destination.origin], signal);
+          signal.throwIfAborted();
+          assertCurrent?.();
           activated = true;
         },
         resume: () => {

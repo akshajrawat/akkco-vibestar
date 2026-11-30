@@ -63,6 +63,29 @@ it("does not auto-start the browser computer when Stop arrives during boot verif
   expect(start).not.toHaveBeenCalled();
 });
 
+it("does not reserve an execution client for a tab close and wakes the queue on release", async () => {
+  bind();
+
+  const daemon = vi
+    .spyOn(ComputerDocker.prototype, "daemon")
+    .mockRejectedValue(new Error("Computer is stopped"));
+
+  const wake = vi.spyOn(engine, "startWaiting");
+  const signal = new AbortController().signal;
+
+  const closing = engine.computers.runBrowser(["close", "tab", ""], signal);
+  expect(engine.computers.busy()).toBe(false);
+  await expect(closing).rejects.toThrow("Shared Computer is unavailable");
+  expect(engine.computers.busy()).toBe(false);
+  expect(daemon).not.toHaveBeenCalled();
+
+  const turn = engine.computers.withTurn(true, signal, async () => "response");
+  expect(engine.computers.busy()).toBe(true);
+  await expect(turn).rejects.toThrow("Computer is stopped");
+  expect(engine.computers.busy()).toBe(false);
+  expect(wake).toHaveBeenCalled();
+});
+
 it("refuses a service request when a user takes control during boot verification", async () => {
   const docker = new ComputerDocker(engine.root);
   const execute = vi.spyOn(docker, "run");

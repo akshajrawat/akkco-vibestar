@@ -3,9 +3,19 @@ import type { Engine } from "../engine";
 import { redact } from "../runtime/process";
 import type { ExecutionState } from "./state";
 
+/** A resource that admits one execution at a time, such as Shared Computer. */
+export interface ExecutionResource {
+  id: string;
+  ready: () => boolean;
+  /** Claims the resource synchronously; throws busy while another owner holds it. */
+  reserve?: () => () => void;
+}
+
 /** Owns shared execution slots and maintenance leases; every writer observes the same state. */
 export class EngineScheduling {
   private readonly waiting = new Map<string, { start: () => void; cancel: () => void }>();
+
+  private readonly resourceOwners = new Map<string, string>();
 
   constructor(
     private readonly host: Pick<Engine, "changed" | "db">,
@@ -145,6 +155,9 @@ export class EngineScheduling {
   private available = (key: string) =>
     !this.state.active.has(key) && this.state.active.size < this.host.db.settings().concurrency;
 
+  private resourceReady = (resource?: ExecutionResource) =>
+    !resource || (resource.ready() && !this.resourceOwners.has(resource.id));
+
   assertExecutionSlot = (key: string) => {
     this.assertAvailable();
     if (!this.available(key)) {
@@ -157,6 +170,7 @@ export class EngineScheduling {
     purpose: string,
     signal: AbortSignal,
     run: (signal: AbortSignal) => Promise<T>,
+    resource?: ExecutionResource,
   ) => {
     this.assertAvailable();
     signal.throwIfAborted();
@@ -165,8 +179,9 @@ export class EngineScheduling {
     }
 
     this.startWaiting();
-    if (this.available(key)) {
-      return this.withExecutionSlot(key, purpose, signal, run);
+    const started = this.tryExecutionSlot(key, purpose, signal, run, resource);
+    if (started) {
+      return started;
     }
 
     return new Promise<T>((resolve, reject) => {
@@ -184,8 +199,21 @@ export class EngineScheduling {
       this.waiting.set(key, {
         cancel,
         start: () => {
+          let started: Promise<T> | undefined;
+          try {
+            started = this.tryExecutionSlot(key, purpose, signal, run, resource);
+          } catch (error) {
+            remove();
+            reject(error);
+            return;
+          }
+
+          if (!started) {
+            return;
+          }
+
           remove();
-          void this.withExecutionSlot(key, purpose, signal, run).then(resolve, reject);
+          void started.then(resolve, reject);
         },
       });
 
@@ -227,6 +255,47 @@ export class EngineScheduling {
     run: (signal: AbortSignal) => Promise<T>,
   ) => {
     this.assertExecutionSlot(key);
+    return this.startExecutionSlot(key, purpose, signal, run);
+  };
+
+  /** Admits and reserves synchronously so no lifecycle work can race the queued turn. */
+  private tryExecutionSlot = <T>(
+    key: string,
+    purpose: string,
+    signal: AbortSignal,
+    run: (signal: AbortSignal) => Promise<T>,
+    resource?: ExecutionResource,
+  ) => {
+    this.assertAvailable();
+    signal.throwIfAborted();
+    if (!this.available(key) || !this.resourceReady(resource)) {
+      return undefined;
+    }
+
+    let release: (() => void) | undefined;
+    if (resource?.reserve) {
+      try {
+        release = resource.reserve();
+      } catch (error) {
+        if (error instanceof AdeError && error.kind === "busy") {
+          return undefined;
+        }
+
+        throw error;
+      }
+    }
+
+    return this.startExecutionSlot(key, purpose, signal, run, resource, release);
+  };
+
+  private startExecutionSlot = <T>(
+    key: string,
+    purpose: string,
+    signal: AbortSignal,
+    run: (signal: AbortSignal) => Promise<T>,
+    resource?: ExecutionResource,
+    release?: () => void,
+  ) => {
     const controller = new AbortController();
     const result = Promise.resolve().then(() => run(AbortSignal.any([signal, controller.signal])));
 
@@ -237,15 +306,26 @@ export class EngineScheduling {
       )
       .finally(() => {
         this.state.active.delete(key);
+        if (resource && this.resourceOwners.get(resource.id) === key) {
+          this.resourceOwners.delete(resource.id);
+        }
+
+        release?.();
         this.startWaiting();
         this.host.changed();
       });
 
     this.state.active.set(key, { controller, signal, promise, purpose });
-    try {
-      return await result;
-    } finally {
-      await promise;
+    if (resource) {
+      this.resourceOwners.set(resource.id, key);
     }
+
+    return (async () => {
+      try {
+        return await result;
+      } finally {
+        await promise;
+      }
+    })();
   };
 }
