@@ -792,6 +792,7 @@ export class Computers {
           signal,
           timeoutMs: 12000,
           rawStdoutForIntegrity: true,
+          beforeSpawn: assertAvailable,
         },
       );
     })();

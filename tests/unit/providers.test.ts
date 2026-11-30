@@ -248,4 +248,5 @@ it("configures scheduled Codex turns with scoped native tools and without shell"
   expect(invocation.args).toContain("features.shell_tool=false");
   expect(invocation.args).toContain("features.unified_exec=false");
   expect(invocation.args.join(" ")).toContain("mcp_servers.vibestar.command=");
+  expect(invocation.args.join(" ")).toMatch(/mcp_servers\.vibestar\.args=.*\/tmp\/tool\.sock/);
 });

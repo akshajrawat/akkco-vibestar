@@ -63,6 +63,7 @@ const runCommand = async (
   target: Target,
   signal: AbortSignal,
   verify: Verify,
+  available: () => boolean,
 ) => {
   if (incoming.method !== "POST" || incoming.url !== commandUrl.pathname) {
     response.writeHead(400).end();
@@ -91,6 +92,11 @@ const runCommand = async (
       return;
     }
 
+    if (!(await verify()) || controller.signal.aborted || !available()) {
+      response.writeHead(503, { connection: "close" }).end();
+      return;
+    }
+
     const result = await docker.run(
       target.socket,
       guestExec(target, ["/usr/local/bin/vibestar-exec", script]),
@@ -98,6 +104,11 @@ const runCommand = async (
         signal: AbortSignal.any([signal, controller.signal]),
         timeoutMs: guestCommandTimeoutMs + 5000,
         inputProtocol: { start: () => {}, receive: () => {} },
+        beforeSpawn: () => {
+          if (!available()) {
+            throw new Error("Shared Computer availability changed before launch.");
+          }
+        },
       },
     );
 
@@ -108,7 +119,7 @@ const runCommand = async (
     }
   } catch {
     if (!response.headersSent && !response.destroyed) {
-      const status = (await verify()) ? 502 : 503;
+      const status = (await verify()) && available() ? 502 : 503;
       response.writeHead(status, { connection: "close" }).end();
     }
   } finally {
@@ -268,14 +279,14 @@ export const openComputerServices = async (
       }
 
       const task = (async () => {
-        if (!(await stillVerified()) || !available()) {
-          response.writeHead(503, { connection: "close" }).end();
-          return;
-        }
-
         if (incoming.headers.host === commandUrl.host) {
-          await runCommand(incoming, response, docker, target, lifetime, stillVerified);
+          await runCommand(incoming, response, docker, target, lifetime, stillVerified, available);
         } else {
+          if (!(await stillVerified()) || response.destroyed || !available()) {
+            response.writeHead(503, { connection: "close" }).end();
+            return;
+          }
+
           await forward(incoming, response, root, docker, target, lifetime, stillVerified);
         }
       })()

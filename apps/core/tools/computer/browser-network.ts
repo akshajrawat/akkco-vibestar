@@ -36,7 +36,9 @@ export async function readBrowserDocument(address: string, cookie: string) {
   }
 
   const url = new URL(address);
+  const signal = AbortSignal.timeout(6500);
   const addresses = await lookup(url.hostname, { all: true });
+  signal.throwIfAborted();
   if (
     !addresses.length ||
     addresses.some(({ address, family }) =>
@@ -48,9 +50,22 @@ export async function readBrowserDocument(address: string, cookie: string) {
     throw new Error("The address does not resolve exclusively to public destinations.");
   }
 
-  const endpoint = addresses.find(({ family }) => family === 4) ?? addresses[0]!;
-  return new Promise<{ status: number; headers: { name: string; value: string }[]; body: string }>(
-    (resolve, reject) => {
+  const retryable = new Set([
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ENETUNREACH",
+    "EHOSTUNREACH",
+    "ETIMEDOUT",
+  ]);
+
+  const attempt = (endpoint: (typeof addresses)[number]) =>
+    new Promise<{
+      status: number;
+      headers: { name: string; value: string }[];
+      body: string;
+    }>((resolve, reject) => {
+      let receivedHeaders = false;
+
       // TLS still checks the original hostname. The connection uses the already validated IP.
       const outgoing = request(
         url,
@@ -59,9 +74,10 @@ export async function readBrowserDocument(address: string, cookie: string) {
           family: endpoint.family,
           lookup: (_host, _options, callback) => callback(null, endpoint.address, endpoint.family),
           headers: cookie ? { cookie } : undefined,
-          signal: AbortSignal.timeout(6500),
+          signal,
         },
         async (response) => {
+          receivedHeaders = true;
           try {
             const chunks: Buffer[] = [];
             let bytes = 0;
@@ -94,8 +110,25 @@ export async function readBrowserDocument(address: string, cookie: string) {
         },
       );
 
-      outgoing.once("error", reject);
+      outgoing.once("error", (error: NodeJS.ErrnoException) => {
+        reject({ error, retry: !receivedHeaders && retryable.has(error.code ?? "") });
+      });
+
       outgoing.end();
-    },
-  );
+    });
+
+  const endpoints = [...addresses].sort((a, b) => a.family - b.family);
+  for (const [index, endpoint] of endpoints.entries()) {
+    signal.throwIfAborted();
+    try {
+      return await attempt(endpoint);
+    } catch (failure) {
+      const { error, retry } = failure as { error?: Error; retry?: boolean };
+      if (!retry || index === endpoints.length - 1) {
+        throw error ?? failure;
+      }
+    }
+  }
+
+  throw new Error("No public destination was available.");
 }

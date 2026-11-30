@@ -55,7 +55,13 @@ export const scheduleEvidenceTools = (
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
         const after = await handle.stat();
         const value = buffer.subarray(0, bytesRead);
-        const text = value.toString("utf8");
+        let text: string;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(value);
+        } catch {
+          return unavailable();
+        }
+
         if (
           bytesRead !== before.size ||
           after.ctimeMs !== before.ctimeMs ||
@@ -87,11 +93,9 @@ export const assertScheduleEvidence = (
 
   const urls = declared.length
     ? declared.map((match) => match[1]!)
-    : required
-      ? (instructions.match(/https:\/\/[^\s<>`"')\]]+/gi) ?? []).map((url) =>
-          url.replace(/[.,;]+$/, ""),
-        )
-      : [];
+    : (instructions.match(/https:\/\/[^\s<>`"')\]]+/gi) ?? []).map((url) =>
+        url.replace(/[.,;]+$/, ""),
+      );
 
   const files = [...instructions.matchAll(/^Target file:[ \t]*([^\r\n]+)$/gim)].map((match) =>
     relativeTarget(match[1]!.trim()),

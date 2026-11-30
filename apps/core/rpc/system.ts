@@ -93,6 +93,7 @@ export const callSystem = async (
       const before = e.db.displaySettings();
       const after = SettingsSchema.parse(input);
       e.db.saveSettings(after);
+      e.startWaiting();
       e.memory.reconfigure(before.viber_memory, after.viber_memory);
       e.changed();
       return after;

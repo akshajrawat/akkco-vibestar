@@ -18,7 +18,9 @@ const page = z.strictObject({
   text: z.string(),
   authentication_required: z.boolean(),
   verified: z.boolean().optional(),
+  script_only: z.boolean().optional(),
   handoff_url: z.string().optional(),
+  initiating_url: z.string().optional(),
   links: z.array(z.strictObject({ label: z.string(), url: z.string() })),
 });
 
@@ -26,9 +28,12 @@ const snapshotExpression = `(() => {
           const password = Boolean(document.querySelector('input[type=password], input[autocomplete=one-time-code], input[autocomplete=current-password]'));
           const hiddenCredential = Boolean(document.querySelector('input[autocomplete=username], input[autocomplete=new-password]'));
           if (password || hiddenCredential) { return { title: "", text: "", links: [], authentication_required: true }; }
+          const text = (document.body?.innerText ?? "").slice(0, 24000);
+          const scriptOnly = !text.trim() || /^(?:loading[\\s.…]*|(?:please )?enable javascript.*)$/i.test(text.trim());
           return {
             title: document.title.slice(0, 300),
-            text: (document.body?.innerText ?? "").slice(0, 24000),
+            text,
+            script_only: scriptOnly && Boolean(document.querySelector("script, noscript")),
             authentication_required: false,
             links: [...document.querySelectorAll('a[href]')].slice(0, 150).map((a) =>
               ({ label: a.innerText.trim().slice(0, 160), url: a.href.slice(0, 3000) })),
@@ -54,14 +59,17 @@ const isLogin = (url) => /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth2?|sso)(?:
   let tabs = await (await fetch(endpoint + "/json/list")).json();
   if (action === "close") {
     if (tabs.some((item) => item.id === id)) {
-      await fetch(endpoint + "/json/close/" + id);
+      const closed = await fetch(endpoint + "/json/close/" + id);
+      if (!closed.ok && closed.status !== 404) { throw new Error("Could not close the browser tab."); }
     }
     return;
   }
   if (id && !tabs.some((item) => item.id === id)) {
-    throw new Error("The browser tab is no longer available.");
+    if (action !== "open") { throw new Error("The browser tab is no longer available."); }
+    id = "";
   }
   if (!id) {
+    if (action !== "open") { throw new Error("Open the target page first."); }
     const target = await (await fetch(endpoint + "/json/new?about:blank", { method: "PUT" })).json();
     id = target.id;
     created = true;
@@ -105,7 +113,7 @@ const isLogin = (url) => /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth2?|sso)(?:
     await send("Network.setCacheDisabled", { cacheDisabled: true });
     const before = await send("Page.getFrameTree");
     const frameId = before.frameTree.frame.id;
-    const targetUrl = new URL(action === "open" ? address : before.frameTree.frame.url);
+    const targetUrl = new URL(action === "inspect" ? before.frameTree.frame.url : address);
     if (!allowed.length) { allowed.push(targetUrl.origin); }
     if (!permitted(targetUrl)) { throw new Error("Address is outside this execution's scope."); }
     targetUrl.hash = "";
@@ -128,6 +136,7 @@ const isLogin = (url) => /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth2?|sso)(?:
           return;
         }
         const url = new URL(request.url);
+        url.hash = "";
         if (!permitted(url)) {
           if (publicUrl(url) && isLogin(url)) { handoff = url.href; }
           await refuse();
@@ -169,7 +178,7 @@ const isLogin = (url) => /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth2?|sso)(?:
     await send("Fetch.enable");
     const navigation = await send("Page.navigate", { url: targetUrl.href });
     if (handoff) {
-      console.log(JSON.stringify({ id, url: handoff, handoff_url: handoff, title: "", text: "", links: [], authentication_required: true, verified: false }));
+      console.log(JSON.stringify({ id, url: handoff, handoff_url: handoff, initiating_url: targetUrl.href, title: "", text: "", links: [], authentication_required: true, verified: false }));
       return;
     }
     if (failure || navigation.errorText || !document) { throw new Error("Chromium could not open the address."); }
@@ -213,14 +222,23 @@ type BrowserCommand = (args: string[], signal: AbortSignal) => Promise<string>;
 export interface BrowserLease {
   tab: string;
   hostname: string;
+  initiatingHostname: string;
+  signInOrigin: () => string | undefined;
   activate: (signal: AbortSignal) => Promise<void>;
   resume: () => void;
+  abandon: () => void;
   close: (signal: AbortSignal) => Promise<void>;
 }
 
-export const browserTool = (command: BrowserCommand, origins?: string[], retainedTab = "") => {
-  let tab = retainedTab;
-  let signInUrl: URL | undefined;
+export const browserTool = (
+  command: BrowserCommand,
+  origins?: string[],
+  retained?: { tab: string; signInOrigin?: string },
+) => {
+  let tab = retained?.tab ?? "";
+  let signIn: { destination: URL; initiatingPage: URL } | undefined;
+  let resumedOrigin = retained?.signInOrigin;
+  let unsupportedSignIn: AdeError | undefined;
   let handover = false;
   let running = false;
   let closing: Promise<void> | undefined;
@@ -247,7 +265,7 @@ export const browserTool = (command: BrowserCommand, origins?: string[], retaine
       "Open a public HTTPS page in the persistent Shared Computer browser, inspect visible text and links, or follow a numbered link. A sign-in page is redacted and can be handed to the user with request_user_action.",
     input,
     run: async (raw, signal) => {
-      if (running || handover) {
+      if (running || handover || closing) {
         throw new AdeError(
           "browser_busy",
           "The browser is handling another operation or user takeover.",
@@ -256,7 +274,7 @@ export const browserTool = (command: BrowserCommand, origins?: string[], retaine
 
       const { action, url, link } = input.parse(raw);
       const address = action === "follow" ? links[link ?? -1] : url;
-      signInUrl = undefined;
+      signIn = undefined;
       links = [];
       const target = action === "inspect" ? undefined : browserUrl(address ?? "");
       if (target && origins && !origins.includes(target.origin)) {
@@ -273,7 +291,7 @@ export const browserTool = (command: BrowserCommand, origins?: string[], retaine
       running = true;
       try {
         const rawPage = await command(
-          [target ? "open" : "inspect", tab, target?.href ?? "", ...(origins ?? [])],
+          [action, tab, target?.href ?? "", ...(origins ?? [])],
           signal,
         );
 
@@ -281,11 +299,35 @@ export const browserTool = (command: BrowserCommand, origins?: string[], retaine
         tab = result.id;
         const current = browserUrl(result.url);
         const allowed = !origins || origins.includes(current.origin);
+
+        const initiatingPage =
+          target ?? (result.initiating_url ? browserUrl(result.initiating_url) : current);
+
+        if (
+          result.script_only ||
+          (initiatingPage.origin === resumedOrigin &&
+            (result.authentication_required || !result.verified || !result.text.trim()))
+        ) {
+          unsupportedSignIn = new AdeError(
+            "browser_sign_in_unsupported",
+            "Shared Computer could not verify sign-in using a server-rendered page. Browser tools cannot verify sign-in that requires page scripts or tab-local storage.",
+          );
+
+          throw unsupportedSignIn;
+        }
+
         if (result.authentication_required && (allowed || result.handoff_url)) {
-          signInUrl = result.handoff_url ? browserUrl(result.handoff_url) : current;
+          const destination = result.handoff_url ? browserUrl(result.handoff_url) : current;
+          if (!origins || origins.includes(initiatingPage.origin)) {
+            signIn = { destination, initiatingPage };
+          }
         }
 
         if (allowed && result.verified && !result.authentication_required) {
+          if (initiatingPage.origin === resumedOrigin) {
+            resumedOrigin = undefined;
+          }
+
           verified.add(current.href);
         }
 
@@ -314,8 +356,9 @@ export const browserTool = (command: BrowserCommand, origins?: string[], retaine
   return {
     tool,
     verified,
+    signInFailure: () => unsupportedSignIn,
     takeover: (): BrowserLease => {
-      if (!signInUrl || !tab || running || handover) {
+      if (!signIn || !tab || running || handover || closing) {
         throw new AdeError(
           "browser_state",
           "Open the relevant sign-in page before requesting takeover.",
@@ -323,14 +366,26 @@ export const browserTool = (command: BrowserCommand, origins?: string[], retaine
       }
 
       handover = true;
-      const address = signInUrl;
+      const { destination, initiatingPage } = signIn;
+      let activated = false;
       return {
         tab,
-        hostname: address.hostname,
+        hostname: destination.hostname,
+        initiatingHostname: initiatingPage.hostname,
+        signInOrigin: () => (activated ? initiatingPage.origin : undefined),
         activate: async (signal) => {
-          await command(["activate", tab, address.href], signal);
+          await command(["activate", tab, initiatingPage.href], signal);
+          activated = true;
         },
         resume: () => {
+          handover = false;
+          if (activated) {
+            resumedOrigin = initiatingPage.origin;
+          }
+        },
+        abandon: () => {
+          tab = "";
+          signIn = undefined;
           handover = false;
         },
         close: async (signal) => {

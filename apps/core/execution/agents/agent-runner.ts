@@ -32,6 +32,7 @@ interface AgentRunOptions {
   purpose: string;
   workspace?: string;
   sharedComputer?: { files: string; socket?: string };
+  assertSharedComputerAvailable?: () => void;
   schema?: z.ZodType;
   nativeTools?: NativeToolAttachment;
   systemInstructions?: string;
@@ -665,6 +666,7 @@ export class AgentRunner {
             );
           }
 
+          options.assertSharedComputerAvailable?.();
           if (options.viberSession) {
             new ViberSessionStore(this.db).markInvocation(options.viberSession.messageId);
           }

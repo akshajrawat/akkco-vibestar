@@ -26,7 +26,7 @@ import { configurationError } from "../../../core/execution/providers/contracts"
 type SessionDetail = ViberSessionDetail & {
   runs: Run[];
   events: AgentEvent[];
-  user_actions?: { id: string; hostname: string }[];
+  user_actions?: { id: string; hostname: string; initiating_hostname?: string }[];
 };
 
 export const ViberSessionChat = (props: {
@@ -345,7 +345,7 @@ const SessionChat = ({
           <>
             {data && <ViberGreeting name={profile.name} />}
             {timeline}
-            {data?.user_actions?.map(({ id: actionId, hostname }) => {
+            {data?.user_actions?.map(({ id: actionId, hostname, initiating_hostname }) => {
               const scope = { session_id: sessionId, profile_id: profile.id, action_id: actionId };
 
               const settle = (dismiss: boolean) =>
@@ -356,6 +356,9 @@ const SessionChat = ({
               return (
                 <div key={actionId} className="my-3 rounded-lg bg-surface-hover p-3 text-sm">
                   <p>Sign in to {hostname} on Shared Computer to continue.</p>
+                  {initiating_hostname && initiating_hostname !== hostname && (
+                    <p>Shared Computer will reopen {initiating_hostname} to start sign-in.</p>
+                  )}
                   <div className="mt-2 flex flex-wrap gap-2">
                     <Button
                       size="sm"

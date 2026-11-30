@@ -194,8 +194,12 @@ export class ViberSessions {
     });
   };
 
-  private browser = (insideTurn = false, origins?: string[], tab?: string) =>
-    browserTool(
+  private browser = (
+    insideTurn = false,
+    origins?: string[],
+    retained?: { tab: string; signInOrigin?: string },
+  ) => {
+    const browser = browserTool(
       (args, signal) => {
         const available = () =>
           args[0] === "close" ||
@@ -209,8 +213,30 @@ export class ViberSessions {
         return this.host.computers.runBrowser(args, signal, insideTurn, available);
       },
       origins,
-      tab,
+      retained,
     );
+
+    return {
+      ...browser,
+      takeover: () => {
+        if (!this.host.db.settings().allow_viber_communication) {
+          throw new AdeError("computer_permission", "Shared Computer access was revoked.");
+        }
+
+        return browser.takeover();
+      },
+      finish: async () => {
+        try {
+          await browser.close(AbortSignal.timeout(12000));
+        } catch {
+          insideTurn = false;
+          this.userActions.retryClose(browser.close);
+        } finally {
+          insideTurn = false;
+        }
+      },
+    };
+  };
 
   runScheduledInstruction = (
     profileId: string,
@@ -243,8 +269,8 @@ export class ViberSessions {
           throw new AdeError("busy", "A user is signing in on Shared Computer.");
         }
 
-        const tab = this.userActions.reclaim(schedule.id, allowed);
-        const browser = allowed ? this.browser(false, origins, tab) : undefined;
+        const retained = this.userActions.reclaim(schedule.id, allowed);
+        const browser = allowed ? this.browser(false, origins, retained) : undefined;
         const evidence = scheduleEvidenceTools(this.host, this.store.workspace(sessionId));
 
         const stopForAuth = new AbortController();
@@ -320,6 +346,11 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             },
           );
 
+          const signInFailure = browser?.signInFailure();
+          if (signInFailure) {
+            throw signInFailure;
+          }
+
           if (!result) {
             throw new AdeError("unverified", "The provider returned no verified schedule result.");
           }
@@ -330,10 +361,13 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             throw new AdeError("user_action", waiting);
           }
 
-          throw error;
+          throw browser?.signInFailure() ?? error;
         } finally {
-          await nativeTools?.close();
-          await browser?.close(AbortSignal.timeout(12000)).catch(() => undefined);
+          try {
+            await nativeTools?.close();
+          } finally {
+            await browser?.finish();
+          }
         }
       },
     );
@@ -387,6 +421,12 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
           signal.throwIfAborted();
 
+          const assertNoTakeover = () => {
+            if (this.userActions.active()) {
+              throw new AdeError("busy", "A user is signing in on Shared Computer.");
+            }
+          };
+
           const run = async (sharedComputer?: { files: string; socket?: string }) => {
             const browser = this.host.db.settings().allow_viber_communication
               ? this.browser(Boolean(sharedComputer))
@@ -425,6 +465,10 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 );
               }
 
+              if (sharedComputer) {
+                assertNoTakeover();
+              }
+
               return await this.runner.runConfigured(
                 { id: input.session_id },
                 signal,
@@ -434,6 +478,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   purpose: `${snapshot.profile.name} session`,
                   workspace,
                   sharedComputer,
+                  assertSharedComputerAvailable: sharedComputer ? assertNoTakeover : undefined,
                   nativeTools,
                   systemInstructions,
                   conversation: snapshot.conversation,
@@ -454,8 +499,11 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 },
               );
             } finally {
-              await nativeTools.close();
-              await browser?.close(AbortSignal.timeout(12000)).catch(() => undefined);
+              try {
+                await nativeTools.close();
+              } finally {
+                await browser?.finish();
+              }
             }
           };
 
@@ -493,7 +541,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       },
     );
 
-    // Admission is checked synchronously before the captured turn is persisted.
+    // A failed admission must finish the captured message even if no turn started.
     void completed.catch((error) => {
       const status = this.state.closed
         ? "interrupted"

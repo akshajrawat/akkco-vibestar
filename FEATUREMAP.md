@@ -235,6 +235,8 @@ flowchart LR
     Run --> Verified["Verify the exact saved target"]
     Verified -->|Result or meaningful change| Chat
     Run -->|Sign-in needed| Takeover["Chat card · Take control and sign in on Shared Computer"]
-    Takeover -->|Resume with the same tab| Runtime
+    Takeover --> Destination["Show the sign-in destination · Reopen the initiating page"]
+    Destination -->|Continue after sign-in| Runtime
+    Runtime -->|Sign-in requires page scripts or tab storage| Unsupported["Pause and report unsupported sign-in"]
     Schedules --> Panel["Computer panel · Collapsible status, cadence, timezone and results"]
 ```

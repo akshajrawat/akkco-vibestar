@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { Rpc } from "../../apps/core/rpc";
 import type { ViberMessage, ViberSession } from "../../apps/core/vibers/contracts";
 import type { ViberSchedule } from "../../apps/core/vibers/schedule-contracts";
 import { TriggerInput } from "../../apps/core/tools/scheduling/inputs";
+import { scheduleEvidenceTools } from "../../apps/core/tools/scheduling/evidence";
 import { createTestProfiles, testProfileIds } from "../helpers/viber-fixtures";
 import { detectFixtureProvider } from "../helpers/fixtures";
 
@@ -56,6 +57,8 @@ class ScheduleProvider extends CodexProvider {
 
   calls: AgentRunRequest[] = [];
 
+  wait = false;
+
   script = (_request: AgentRunRequest): Call[] => [];
 
   invocation = (request: AgentRunRequest) => {
@@ -79,6 +82,7 @@ class ScheduleProvider extends CodexProvider {
       const run = async () => {
         const log = (data) => console.log(JSON.stringify(data));
         log({ type: "thread.started", thread_id: ${JSON.stringify(request.conversation?.threadId ?? request.runId)} });
+        if (${this.wait}) { setInterval(() => {}, 1000); return; }
         const results = [];
         for (const entry of ${JSON.stringify(script)}) {
           if (entry.arguments?.targets === "$listed") {
@@ -334,6 +338,30 @@ it("rejects an unrelated same-origin read as evidence for a new or scheduled bas
   ]);
 });
 
+it("rejects malformed UTF-8 without recording file evidence", async () => {
+  await completed(send("Prepare the workspace."));
+  const workspace = engine.viberSessions.store.workspace(session.id);
+  const path = join(workspace.worktree_path, "target.txt");
+  const evidence = scheduleEvidenceTools(engine, workspace);
+  const signal = new AbortController().signal;
+
+  await writeFile(path, Buffer.from([0xc3, 0x28]));
+
+  await expect(evidence.tool.run({ path: "target.txt" }, signal)).rejects.toMatchObject({
+    kind: "unverified",
+  });
+
+  expect(evidence.files.size).toBe(0);
+
+  await writeFile(path, "Verified café");
+
+  await expect(evidence.tool.run({ path: "target.txt" }, signal)).resolves.toMatchObject({
+    text: "Verified café",
+  });
+
+  expect(evidence.files.has("target.txt")).toBe(true);
+});
+
 it("pauses a crashed one-time instruction and keeps the recurring interval floor", async () => {
   const once = create({ ...reminder("Check once"), task: "instruction" });
   const recurring = create(monitor("Recurring"));
@@ -457,7 +485,7 @@ it("persists and releases scheduled sign-in, without crossing browser origins", 
           id: "abcd",
           url: signedIn ? browserTarget : `${browserOrigin}/login`,
           title: "",
-          text: "",
+          text: signedIn ? "Verified content" : "",
           authentication_required: !signedIn,
           verified: signedIn,
           links: [],
@@ -503,7 +531,7 @@ it("persists and releases scheduled sign-in, without crossing browser origins", 
 
   expect(browser.mock.calls.map(([args]) => args)).toEqual([
     ["open", "", browserTarget, browserOrigin],
-    ["activate", "abcd", `${browserOrigin}/login`],
+    ["activate", "abcd", browserTarget],
     ["open", "abcd", browserTarget, browserOrigin],
     ["close", "abcd", ""],
   ]);
@@ -654,19 +682,11 @@ it("keeps an unapproved schedule visible and requires a nonempty origins edit be
 
 it("checks maintenance admission before aborting and retries release of the original claim", async () => {
   const schedule = create({ ...reminder("Check once"), task: "instruction" });
-
-  const instruction = vi
-    .spyOn(engine.viberSessions, "runScheduledInstruction")
-    .mockImplementation(async (_profileId, _sessionId, _schedule, _baseline, signal) => {
-      signal.throwIfAborted();
-      return new Promise((_, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-    });
+  provider.wait = true;
 
   due(schedule.id);
-  await expect.poll(() => instruction.mock.calls.length).toBe(1);
-  const signal = instruction.mock.calls[0][4];
+  await expect.poll(() => provider.calls.length).toBe(1);
+  const signal = engine.schedules.activeSignalForProfile(profileId)!;
 
   const runs = () =>
     engine.db.all<{ id: string; status: string }>(
@@ -675,6 +695,7 @@ it("checks maintenance admission before aborting and retries release of the orig
     );
 
   const [{ id: runId }] = runs();
+  expect(engine.isActive(`viber:${session.id}`)).toBe(true);
 
   const unblock = engine.trackActivity(
     { id: "other-run", kind: "viber", label: "Another Viber is running", stoppable: true },
@@ -724,6 +745,105 @@ it("checks maintenance admission before aborting and retries release of the orig
   expect((await list())[0]).toMatchObject({ status: "paused" });
   expect(runs()).toEqual([{ id: runId, status: "interrupted" }]);
   expect(cleanup).toHaveBeenCalledTimes(1);
+});
+
+it("rearms after a failed due-time read and records an empty failure as retrying", async () => {
+  const schedule = create(monitor("Retry the check"));
+
+  provider.script = () => [
+    call("save_scheduled_result", { outcome: "temporary_failure", summary: "", observations: [] }),
+  ];
+
+  const all = engine.db.all;
+  let failures = 0;
+
+  vi.spyOn(engine.db, "all").mockImplementation((sql, ...params) => {
+    if (sql.startsWith("SELECT next_run_at FROM viber_schedules") && failures < 2) {
+      failures++;
+      throw new Error("Temporary read failure");
+    }
+
+    return all(sql, ...params);
+  });
+
+  due(schedule.id);
+
+  await expect
+    .poll(() => engine.schedules.info(profileId, "history").runs, { timeout: 4000 })
+    .toMatchObject([{ schedule_id: schedule.id, status: "retrying" }]);
+
+  expect(failures).toBe(2);
+});
+
+it("keeps timing edits on terminal schedules and rejects running a cancelled schedule", () => {
+  const finished = create(reminder("Already delivered"));
+  const cancelled = create(reminder("Cancelled reminder"));
+
+  engine.db.run(
+    "UPDATE viber_schedules SET status=CASE WHEN id=? THEN 'completed' ELSE 'cancelled' END,next_run_at=NULL",
+    finished.id,
+  );
+
+  const edited = engine.schedules.trigger(
+    scope(),
+    TriggerInput.parse({ action: "update", targets: "all", cadence: "interval", minutes: 10 }),
+  );
+
+  expect(edited.schedules).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: finished.id, status: "completed", next_run_at: null }),
+      expect.objectContaining({ id: cancelled.id, status: "cancelled", next_run_at: null }),
+    ]),
+  );
+
+  expect(() =>
+    engine.schedules.trigger(scope(), { action: "run_now", targets: [cancelled.id] }),
+  ).toThrow("Cancelled schedules cannot run");
+});
+
+it("atomically interrupts the exact run when a schedule is paused or cancelled", async () => {
+  const paused = create({ ...reminder("Pause current check"), task: "instruction" });
+  const cancelled = create({ ...reminder("Cancel current check"), task: "instruction" });
+  provider.wait = true;
+
+  const history = () =>
+    engine.db.all<{ id: string; status: string; finished_at: number | null }>(
+      "SELECT id,status,finished_at FROM viber_schedule_runs ORDER BY rowid DESC",
+    );
+
+  due(paused.id);
+  await expect.poll(() => provider.calls.length).toBe(1);
+  const [first] = history();
+  engine.schedules.trigger(scope(), { action: "pause", targets: [paused.id] });
+
+  expect(history()).toMatchObject([
+    { ...first, status: "interrupted", finished_at: expect.any(Number) },
+  ]);
+
+  expect(
+    engine.schedules.list(profileId).find(({ id }) => id === paused.id)?.running,
+  ).toBeUndefined();
+
+  await expect
+    .poll(() => engine.schedules.activeSignalForProfile(profileId), { timeout: 8000 })
+    .toBeUndefined();
+
+  due(cancelled.id);
+  await expect.poll(() => provider.calls.length).toBe(2);
+  const [second] = history();
+  engine.schedules.cancelForProfile(profileId);
+
+  expect(history()[0]).toMatchObject({
+    ...second,
+    status: "interrupted",
+    finished_at: expect.any(Number),
+  });
+
+  expect(
+    engine.schedules
+      .list(profileId)
+      .every(({ status, running }) => status === "cancelled" && !running),
+  ).toBe(true);
 });
 
 it("enforces the recurring interval floor for run now and validates clock schedules", () => {

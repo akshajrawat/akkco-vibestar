@@ -919,3 +919,43 @@ it("fails a queued Shared Computer send if permission is revoked before dispatch
   expect(provider.requests).toHaveLength(1);
   expect(computer).not.toHaveBeenCalled();
 });
+
+it("starts the waiting turn before a new send when concurrency increases", async () => {
+  provider.mode = "wait";
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 1 });
+  const active = await create();
+  const queued = await create(builtInProfiles.reviewer);
+  const next = await create(builtInProfiles.planner);
+
+  await send(active);
+  await expect.poll(() => provider.requests.length).toBe(1);
+  await send(queued);
+  await rpc.call("settings.save", { ...engine.db.settings(), concurrency: 2 });
+  await send(next);
+
+  expect(engine.isActive(`viber:${queued.id}`)).toBe(true);
+  expect(engine.isActive(`viber:${next.id}`)).toBe(false);
+  expect((await detail(next)).runs).toEqual([]);
+});
+
+it("finishes a captured message when queue admission cannot read concurrency", async () => {
+  const session = await create();
+
+  const settings = vi.spyOn(engine.db, "settings").mockImplementationOnce(() => {
+    throw new Error("Settings unavailable");
+  });
+
+  try {
+    const message = await send(session);
+    const failed = await settled(session, "failed");
+
+    expect(failed.messages).toMatchObject([
+      { id: message.id, error: expect.stringContaining("Settings unavailable") },
+    ]);
+  } finally {
+    settings.mockRestore();
+  }
+
+  await send(session);
+  await settled(session);
+});

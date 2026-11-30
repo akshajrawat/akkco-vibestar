@@ -21,8 +21,11 @@ it("releases a stopped foreground handoff even when its row and tab cleanup fail
   try {
     const browser: BrowserLease = {
       hostname: "site.example.org",
+      initiatingHostname: "site.example.org",
+      signInOrigin: () => undefined,
       tab: "abcd",
       resume: vi.fn(),
+      abandon: vi.fn(),
       activate: vi.fn().mockResolvedValue(undefined),
       close: vi
         .fn()
@@ -58,6 +61,36 @@ it("releases a stopped foreground handoff even when its row and tab cleanup fail
     actions.reconcile();
     expect(browser.close).toHaveBeenCalledTimes(2);
     expect(db.all("SELECT id FROM viber_user_actions")).toEqual([]);
+  } finally {
+    await actions.close();
+    db.close();
+  }
+});
+
+it("serializes owned tab closes and retries an unavailable tab at shutdown", async () => {
+  const db = await Database.open(":memory:");
+  const actions = new UserActions(db, () => {});
+  const attempts: string[] = [];
+  let active = 0;
+  let peak = 0;
+
+  const close = (id: string) => async () => {
+    attempts.push(id);
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    if (id === "first" && attempts.length === 1) {
+      throw new Error("Shared Computer is busy");
+    }
+  };
+
+  try {
+    actions.retryClose(close("first"));
+    actions.retryClose(close("second"));
+    actions.retryClose(close("third"));
+    await actions.close();
+    expect(attempts).toEqual(["first", "first", "second", "third"]);
+    expect(peak).toBe(1);
   } finally {
     await actions.close();
     db.close();

@@ -9,6 +9,7 @@ export interface UserAction {
   id: string;
   hostname: string;
   created_at: string;
+  initiating_hostname?: string;
 }
 
 export class UserActions {
@@ -20,9 +21,13 @@ export class UserActions {
 
   private readonly discard = new Set<string>();
 
-  private readonly closing = new Set<BrowserLease>();
+  private readonly closing = new Set<BrowserLease["close"]>();
 
   private cleanup?: Promise<void>;
+
+  private cleanupTimer?: ReturnType<typeof setTimeout>;
+
+  private closed = false;
 
   private takeover?: string;
 
@@ -42,7 +47,10 @@ export class UserActions {
         "SELECT id,hostname,created_at FROM viber_user_actions WHERE session_id=? AND ready=1 AND resolved=0 ORDER BY rowid",
         sessionId,
       )
-      .filter(({ id }) => this.leases.has(id));
+      .flatMap((action) => {
+        const lease = this.leases.get(action.id)?.browser;
+        return lease ? [{ ...action, initiating_hostname: lease.initiatingHostname }] : [];
+      });
   };
 
   reconcile = () => {
@@ -70,7 +78,7 @@ export class UserActions {
           ).length
         ) {
           this.resumed.delete(scheduleId);
-          this.closing.add(browser);
+          this.closing.add(browser.close);
         }
       }
     } catch {
@@ -85,14 +93,29 @@ export class UserActions {
       return;
     }
 
-    this.cleanup = Promise.allSettled(
-      [...this.closing].map(async (browser) => {
-        await browser.close(AbortSignal.timeout(12000));
-        this.closing.delete(browser);
-      }),
-    ).then(() => {
+    clearTimeout(this.cleanupTimer);
+
+    this.cleanup = (async () => {
+      for (const close of [...this.closing]) {
+        try {
+          await close(AbortSignal.timeout(12000));
+          this.closing.delete(close);
+        } catch {
+          // Keep ownership until the computer is available and the tab closes.
+        }
+      }
+    })().finally(() => {
       this.cleanup = undefined;
+      if (!this.closed && this.closing.size) {
+        this.cleanupTimer = setTimeout(this.closeReleased, 1000);
+        this.cleanupTimer.unref();
+      }
     });
+  };
+
+  retryClose = (close: BrowserLease["close"]) => {
+    this.closing.add(close);
+    this.closeReleased();
   };
 
   private release = (id: string, browser: BrowserLease) => {
@@ -103,38 +126,47 @@ export class UserActions {
 
     if (this.takeover === id) {
       this.takeover = undefined;
+      browser.abandon();
+      return;
     }
 
     browser.resume();
-    this.closing.add(browser);
-    this.closeReleased();
+    this.retryClose(browser.close);
   };
 
   close = async () => {
+    this.closed = true;
+    clearTimeout(this.cleanupTimer);
     for (const [id, { browser }] of this.leases) {
       this.release(id, browser);
     }
 
     for (const lease of this.resumed.values()) {
-      this.closing.add(lease);
+      this.closing.add(lease.close);
     }
 
     this.resumed.clear();
     await this.cleanup;
     this.closeReleased();
     await this.cleanup;
+    this.closeReleased();
+    await this.cleanup;
+    if (this.closing.size) {
+      process.stderr.write(
+        `Unable to close ${this.closing.size} Shared Computer browser tab(s).\n`,
+      );
+    }
   };
 
   reclaim = (scheduleId: string, allowed: boolean) => {
     const lease = this.resumed.get(scheduleId);
     this.resumed.delete(scheduleId);
     if (lease && !allowed) {
-      this.closing.add(lease);
-      this.closeReleased();
+      this.retryClose(lease.close);
       return;
     }
 
-    return lease?.tab;
+    return lease && { tab: lease.tab, signInOrigin: lease.signInOrigin() };
   };
 
   browserAction = (
@@ -207,6 +239,10 @@ export class UserActions {
           this.waiting.delete(id);
           if (continueBrowser) {
             this.leases.delete(id);
+            if (this.takeover === id) {
+              this.takeover = undefined;
+            }
+
             lease.resume();
           } else {
             this.release(id, lease);
@@ -235,13 +271,17 @@ export class UserActions {
   };
 
   takeControl = async (sessionId: string, id: string) => {
-    this.pending(sessionId, id);
-    if (this.takeover === id) {
-      return;
-    }
-
     if (this.active(id)) {
       throw new AdeError("busy", "Another sign-in request is using Shared Computer.");
+    }
+
+    this.pending(sessionId, id);
+    if (this.activation?.id === id) {
+      throw new AdeError("busy", "Wait for Shared Computer to open the sign-in page.");
+    }
+
+    if (this.takeover === id) {
+      return;
     }
 
     this.takeover = id;
@@ -306,7 +346,7 @@ export class UserActions {
       continueTurn(dismiss);
     }
 
-    if (this.takeover === id) {
+    if (action.schedule_id && this.takeover === id) {
       this.takeover = undefined;
     }
 

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { NormalizedEvent } from "../../apps/core/domain";
@@ -12,7 +12,7 @@ import { Rpc } from "../../apps/core/rpc";
 import { createFixtureEngine, detectFixtureProvider } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
-import { execute } from "../../apps/core/execution/runtime/process";
+import { execute, redact } from "../../apps/core/execution/runtime/process";
 
 const hasAgy = () => {
   try {
@@ -379,12 +379,14 @@ describe("Antigravity ACP Integration", () => {
     "negotiates ACP v1 and creates a session with the signed-in agy binary",
     async () => {
       const tempDir = await mkdtemp(join(tmpdir(), "vibestar-acp-real-"));
+      const fixtureHome = join(tempDir, "home");
+      const workspace = join(tempDir, "workspace");
       const abortController = new AbortController();
       let sessionId: string | null = null;
 
       const runRequest: AgentRunRequest = {
         runId: "real-agy-acp-smoke",
-        cwd: tempDir,
+        cwd: workspace,
         stage: 1,
         access: "read-only",
         config: { model: "gemini-3.8-flash-high", effort: "high", timeout_secs: 20 },
@@ -397,9 +399,47 @@ describe("Antigravity ACP Integration", () => {
       const invocation = antigravityAcpConversation(runRequest);
 
       try {
+        await mkdir(workspace);
+        // The integration setup replaces HOME before each test.
+        const accountHome = userInfo().homedir;
+        const agy = spawnSync("which", ["agy"], { encoding: "utf8" }).stdout.trim();
+
+        const refresh = await execute({
+          program: "env",
+          args: [`HOME=${accountHome}`, agy, "models"],
+          cwd: workspace,
+          timeoutMs: 10000,
+        });
+
+        expect(refresh.code, redact(refresh.stderr)).toBe(0);
+
+        for (const path of [
+          ".gemini/antigravity-cli/antigravity-oauth-token",
+          ".config/antigravity/credential-user-scope",
+        ]) {
+          const fixture = join(fixtureHome, path);
+          await mkdir(dirname(fixture), { recursive: true, mode: 0o700 });
+
+          await copyFile(join(accountHome, path), fixture).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") {
+              throw error;
+            }
+          });
+        }
+
         const execPromise = execute({
           ...invocation,
-          cwd: tempDir,
+          cwd: workspace,
+          program: "env",
+          args: [
+            "-u",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "-u",
+            "XDG_RUNTIME_DIR",
+            `HOME=${fixtureHome}`,
+            agy,
+            ...invocation.args,
+          ],
           signal: abortController.signal,
           timeoutMs: 20000,
           onLine: (stream, line) => {
@@ -412,7 +452,12 @@ describe("Antigravity ACP Integration", () => {
           },
         });
 
-        await expect(execPromise).rejects.toMatchObject({ kind: "cancelled" });
+        const result: unknown = await execPromise.catch((error: unknown) => error);
+
+        expect(result, result instanceof Error ? redact(result.message) : undefined).toMatchObject({
+          kind: "cancelled",
+        });
+
         expect(sessionId).toEqual(expect.any(String));
       } finally {
         await rm(tempDir, { recursive: true, force: true });

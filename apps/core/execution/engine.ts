@@ -87,6 +87,8 @@ export class Engine extends EventEmitter {
   assertAvailable = (...args: Parameters<EngineScheduling["assertAvailable"]>) =>
     this.scheduling.assertAvailable(...args);
 
+  startWaiting = () => this.scheduling.startWaiting();
+
   private withExecutionSlot = <T>(
     key: string,
     purpose: string,

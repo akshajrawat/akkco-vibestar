@@ -1,5 +1,6 @@
 import { AdeError, type ActivityBlocker } from "../../domain";
 import type { Engine } from "../engine";
+import { redact } from "../runtime/process";
 import type { ExecutionState } from "./state";
 
 /** Owns shared execution slots and maintenance leases; every writer observes the same state. */
@@ -151,7 +152,7 @@ export class EngineScheduling {
     }
   };
 
-  queueExecution = <T>(
+  queueExecution = async <T>(
     key: string,
     purpose: string,
     signal: AbortSignal,
@@ -163,6 +164,7 @@ export class EngineScheduling {
       throw new AdeError("busy", "This Viber already has a message waiting to run.");
     }
 
+    this.startWaiting();
     if (this.available(key)) {
       return this.withExecutionSlot(key, purpose, signal, run);
     }
@@ -194,13 +196,25 @@ export class EngineScheduling {
 
   isQueued = (key: string) => this.waiting.has(key);
 
-  private startWaiting = () => {
-    if (this.state.closed || this.state.maintenance) {
+  startWaiting = () => {
+    if (this.state.closed || this.state.maintenance || !this.waiting.size) {
+      return;
+    }
+
+    let concurrency: number;
+    try {
+      ({ concurrency } = this.host.db.settings());
+    } catch (error) {
+      process.stderr.write(`Could not start queued Viber turns: ${redact(String(error))}\n`);
       return;
     }
 
     for (const [key, waiting] of this.waiting) {
-      if (this.available(key)) {
+      if (this.state.active.size >= concurrency) {
+        break;
+      }
+
+      if (!this.state.active.has(key)) {
         waiting.start();
       }
     }

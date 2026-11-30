@@ -19,6 +19,9 @@ it("streams uploads to the guest, returns 502 on guest failure and 413 for both 
   const target = { socket: "/fixture.sock", id: "desktop-id", bootToken: "verified-boot" };
   let firstChunk: ((text: string) => void) | undefined;
   let currentBoot = true;
+  let available = true;
+  let admitted: (() => void) | undefined;
+  let verifyBoot = async () => currentBoot;
 
   const guest = createServer((incoming, response) => {
     if (incoming.url === "/failed") {
@@ -66,7 +69,11 @@ socket.on("error", () => process.exit(3));
       docker,
       target,
       new AbortController().signal,
-      async () => currentBoot,
+      () => verifyBoot(),
+      () => {
+        admitted?.();
+        return available;
+      },
     );
 
     const upload = (
@@ -145,7 +152,61 @@ socket.on("error", () => process.exit(3));
     chunked.client.end(Buffer.alloc(maximum + 1));
     await expect(chunked.reply).resolves.toEqual({ status: 413, body: "" });
 
-    const exec = vi.spyOn(docker, "run").mockImplementationOnce(async () => {
+    const exec = vi.spyOn(docker, "run");
+    const bodyPending = upload("/exec", { host: "computer" });
+
+    const headersAccepted = new Promise<void>((resolve) => {
+      admitted = resolve;
+    });
+
+    bodyPending.client.write("printf ");
+    await headersAccepted;
+    admitted = undefined;
+    available = false;
+    bodyPending.client.end("ignored");
+    await expect(bodyPending.reply).resolves.toEqual({ status: 503, body: "" });
+
+    available = true;
+    let finishVerification!: (value: boolean) => void;
+
+    const verificationStarted = new Promise<void>((resolve) => {
+      verifyBoot = () => {
+        resolve();
+        return new Promise((finish) => {
+          finishVerification = finish;
+        });
+      };
+    });
+
+    const takeover = upload("/exec", { host: "computer" });
+    takeover.client.end("printf ignored");
+    await verificationStarted;
+    available = false;
+    finishVerification(true);
+    await expect(takeover.reply).resolves.toEqual({ status: 503, body: "" });
+    expect(exec).not.toHaveBeenCalled();
+
+    available = true;
+    verifyBoot = async () => currentBoot;
+
+    const launched = vi.fn();
+
+    exec.mockImplementationOnce(async (_socket, _args, options) => {
+      available = false;
+      options?.beforeSpawn?.();
+      launched();
+      return { code: 0, stdout: "", stderr: "", duration_ms: 0 };
+    });
+
+    const dispatch = upload("/exec", { host: "computer" });
+    dispatch.client.end("printf ignored");
+    await expect(dispatch.reply).resolves.toEqual({ status: 503, body: "" });
+    expect(launched).not.toHaveBeenCalled();
+    exec.mockClear();
+
+    available = true;
+
+    exec.mockImplementationOnce(async () => {
       currentBoot = false;
       return { code: 1, stdout: "", stderr: "", duration_ms: 0 };
     });

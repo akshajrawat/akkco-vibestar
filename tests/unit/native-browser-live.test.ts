@@ -58,6 +58,7 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
         .digest("base64");
 
       const received: { host: string | undefined; path: string | undefined }[] = [];
+      let transactionVerified = false;
 
       const server = createServer({ key: await readFile(key), cert: certificate }, (req, res) => {
         received.push({ host: req.headers.host, path: req.url });
@@ -67,6 +68,18 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
           res.writeHead(302, { Location: "/details" }).end();
         } else if (req.url === "/cross-origin") {
           res.writeHead(302, { Location: "https://redirect-fixture.example/denied" }).end();
+        } else if (req.url === "/begin-sign-in") {
+          res
+            .writeHead(302, {
+              Location: "https://redirect-fixture.example/oauth/login",
+              "Set-Cookie": "fixture_transaction=start; Secure; HttpOnly",
+            })
+            .end();
+        } else if (req.url === "/oauth/login") {
+          res.writeHead(302, { Location: "https://browser-fixture.example/finish-sign-in" }).end();
+        } else if (req.url === "/finish-sign-in") {
+          transactionVerified = req.headers.cookie?.includes("fixture_transaction=start") === true;
+          res.end("Sign-in transaction finished");
         } else if (req.url === "/authenticate" && req.method === "POST") {
           res
             .writeHead(302, {
@@ -277,6 +290,43 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
             });
 
             expect(received.filter(({ host }) => host === "redirect-fixture.example")).toEqual([]);
+
+            const userTabs = targets.filter(({ id }) => id !== lease!.tab);
+            expect(userTabs).not.toHaveLength(0);
+            const closed = await fetch(endpoint + "/json/close/" + lease.tab, { signal });
+            expect(closed.ok).toBe(true);
+
+            await expect
+              .poll(async () => {
+                const response = await fetch(endpoint + "/json/list", { signal });
+                return (await response.json()).map(({ id }: { id: string }) => id);
+              })
+              .not.toContain(lease.tab);
+
+            await expect(browser.tool.run({ action: "inspect" }, signal)).rejects.toThrow();
+            await expect(lease.activate(signal)).rejects.toThrow();
+
+            await expect(
+              browser.tool.run({ action: "open", url: origin + "/details" }, signal),
+            ).resolves.toMatchObject({ url: origin + "/details" });
+
+            await browser.close(signal);
+            const remaining = await fetch(endpoint + "/json/list", { signal });
+
+            expect((await remaining.json()).map(({ id }: { id: string }) => id)).toEqual(
+              expect.arrayContaining(userTabs.map(({ id }) => id)),
+            );
+
+            await expect(
+              browser.tool.run({ action: "open", url: origin + "/begin-sign-in" }, signal),
+            ).resolves.toMatchObject({ authentication_required: true, outside_scope: true });
+
+            expect(received.some(({ path }) => path === "/oauth/login")).toBe(false);
+
+            lease = browser.takeover();
+            expect(lease.hostname).toBe("redirect-fixture.example");
+            await lease.activate(signal);
+            await expect.poll(() => transactionVerified).toBe(true);
           } finally {
             await (lease ?? browser).close(AbortSignal.timeout(5000));
           }
