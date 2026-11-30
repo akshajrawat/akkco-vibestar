@@ -1,4 +1,4 @@
-import type { Settings } from "../domain";
+import type { ProviderId, Settings } from "../domain";
 import type { Database } from "../storage/database";
 import { memoryTextKey } from "./memory-evidence";
 import { EmbeddingInputRejected, type localMemoryModels } from "./memory-local";
@@ -8,7 +8,7 @@ export interface MemoryTurnScope {
   sessionId: string;
   messageId: string;
   repositoryId: string | null;
-  provider: "codex" | "antigravity";
+  provider: ProviderId;
 }
 
 export interface MemoryMatch {

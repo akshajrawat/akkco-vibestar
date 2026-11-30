@@ -19,6 +19,8 @@ import {
 import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
+import { providerTraits } from "../providers/registry";
+import { providerTraits } from "../providers/registry";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
 
@@ -107,7 +109,7 @@ export class ViberSessions {
           if (preparation.execution.provider !== "codex") {
             throw new AdeError(
               "context",
-              "Antigravity cannot preload conversation history without starting a turn. Continue with the original provider.",
+              "This provider cannot prepare a stopped turn without starting one. Continue with the original provider, or start a new instruction with the selected provider.",
             );
           }
 
@@ -260,6 +262,14 @@ export class ViberSessions {
       throw new AdeError("busy", "This Viber is handling a chat request.");
     }
 
+    const selection = this.store.writableSession(sessionId, profileId).selection;
+    if (!providerTraits(selection.provider).schedules) {
+      throw new AdeError(
+        "provider_unavailable",
+        "OpenCode scheduled instructions are not available because OpenCode's credentials and chat history share one provider store. Use Codex or Antigravity for this schedule.",
+      );
+    }
+
     return this.operations.withExecutionSlot(
       key,
       "Run scheduled Viber instruction",
@@ -267,6 +277,13 @@ export class ViberSessions {
       async (runSignal) => {
         const session = this.store.writableSession(sessionId, profileId);
         const profile = new ViberStore(this.host.db).profile(profileId);
+        if (!providerTraits(session.selection.provider).schedules) {
+          throw new AdeError(
+            "provider_unavailable",
+            `${session.selection.provider} cannot run scheduled instructions yet. Its credentials and chat store share one provider database, so detached runs are blocked until they can be isolated. Use Codex or Antigravity for this instruction.`,
+          );
+        }
+
         const workspace = await this.prepareWorkspace(sessionId, profileId, runSignal);
 
         const origins =

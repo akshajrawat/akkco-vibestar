@@ -16,9 +16,9 @@ import { RepositoryOperations } from "./engine/repositories";
 import { EngineScheduling } from "./engine/scheduling";
 import { ExecutionState } from "./engine/state";
 import { processIdentity, terminateGroup } from "./runtime/process";
-import { AntigravityProvider } from "./providers/antigravity";
-import { CodexProvider } from "./providers/codex";
+import { createProvider, detectProviders } from "./providers/registry";
 import type { AgentProvider } from "./providers/contracts";
+import type { ProviderId } from "../domain";
 import { ViberSessions } from "./engine/viber-sessions";
 import { ViberStore } from "../vibers/store";
 import { Computers } from "../computers/service";
@@ -100,7 +100,7 @@ export class Engine extends EventEmitter {
     readonly root: string,
     private readonly release: () => Promise<void>,
     database: Database,
-    providers?: (stage: number, provider?: "codex" | "antigravity") => AgentProvider,
+    providers?: (stage: number, provider?: ProviderId) => AgentProvider,
     gitTransport?: (url: string) => string,
   ) {
     super();
@@ -126,9 +126,7 @@ export class Engine extends EventEmitter {
       this.db,
       this.git,
       this.publish,
-      providers ??
-        ((_stage, provider) =>
-          provider === "antigravity" ? new AntigravityProvider() : new CodexProvider()),
+      providers ?? ((_stage, provider) => createProvider(provider ?? "codex")),
     );
 
     this.repositories = new RepositoryOperations(
@@ -161,7 +159,7 @@ export class Engine extends EventEmitter {
 
   static create = async (
     root: string,
-    providers?: (stage: number, provider?: "codex" | "antigravity") => AgentProvider,
+    providers?: (stage: number, provider?: ProviderId) => AgentProvider,
     gitTransport?: (url: string) => string,
   ) => {
     root = await createLayout(root);
@@ -298,9 +296,6 @@ export class Engine extends EventEmitter {
 
   providers = async () => {
     this.runner.clearProviderDetection();
-    return Promise.all([
-      new AntigravityProvider().detect(this.root),
-      new CodexProvider().detect(this.root),
-    ]);
+    return detectProviders(this.root);
   };
 }

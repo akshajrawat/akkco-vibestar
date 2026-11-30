@@ -1,10 +1,35 @@
 import { z } from "zod";
 
-import type { NormalizedEvent, StageConfig } from "../../domain";
+import type { NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
 export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
+
+export const providerCapability = {
+  officialCli: "official-cli",
+  nativeConversations: "native-conversations",
+  nativeMemorySuggestions: "native-memory-suggestions",
+  acp: "acp",
+} as const;
+
+/** Explicit provider behavior instead of name checks in the execution engine. */
+export interface ProviderTraits {
+  /** Conversations can run over the Agent Client Protocol. */
+  acp: boolean;
+  /** A non-ACP conversation mode exists when ACP is unavailable. */
+  printConversations: boolean;
+  /** Native sessions can be persisted and resumed. */
+  nativeConversations: boolean;
+  /** Conversation history can be preloaded without starting a turn. */
+  preload: boolean;
+  /** Private Viber memory may be recalled into provider prompts. */
+  memory: boolean;
+  /** System instructions need only be sent on the first native turn. */
+  systemInstructionsOnce: boolean;
+  /** Detached scheduled instructions can run without exposing foreground state. */
+  schedules: boolean;
+}
 
 export interface NativeToolAttachment {
   directory: string;
@@ -115,7 +140,9 @@ export const withMemoryReference = ({
     : prompt;
 
 export interface AgentProvider {
-  readonly name: string;
+  readonly name: ProviderId;
+  readonly label: string;
+  readonly traits: ProviderTraits;
   detect: (cwd: string, signal?: AbortSignal) => Promise<ProviderDetection>;
   invocation: (r: AgentRunRequest) => {
     program: string;

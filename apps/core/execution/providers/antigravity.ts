@@ -2,6 +2,7 @@ import { capture, checked, type ProcessInputProtocol } from "../runtime/process"
 import {
   object,
   parseLine,
+  providerCapability,
   verifyFlags,
   withMemoryReference,
   withSystemInstructions,
@@ -18,6 +19,18 @@ const automaticModels = new Set(["claude-sonnet-4-6", "claude-opus-4-6-thinking"
 
 export class AntigravityProvider implements AgentProvider {
   readonly name = "antigravity";
+
+  readonly label = "Antigravity";
+
+  readonly traits = {
+    acp: true,
+    printConversations: true,
+    nativeConversations: true,
+    preload: false,
+    memory: true,
+    systemInstructionsOnce: true,
+    schedules: true,
+  } as const;
 
   private activeAcp?: ReturnType<typeof antigravityAcpConversation>;
 
@@ -75,13 +88,22 @@ export class AntigravityProvider implements AgentProvider {
         d.error = models.stderr;
       }
 
-      d.capabilities = ["plan-mode", "sandbox", "structured-events", "schema", "model-discovery"];
+      d.capabilities = [
+        "plan-mode",
+        "sandbox",
+        "structured-events",
+        "schema",
+        "model-discovery",
+        providerCapability.officialCli,
+        "viber-memory",
+      ];
+
       if ((help.stdout + help.stderr).includes("--conversation")) {
-        d.capabilities.push("native-conversations");
+        d.capabilities.push(providerCapability.nativeConversations);
       }
 
       if (/\bacp\b/.test(help.stdout + help.stderr)) {
-        d.capabilities.push("acp");
+        d.capabilities.push(providerCapability.acp);
       }
     } catch (e) {
       d.error = String(e);

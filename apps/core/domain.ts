@@ -20,6 +20,10 @@ export class AdeError extends Error {
   }
 }
 
+export const providerIds = ["codex", "antigravity", "opencode"] as const;
+
+export type ProviderId = (typeof providerIds)[number];
+
 const modelEffortError = (provider: string, model: string, effort: string) => {
   const suffix =
     provider === "antigravity" ? model.match(/-(low|medium|high|xhigh|max)$/)?.[1] : null;
@@ -39,7 +43,7 @@ export const StageConfigSchema = z.object({
 });
 
 const PipelineStageConfigSchema = StageConfigSchema.extend({
-  provider: z.enum(["codex", "antigravity"]).optional(),
+  provider: z.enum(providerIds).optional(),
 });
 
 // Persisted settings keys retain compatibility with existing data.

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 
-import { AdeError, now, type WorkspaceAssignment } from "../domain";
+import { AdeError, now, providerIds, type WorkspaceAssignment } from "../domain";
 import type { Database } from "../storage/database";
 import { redact } from "../execution/runtime/process";
 import { ConversationOutputSchema, type AgentExecution } from "../execution/contracts";
@@ -667,8 +667,8 @@ export class ViberSessionStore {
       originalPrompt: snapshot?.originalPrompt ?? snapshot?.request.content ?? previous.content,
       provider:
         snapshot?.execution.provider ??
-        (previous.run_provider === "codex" || previous.run_provider === "antigravity"
-          ? previous.run_provider
+        (previous.run_provider && providerIds.includes(previous.run_provider as never)
+          ? (previous.run_provider as (typeof providerIds)[number])
           : (session.thread?.provider ?? session.selection.provider)),
       threadId: previous.conversation_id,
       referenceOnly: snapshot?.referenceOnly,

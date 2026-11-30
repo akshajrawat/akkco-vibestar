@@ -422,7 +422,7 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
 /**
  * Normalizes ACP JSON-RPC notifications and results into unified Vibestar NormalizedEvents.
  */
-export const antigravityAcpNormalize = (
+export const acpNormalize = (
   raw: Record<string, unknown>,
   tools = new Map<unknown, { name: unknown; kind: unknown }>(),
 ): NormalizedEvent[] => {
@@ -518,6 +518,7 @@ export const antigravityAcpNormalize = (
       }
 
       const args = object(update.args ?? update.rawInput ?? update.raw_input);
+      const location = Array.isArray(update.locations) ? object(update.locations[0]) : {};
 
       const contentText = Array.isArray(update.content)
         ? update.content
@@ -542,7 +543,13 @@ export const antigravityAcpNormalize = (
             tool: toolName,
             arguments: args,
             command: args.CommandLine ?? args.command,
-            path: args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.file_path,
+            path:
+              args.Path ??
+              args.AbsolutePath ??
+              args.TargetFile ??
+              args.file_path ??
+              args.path ??
+              location.path,
             status: status === "failed" || status === "ERROR" ? "failed" : status,
             exit_code: update.exitCode ?? update.exit_code,
             stdout:
@@ -570,3 +577,6 @@ export const antigravityAcpNormalize = (
     ? [{ kind: "run.completed", data: result }]
     : [{ kind: "run.failed", data: { stopReason: result.stopReason ?? "missing stop reason" } }];
 };
+
+/** Historical name retained for the Antigravity adapter and its tests. */
+export const antigravityAcpNormalize = acpNormalize;
