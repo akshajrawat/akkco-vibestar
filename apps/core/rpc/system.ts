@@ -53,7 +53,8 @@ export const callSystem = async (
         capabilities: {
           viber_conversations: 1,
           viber_sessions: 3,
-          viber_teams: 1,
+          viber_teams: 2,
+          shared_computer: 1,
         },
         execution_environment: {
           distro: process.env.WSL_DISTRO_NAME || "Linux",

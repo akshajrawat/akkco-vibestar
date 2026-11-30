@@ -1,0 +1,123 @@
+import { z } from "zod";
+
+const identity = z.string().uuid();
+
+export const teamLogoMimeTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+export const TeamScopeSchema = z.object({ team_id: identity }).strict();
+
+export const TeamSaveSchema = z
+  .object({
+    id: identity,
+    name: z.string().trim().min(1).max(100),
+    description: z.string().trim().max(2000).default(""),
+    logo: z
+      .string()
+      .max(1_400_000)
+      .regex(new RegExp(`^data:(?:${teamLogoMimeTypes.join("|")});base64,[A-Za-z0-9+/]+={0,2}$`))
+      .nullable()
+      .default(null),
+  })
+  .strict();
+
+const TeamMentionSchema = z
+  .object({
+    profile_id: identity,
+    start: z.number().int().min(0),
+    end: z.number().int().min(2),
+  })
+  .strict();
+
+export const TeamSendSchema = TeamScopeSchema.extend({
+  request_id: identity,
+  content: z
+    .string()
+    .max(32000)
+    .refine((value) => Boolean(value.trim()), "Enter a message."),
+  reply_to_id: identity.nullable().default(null),
+  mentions: z.array(TeamMentionSchema).max(16000).default([]),
+}).superRefine(({ content, mentions }, context) => {
+  let previousEnd = 0;
+  for (const [index, { start, end }] of mentions.entries()) {
+    if (
+      start < previousEnd ||
+      end > content.length ||
+      end <= start + 1 ||
+      !/^@\S[^\r\n]*$/u.test(content.slice(start, end))
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["mentions", index],
+        message: "Mention positions must identify non-overlapping @mentions in the message.",
+      });
+    }
+
+    previousEnd = end;
+  }
+});
+
+export const TeamCancelSchema = TeamScopeSchema.extend({ message_id: identity });
+
+export type TeamMention = z.output<typeof TeamMentionSchema>;
+export type TeamInput = z.output<typeof TeamSendSchema>;
+export type TeamActivity = "typing" | "working" | null;
+
+export interface TeamSummary {
+  id: string;
+  name: string;
+  description: string;
+  logo: string | null;
+  created_at: string;
+  updated_at: string;
+  participants: { profile_id: string; name: string }[];
+  latest_message: { content: string; created_at: string; profile_id: string | null } | null;
+}
+
+export interface TeamMessage {
+  id: string;
+  profile_id: string | null;
+  sender_name: string;
+  content: string;
+  created_at: string;
+  reply_to_id: string | null;
+  mentions: TeamMention[];
+  status: "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  run_id: string | null;
+  error: string | null;
+  activity: TeamActivity;
+}
+
+interface TeamRun {
+  id: string;
+  purpose: string;
+  stage: number;
+  provider: string;
+  model: string;
+  effort: string;
+  prompt: string;
+  status: string;
+  started_at: string;
+  ended_at: string | null;
+  exit_code: number | null;
+  pid: number | null;
+  conversation_id: string | null;
+  output: string | null;
+  error: string | null;
+}
+
+interface TeamEvent {
+  id: number;
+  run_id: string;
+  timestamp: string;
+  kind: string;
+  data: string;
+  raw: string;
+  stream: string;
+}
+
+export interface TeamDetail {
+  team: TeamSummary;
+  messages: TeamMessage[];
+  runs: TeamRun[];
+  events: TeamEvent[];
+}

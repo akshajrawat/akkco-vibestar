@@ -72,14 +72,14 @@ const resultValue = (value: unknown): React.ReactNode => {
 export const AgentResponse = memo(
   ({
     text,
-    expanded = false,
     structured = false,
     inline = false,
+    allowMentions = false,
   }: {
     text: string;
-    expanded?: boolean;
     structured?: boolean;
     inline?: boolean;
+    allowMentions?: boolean;
   }) => {
     let fields: Record<string, unknown> | undefined;
     try {
@@ -113,12 +113,12 @@ export const AgentResponse = memo(
 
       return (
         <div className="agent-response text-[14px] leading-[1.7] wrap-anywhere markdown">
-          <MarkdownContent text={summary} />
+          <MarkdownContent text={summary} allowMentions={allowMentions} />
           {entries.length > 0 &&
             (inline ? (
               <div className="response-fields">{sections}</div>
             ) : (
-              <details open={expanded || undefined}>
+              <details>
                 <summary>View result details</summary>
                 {sections}
               </details>
@@ -134,7 +134,7 @@ export const AgentResponse = memo(
           className="agent-response text-[14px] leading-[1.7] wrap-anywhere markdown"
           aria-busy="true"
         >
-          <MarkdownContent text={partial} />
+          <MarkdownContent text={partial} allowMentions={allowMentions} />
         </div>
       );
     }
@@ -152,7 +152,7 @@ export const AgentResponse = memo(
 
     return (
       <div className="agent-response text-[14px] leading-[1.7] wrap-anywhere markdown">
-        <MarkdownContent text={text} />
+        <MarkdownContent text={text} allowMentions={allowMentions} />
       </div>
     );
   },

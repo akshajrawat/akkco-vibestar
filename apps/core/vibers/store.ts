@@ -5,7 +5,6 @@ import { AdeError, now, type WorkspaceAssignment } from "../domain";
 import type { Database } from "../storage/database";
 import { redact } from "../execution/runtime/process";
 import { ConversationOutputSchema, type AgentExecution } from "../execution/contracts";
-import type { ViberContinuationPrepareSchema } from "./contracts";
 import {
   AgentProfileSchema,
   ConversationSelectionSchema,
@@ -20,6 +19,7 @@ import {
   agentPrompt,
   continueLabel,
   type AgentProfile,
+  type ViberContinuationPrepareSchema,
   type ViberMessagePreview,
   type ViberSessionDetail,
   type ViberSession,
@@ -97,7 +97,7 @@ const freshContinuationPrompt = (
     instructions,
   );
 
-const threadConfiguration = (
+export const threadConfiguration = (
   execution: AgentExecution,
   instructions: string,
   legacyModel?: string,
@@ -400,35 +400,17 @@ export class ViberSessionStore {
 
   messagePreviews = () =>
     this.db.all<ViberMessagePreview>(`
-      SELECT s.profile_id, substr(m.content, 1, 280) AS content, m.created_at
-      FROM viber_sessions s
+      SELECT p.id AS profile_id, substr(m.content, 1, 280) AS content, m.created_at
+      FROM agent_profiles p
       JOIN viber_messages m ON m.id = (
-        SELECT id FROM viber_messages
-        WHERE session_id = s.id
-        ORDER BY created_at DESC, rowid DESC
+        SELECT messages.id FROM viber_sessions sessions
+        JOIN viber_messages messages ON messages.session_id = sessions.id
+        WHERE sessions.profile_id = p.id
+        ORDER BY messages.created_at DESC, messages.rowid DESC
         LIMIT 1
       )
-      WHERE s.profile_id NOT IN (SELECT profile_id FROM retired_viber_profiles)
+      WHERE p.id NOT IN (SELECT profile_id FROM retired_viber_profiles)
     `);
-
-  continuousSession = (profileId: string, repositoryId?: string) => {
-    identity.parse(profileId);
-
-    const existing = this.db.all<{ id: string }>(
-      "SELECT id FROM viber_sessions WHERE profile_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 1",
-      profileId,
-    )[0];
-
-    if (existing) {
-      return this.session(existing.id, profileId);
-    }
-
-    return this.create({
-      request_id: randomUUID(),
-      profile_id: profileId,
-      repository_id: repositoryId,
-    });
-  };
 
   detail = (sessionId: string, profileId: string): ViberSessionDetail => {
     const session = this.session(sessionId, profileId);
@@ -759,10 +741,14 @@ export class ViberSessionStore {
         `SELECT 1 FROM viber_sessions s, json_each(s.threads) t
         WHERE s.id<>? AND t.key=? AND json_extract(t.value,'$.thread_id')=?
         UNION ALL
+        SELECT 1 FROM viber_team_threads WHERE provider=? AND thread_id=?
+        UNION ALL
         SELECT 1 FROM utility_runs
-        WHERE viber_session_id<>? AND json_extract(execution,'$.configuration.provider')=? AND conversation_id=?
+        WHERE viber_session_id IS NOT ? AND json_extract(execution,'$.configuration.provider')=? AND conversation_id=?
         LIMIT 1`,
         sessionId,
+        provider,
+        threadId,
         provider,
         threadId,
         sessionId,
@@ -1072,6 +1058,8 @@ export class ViberSessionStore {
         "The native thread changed. Send /clear to start a new thread.",
       );
     }
+
+    return thread;
   };
 
   recordThread = (
@@ -1080,6 +1068,7 @@ export class ViberSessionStore {
     threadId: string,
     model: string,
     injectedThrough?: number,
+    protocol?: "acp" | "print",
   ) => {
     const row = this.db.all<{
       configuration: string;
@@ -1131,6 +1120,7 @@ export class ViberSessionStore {
     const thread = ViberThreadSchema.parse({
       thread_id: threadId,
       provider: snapshot.execution.provider,
+      protocol,
       configuration: threadConfiguration(snapshot.execution, snapshot.profile.instructions),
       status: "uncertain",
       model,

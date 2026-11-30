@@ -1,0 +1,356 @@
+/* Vibestar Teams: dynamic avatars, shared team conversation and member statuses. */
+
+.team-avatar {
+  @apply relative block size-12 shrink-0 overflow-hidden rounded-xl bg-surface-elevated;
+}
+
+.team-avatar-logo {
+  @apply size-full object-cover;
+}
+
+.team-avatar-empty {
+  @apply grid size-full place-items-center text-ink-muted;
+}
+
+.team-avatar-empty svg {
+  @apply size-5;
+}
+
+.team-avatar-single {
+  @apply grid size-full place-items-center;
+}
+
+.team-avatar-single .viber-face {
+  @apply size-full;
+}
+
+.team-avatar-pair,
+.team-avatar-triangle {
+  @apply relative block size-full;
+}
+
+.team-avatar-pair .viber-face {
+  @apply absolute size-[64%];
+}
+
+.team-avatar-pair .viber-face:first-child {
+  @apply top-[11%] left-[2%];
+}
+
+.team-avatar-pair .viber-face:nth-child(2) {
+  @apply right-[2%] bottom-[11%];
+}
+
+.team-avatar-triangle .viber-face {
+  @apply absolute size-[55%];
+}
+
+.team-avatar-triangle .viber-face:first-child {
+  @apply top-[1%] left-1/2 -translate-x-1/2;
+}
+
+.team-avatar-triangle .viber-face:nth-child(2) {
+  @apply bottom-[1%] left-0;
+}
+
+.team-avatar-triangle .viber-face:nth-child(3) {
+  @apply right-0 bottom-[1%];
+}
+
+.team-avatar-overflow {
+  @apply absolute right-0 bottom-0 rounded-tl-md bg-surface-selected px-1 text-[10px] leading-4 font-semibold text-ink-primary;
+}
+
+.titlebar-team-avatar {
+  @apply size-12;
+}
+
+.titlebar-activity {
+  @apply leading-4;
+}
+
+.sidebar-team > .team-avatar {
+  @apply size-12 rounded-[10px];
+}
+
+.sidebar-collapsed .sidebar-team > .team-avatar {
+  @apply size-8;
+}
+
+.sidebar-section + .sidebar-section {
+  @apply mt-1;
+}
+
+.sidebar-section-header {
+  @apply flex w-full items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 py-1.5 text-[11px] font-semibold tracking-wide text-ink-muted;
+}
+
+.sidebar-section-header:hover,
+.sidebar-section-header:focus-visible {
+  @apply bg-surface-hover text-ink-secondary;
+}
+
+.sidebar-section-header svg {
+  @apply shrink-0;
+}
+
+.sidebar-section-list {
+  @apply grid gap-1.5;
+}
+
+/* Create dialog tabs */
+
+.create-tabs {
+  @apply flex shrink-0 items-center gap-1 rounded-control bg-surface-input p-1;
+}
+
+.create-tab {
+  @apply flex min-h-7 items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-3 text-[12px] font-medium text-ink-secondary;
+}
+
+.create-tab:hover {
+  @apply text-foreground;
+}
+
+.create-tab[aria-selected="true"] {
+  @apply bg-surface-selected text-foreground;
+}
+
+/* Team chat */
+
+.team-chat-page .event-timeline {
+  @apply p-[20px_var(--chat-gutter)_12px];
+}
+
+.team-chat-page .timeline-content {
+  @apply gap-0 max-w-[var(--chat-reading-width)];
+}
+
+.team-welcome {
+  @apply my-6 rounded-panel bg-surface-elevated px-5 py-6 text-ink-secondary;
+}
+
+.team-welcome h2 {
+  @apply m-0 text-[18px] font-semibold text-ink-primary;
+}
+
+.team-welcome p {
+  @apply mt-2 text-[13px] leading-[1.6];
+}
+
+.team-message-group {
+  @apply grid gap-x-2.5 rounded-[10px] px-1 py-0.5;
+  grid-template-columns: 38px minmax(0, 1fr);
+}
+
+.team-message-group:not(.team-message-continuation) {
+  @apply mt-3.5;
+}
+
+.team-message-highlight {
+  animation: team-message-flash 1.4s ease-out;
+}
+
+@keyframes team-message-flash {
+  from {
+    background: var(--background-selected);
+  }
+
+  to {
+    background: transparent;
+  }
+}
+
+.team-message-avatar {
+  @apply grid size-9 place-items-center self-start overflow-hidden rounded-full bg-surface-elevated text-ink-muted;
+}
+
+.team-message-avatar .viber-face {
+  @apply size-9;
+}
+
+.team-message-continuation .team-message-avatar {
+  @apply h-0 opacity-0;
+}
+
+.team-message-main {
+  @apply min-w-0;
+}
+
+.team-message-initial {
+  @apply text-[12px] font-semibold text-ink-muted;
+}
+
+.team-message-heading {
+  @apply flex items-baseline gap-2;
+}
+
+.team-message-heading strong {
+  @apply truncate text-[13px] font-semibold text-ink-primary;
+}
+
+.team-message-heading time {
+  @apply text-[11px] text-ink-muted;
+}
+
+.team-message-body {
+  @apply text-[14px] leading-[1.65] wrap-anywhere;
+}
+
+.team-message-body .agent-response {
+  @apply text-[14px] leading-[1.65];
+}
+
+.team-message-body a[href^="mention:"] {
+  @apply rounded bg-surface-selected px-1 py-px font-medium text-accent-blue no-underline;
+}
+
+.team-reply-preview {
+  @apply mb-1 flex w-full min-w-0 items-start gap-1.5 border-0 bg-transparent px-0 py-0.5 text-left text-ink-secondary;
+}
+
+.team-reply-preview:hover {
+  @apply text-foreground;
+}
+
+.team-reply-preview > svg {
+  @apply mt-1 shrink-0;
+}
+
+.team-reply-preview strong {
+  @apply block truncate text-[11px] font-semibold;
+}
+
+.team-reply-preview small {
+  @apply block truncate text-[11px] text-ink-muted;
+}
+
+.team-message-attachments {
+  @apply mt-1.5 grid gap-1;
+}
+
+.team-attachment {
+  @apply rounded-control bg-surface-elevated px-2 py-1 text-[11px] text-ink-secondary;
+}
+
+.team-attachment summary {
+  @apply cursor-pointer truncate;
+}
+
+.team-attachment pre {
+  @apply mt-1 max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere text-[11px];
+}
+
+.team-message-actions {
+  @apply flex items-center gap-0.5 opacity-0;
+  @apply [transition:opacity_120ms_ease];
+}
+
+.team-message-group:hover .team-message-actions,
+.team-message-group:focus-within .team-message-actions {
+  @apply opacity-100;
+}
+
+@media (hover: none) {
+  .team-message-actions {
+    @apply opacity-100;
+  }
+}
+
+.team-run-activity {
+  @apply mt-1.5 rounded-control bg-surface-elevated px-2 py-1;
+}
+
+.team-run-activity .work-log {
+  @apply my-1 text-[12px];
+}
+
+.team-run-activity .agent-turn {
+  @apply m-0;
+}
+
+.team-reply-banner {
+  @apply mx-[var(--chat-gutter)] mt-2 flex max-w-[var(--chat-reading-width)] items-center gap-2 rounded-control bg-surface-elevated px-3 py-1.5 text-ink-secondary;
+}
+
+.team-reply-banner strong {
+  @apply block truncate text-[11px] font-semibold text-ink-primary;
+}
+
+.team-reply-banner small {
+  @apply block truncate text-[11px];
+}
+
+.team-members-lane {
+  @apply bg-background;
+}
+
+.team-member:hover,
+.team-member[aria-expanded="true"] {
+  @apply bg-surface-hover;
+}
+
+.team-member-face .viber-face {
+  @apply size-9;
+}
+
+.team-member-dot {
+  @apply bg-ink-disabled;
+}
+
+.team-member[data-state="working"] .team-member-dot {
+  @apply bg-accent-green;
+}
+
+.team-member[data-state="queued"] .team-member-dot {
+  @apply bg-accent-amber;
+}
+
+.team-member[data-state="attention"] .team-member-dot {
+  @apply bg-accent-red;
+}
+
+.team-member[data-state="working"] .team-member-status {
+  @apply text-accent-green;
+}
+
+.team-member[data-state="queued"] .team-member-status {
+  @apply text-accent-amber;
+}
+
+.team-member[data-state="attention"] .team-member-status {
+  @apply text-accent-red;
+}
+
+/* Composer mentions */
+
+.composer-mentions {
+  @apply bottom-[calc(100%_+_8px)] left-0 max-h-64 w-[min(320px,_calc(100vw_-_60px))] gap-0.5 rounded-[12px] bg-surface-elevated [box-shadow:0_8px_24px_var(--shadow)];
+}
+
+.composer-mention {
+  @apply flex w-full min-w-0 items-center rounded-lg border-0 bg-transparent px-2 py-1.5 text-foreground;
+}
+
+.composer-mention:hover,
+.composer-mention[aria-selected="true"] {
+  @apply bg-surface-selected;
+}
+
+.composer-mention-icon {
+  @apply grid size-6 shrink-0 place-items-center overflow-hidden rounded-md bg-surface-hover;
+}
+
+.composer-mention-icon .viber-face {
+  @apply size-6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .team-message-highlight {
+    animation: none;
+  }
+
+  .team-message-actions {
+    @apply [transition:none];
+  }
+}

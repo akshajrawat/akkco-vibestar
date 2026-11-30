@@ -1,0 +1,178 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import type { AgentProfile } from "../../apps/core/vibers/contracts";
+import type { TeamDetail, TeamMessage, TeamSummary } from "../../apps/core/teams/contracts";
+import { TeamChat } from "../../apps/desktop/features/teams/TeamChat";
+import { mockDialog } from "../helpers/dialog";
+import { testProfileIds, viberProfile } from "../helpers/viber-fixtures";
+
+const teamId = "6f2a4c8e-1b3d-4e5f-8a7b-9c0d1e2f3a4b";
+const userMessageId = "7a3b5d9f-2c4e-4f6a-9b8c-0d1e2f3a4b5c";
+const agentMessageId = "8b4c6e0a-3d5f-4a7b-8c9d-1e2f3a4b5c6d";
+const implementer: AgentProfile = { ...viberProfile, name: "Implementer" };
+
+const reviewer: AgentProfile = {
+  ...viberProfile,
+  id: testProfileIds.reviewer,
+  name: "Reviewer",
+};
+
+const summary: TeamSummary = {
+  id: teamId,
+  name: "Product Team",
+  description: "Ship the release.",
+  logo: null,
+  created_at: "2026-01-01T09:00:00.000Z",
+  updated_at: "2026-01-02T09:00:00.000Z",
+  participants: [{ profile_id: implementer.id, name: implementer.name }],
+  latest_message: null,
+};
+
+const userMessage: TeamMessage = {
+  id: userMessageId,
+  profile_id: null,
+  sender_name: "You",
+  content: "Please @Reviewer check this.",
+  created_at: "2026-01-02T10:00:00.000Z",
+  reply_to_id: null,
+  mentions: [{ profile_id: reviewer.id, start: 7, end: 16 }],
+  status: "completed",
+  run_id: null,
+  error: null,
+  activity: null,
+};
+
+const agentMessage: TeamMessage = {
+  id: agentMessageId,
+  profile_id: implementer.id,
+  sender_name: implementer.name,
+  content: "On it.",
+  created_at: "2026-01-02T10:01:00.000Z",
+  reply_to_id: userMessageId,
+  mentions: [],
+  status: "completed",
+  run_id: null,
+  error: null,
+  activity: null,
+};
+
+const detail: TeamDetail = {
+  team: summary,
+  messages: [userMessage, agentMessage],
+  runs: [],
+  events: [],
+};
+
+const rpc = vi.fn();
+let scrollIntoView: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  localStorage.clear();
+  mockDialog();
+  rpc.mockReset();
+
+  rpc.mockImplementation((method: string) => {
+    if (method === "viber.team.get" || method === "viber.team.send") {
+      return Promise.resolve(detail);
+    }
+
+    return Promise.reject(new Error(`Unexpected RPC ${method}`));
+  });
+
+  Object.defineProperty(window, "vibestar", {
+    configurable: true,
+    value: { rpc, subscribe: async () => () => {} },
+  });
+
+  scrollIntoView = vi.fn();
+
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: scrollIntoView,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const renderChat = () =>
+  render(<TeamChat team={summary} profiles={[implementer, reviewer]} revision={0} />);
+
+it("renders stable-ID mentions and scrolls to the referenced message from a reply preview", async () => {
+  renderChat();
+
+  const user = await screen.findByLabelText("You message");
+  const agent = screen.getByLabelText("Implementer message");
+  const mention = user.querySelector(`a[href="mention:${reviewer.id}"]`);
+
+  expect(mention?.textContent).toBe("@Reviewer");
+
+  fireEvent.click(within(agent).getByRole("button", { name: "Reply to You" }));
+
+  expect(scrollIntoView).toHaveBeenCalled();
+  expect(user.classList.contains("team-message-highlight")).toBe(true);
+});
+
+it("sends the selected reply target and stable mention IDs", async () => {
+  renderChat();
+
+  const user = await screen.findByLabelText("You message");
+  fireEvent.click(within(user).getByRole("button", { name: "Reply to message" }));
+
+  expect(screen.getByText("Replying to You")).not.toBeNull();
+
+  const field = screen.getByRole("textbox", {
+    name: "Message Product Team",
+  }) as HTMLTextAreaElement;
+
+  fireEvent.change(field, { target: { value: "  @rev" } });
+  fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
+  expect(field.value).toBe("  @Reviewer ");
+
+  fireEvent.change(field, { target: { value: "  @Reviewer please explain" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+  await waitFor(() => {
+    expect(rpc.mock.calls.some(([method]) => method === "viber.team.send")).toBe(true);
+  });
+
+  const send = rpc.mock.calls.find(([method]) => method === "viber.team.send");
+
+  expect(send?.[1]).toMatchObject({
+    team_id: teamId,
+    content: "@Reviewer please explain",
+    reply_to_id: userMessageId,
+    mentions: [{ profile_id: reviewer.id, start: 0, end: 9 }],
+  });
+
+  await waitFor(() => expect(field.value).toBe(""));
+  expect(screen.queryByText("Replying to You")).toBeNull();
+});
+
+it("groups consecutive messages from a sender while giving replies their own sender heading", async () => {
+  const continuation = {
+    ...userMessage,
+    id: "60956ff5-c2fd-4b85-b4ac-c972c025e873",
+    content: "One more note.",
+    mentions: [],
+  };
+
+  const reply = {
+    ...continuation,
+    id: "e0e95cd0-3574-455b-b019-f2c587d65b91",
+    content: "Replying to the original.",
+    reply_to_id: userMessageId,
+  };
+
+  rpc.mockResolvedValueOnce({ ...detail, messages: [userMessage, continuation, reply] });
+  renderChat();
+
+  const messages = await screen.findAllByLabelText("You message");
+  expect(messages[1].classList.contains("team-message-continuation")).toBe(true);
+  expect(messages[2].classList.contains("team-message-continuation")).toBe(false);
+  expect(within(messages[2]).getByRole("button", { name: "Reply to You" })).toBeTruthy();
+});

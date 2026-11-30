@@ -4,8 +4,10 @@ import type { ExecutionState } from "./state";
 
 /** Owns shared execution slots and maintenance leases; every writer observes the same state. */
 export class EngineScheduling {
+  private readonly waiting = new Set<{ key: string; start: () => void }>();
+
   constructor(
-    private readonly host: Pick<Engine, "changed" | "db" | "isActive" | "publish">,
+    private readonly host: Pick<Engine, "changed" | "db">,
     private readonly state: ExecutionState,
   ) {}
 
@@ -40,7 +42,6 @@ export class EngineScheduling {
     } finally {
       this.state.maintenance = false;
       this.host.changed();
-      void this.drain();
     }
   };
 
@@ -56,15 +57,6 @@ export class EngineScheduling {
       });
     }
 
-    for (const [id, activity] of this.state.interactive) {
-      blockers.push({
-        id: `terminal:${id}`,
-        kind: "terminal",
-        label: `${activity} is open`,
-        stoppable: true,
-      });
-    }
-
     for (const { blocker } of this.state.activities.values()) {
       blockers.push(blocker);
     }
@@ -74,15 +66,6 @@ export class EngineScheduling {
         id: "storage-maintenance",
         kind: "maintenance",
         label: "Storage cleanup is already running",
-        stoppable: false,
-      });
-    }
-
-    for (const [id, activity] of this.state.sessionMaintenance) {
-      blockers.push({
-        id: `cleanup:${id}`,
-        kind: "maintenance",
-        label: activity,
         stoppable: false,
       });
     }
@@ -109,17 +92,18 @@ export class EngineScheduling {
 
   trackActivity = (blocker: ActivityBlocker, stop: () => Promise<void>) => {
     this.assertAvailable();
-    if (blocker.session_id && this.state.sessionMaintenance.has(blocker.session_id)) {
-      throw new AdeError("busy", "Data cleanup is running", {
-        blockers: this.cleanupBlockers(blocker.session_id),
-      });
+    this.state.activities.set(blocker.id, { blocker, stop });
+    try {
+      this.host.changed();
+    } catch (error) {
+      this.state.activities.delete(blocker.id);
+      throw error;
     }
 
-    this.state.activities.set(blocker.id, { blocker, stop });
-    this.host.changed();
     return () => {
-      this.state.activities.delete(blocker.id);
-      this.host.changed();
+      if (this.state.activities.delete(blocker.id)) {
+        this.host.changed();
+      }
     };
   };
 
@@ -136,29 +120,6 @@ export class EngineScheduling {
     }
   };
 
-  withSessionMaintenance = async <T>(
-    id: string,
-    operation: () => Promise<T>,
-    activity = "Data cleanup is running",
-  ) => {
-    this.assertAvailable();
-    const blockers = this.cleanupBlockers(id);
-    if (blockers.length) {
-      throw new AdeError("busy", "Data cleanup is waiting for active operations to finish.", {
-        blockers,
-      });
-    }
-
-    this.state.sessionMaintenance.set(id, activity);
-    try {
-      return await operation();
-    } finally {
-      this.state.sessionMaintenance.delete(id);
-      this.host.changed(id);
-      void this.drain();
-    }
-  };
-
   assertAvailable = () => {
     if (this.state.maintenance || this.state.closed) {
       throw new AdeError(
@@ -168,18 +129,61 @@ export class EngineScheduling {
     }
   };
 
+  private hasSlot = (key: string) =>
+    !this.state.active.has(key) && this.state.active.size < this.host.db.settings().concurrency;
+
   assertExecutionSlot = (key: string) => {
     this.assertAvailable();
-    if (
-      this.state.active.has(key) ||
-      this.state.interactive.has(key) ||
-      this.state.sessionMaintenance.has(key) ||
-      this.state.active.size >= this.host.db.settings().concurrency
-    ) {
+    if (!this.hasSlot(key)) {
       throw new AdeError(
         "busy",
         "The configured execution slots are occupied. Retry this action explicitly when a slot is available.",
       );
+    }
+  };
+
+  queueExecution = async <T>(
+    key: string,
+    purpose: string,
+    signal: AbortSignal,
+    run: (signal: AbortSignal) => Promise<T>,
+  ) => {
+    this.assertAvailable();
+    signal.throwIfAborted();
+    return new Promise<T>((resolve, reject) => {
+      const remove = () => {
+        this.waiting.delete(entry);
+        signal.removeEventListener("abort", cancel);
+      };
+
+      const cancel = () => {
+        remove();
+        reject(new AdeError("cancelled", "The queued turn was stopped."));
+      };
+
+      const entry = {
+        key,
+        start: () => {
+          remove();
+          void this.withExecutionSlot(key, purpose, signal, run).then(resolve, reject);
+        },
+      };
+
+      this.waiting.add(entry);
+      signal.addEventListener("abort", cancel, { once: true });
+      this.startWaiting();
+    });
+  };
+
+  private startWaiting = () => {
+    if (this.state.closed || this.state.maintenance) {
+      return;
+    }
+
+    for (const entry of this.waiting) {
+      if (this.hasSlot(entry.key)) {
+        entry.start();
+      }
     }
   };
 
@@ -200,8 +204,8 @@ export class EngineScheduling {
       )
       .finally(() => {
         this.state.active.delete(key);
+        this.startWaiting();
         this.host.changed();
-        void this.drain();
       });
 
     this.state.active.set(key, { controller, promise, purpose });
@@ -211,21 +215,4 @@ export class EngineScheduling {
       await promise;
     }
   };
-
-  acquireTerminal = (id: string, label = "terminal session") => {
-    this.assertAvailable();
-    if (this.state.sessionMaintenance.has(id)) {
-      throw new AdeError("busy", "Data cleanup is running");
-    }
-
-    this.state.interactive.set(id, label);
-    this.host.changed(id);
-    return () => {
-      this.state.interactive.delete(id);
-      this.host.changed(id);
-      void this.drain();
-    };
-  };
-
-  drain = async () => {};
 }

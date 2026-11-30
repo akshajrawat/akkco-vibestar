@@ -13,6 +13,20 @@ interface ContextOption {
   load: (input: string) => Promise<{ label: string; text: string }>;
 }
 
+export interface ComposerMentionOption {
+  id: string;
+  label: string;
+  description?: string;
+  icon?: ReactNode;
+}
+
+export interface ComposerMentionRange {
+  id: string;
+  label: string;
+  start: number;
+  end: number;
+}
+
 export const composerContent = (view: ReturnType<typeof useTaskView>) =>
   [
     view.draft.trim(),
@@ -23,6 +37,130 @@ export const composerContent = (view: ReturnType<typeof useTaskView>) =>
     .filter(Boolean)
     .join("\n\n");
 
+const adjustMentions = (
+  mentions: ComposerMentionRange[],
+  previous: string,
+  next: string,
+): ComposerMentionRange[] => {
+  if (previous === next) {
+    return mentions;
+  }
+
+  let start = 0;
+  const shared = Math.min(previous.length, next.length);
+  while (start < shared && previous[start] === next[start]) {
+    start++;
+  }
+
+  let previousEnd = previous.length;
+  let nextEnd = next.length;
+  while (
+    previousEnd > start &&
+    nextEnd > start &&
+    previous[previousEnd - 1] === next[nextEnd - 1]
+  ) {
+    previousEnd--;
+    nextEnd--;
+  }
+
+  const delta = nextEnd - start - (previousEnd - start);
+
+  return mentions.flatMap((mention) => {
+    if (mention.end <= start) {
+      return [mention];
+    }
+
+    if (mention.start >= previousEnd) {
+      return [{ ...mention, start: mention.start + delta, end: mention.end + delta }];
+    }
+
+    return [];
+  });
+};
+
+const mentionContext = (value: string, caret: number) => {
+  const before = value.slice(0, caret);
+  const start = before.lastIndexOf("@");
+
+  if (start < 0 || (start > 0 && !/\s/.test(before[start - 1]))) {
+    return undefined;
+  }
+
+  const query = before.slice(start + 1);
+
+  if (query.length > 80 || /[\n@]/.test(query) || /\s$/.test(query)) {
+    return undefined;
+  }
+
+  return { start, query, caret };
+};
+
+const matchingMentions = (options: ComposerMentionOption[], query: string) => {
+  const needle = query.trim().toLowerCase();
+
+  const matches = needle
+    ? options.filter(
+        (option) =>
+          option.label.toLowerCase().includes(needle) ||
+          option.description?.toLowerCase().includes(needle) === true,
+      )
+    : options;
+
+  return matches.slice(0, 12);
+};
+
+/**
+ * Mentions keep their stable profile ID while edits shift or remove the visible
+ * `@name` token. Positions are recalculated from the shared draft range helper.
+ */
+const insertMention = (
+  mentions: ComposerMentionRange[],
+  value: string,
+  start: number,
+  caret: number,
+  option: ComposerMentionOption,
+) => {
+  const token = `@${option.label}`;
+  const next = `${value.slice(0, start)}${token} ${value.slice(caret)}`;
+  const delta = token.length + 1 - (caret - start);
+
+  const adjusted = mentions.flatMap((mention) => {
+    if (mention.end <= start) {
+      return [mention];
+    }
+
+    if (mention.start >= caret) {
+      return [{ ...mention, start: mention.start + delta, end: mention.end + delta }];
+    }
+
+    return [];
+  });
+
+  return {
+    value: next,
+    caret: start + token.length + 1,
+    mentions: [
+      ...adjusted,
+      { id: option.id, label: option.label, start, end: start + token.length },
+    ].sort((left, right) => left.start - right.start),
+  };
+};
+
+/** Send only mentions whose visible token still matches their stable profile ID. */
+export const composerMentions = (
+  view: ReturnType<typeof useTaskView>,
+): { profile_id: string; start: number; end: number }[] => {
+  const leadingWhitespace = view.draft.length - view.draft.trimStart().length;
+
+  return view.draftMentions
+    .flatMap(({ id, label, start, end }) =>
+      view.draft.slice(start, end) === `@${label}`
+        ? [{ profile_id: id, start: start - leadingWhitespace, end: end - leadingWhitespace }]
+        : [],
+    )
+    .sort((left, right) => left.start - right.start);
+};
+
 export const Composer = ({
   id,
   label,
@@ -30,14 +168,13 @@ export const Composer = ({
   sendLabel,
   onSend,
   stop,
-  save,
   model,
   context,
   busy,
   disabled,
   hint,
-  notice,
-  onEdit,
+  mentions = [],
+  allowSendWithStop = false,
   maxLength = 32000,
   compact = false,
 }: {
@@ -47,14 +184,13 @@ export const Composer = ({
   sendLabel: string;
   onSend: () => void;
   stop?: () => void;
-  save?: { label: string; run: () => void; disabled?: boolean };
   model: ReactNode;
   context: ContextOption[];
+  mentions?: ComposerMentionOption[];
+  allowSendWithStop?: boolean;
   busy: boolean;
   disabled?: boolean;
   hint: string;
-  notice?: string;
-  onEdit?: () => void;
   maxLength?: number;
   compact?: boolean;
 }) => {
@@ -65,9 +201,55 @@ export const Composer = ({
   const [input, setInput] = useState("");
   const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState("");
+  const [mention, setMention] = useState<{ start: number; query: string; caret: number }>();
+  const [activeMention, setActiveMention] = useState(0);
   const picker = useDialogFocus(open);
   const content = composerContent(view);
   const tooLong = content.length > maxLength;
+  const mentionOptions = mention ? matchingMentions(mentions, mention.query) : [];
+  const mentionOpen = Boolean(mention) && mentionOptions.length > 0 && !disabled;
+  const mentionIndex = Math.min(activeMention, Math.max(mentionOptions.length - 1, 0));
+  const mentionListId = `composer-mentions-${id}`;
+
+  const syncMention = (value: string, caret: number) => {
+    const context = mentionContext(value, caret);
+
+    setMention((current) =>
+      current &&
+      context &&
+      current.start === context.start &&
+      current.query === context.query &&
+      current.caret === context.caret
+        ? current
+        : context,
+    );
+
+    setActiveMention(0);
+  };
+
+  const chooseMention = (selected: ComposerMentionOption) => {
+    if (!mention) {
+      return;
+    }
+
+    const inserted = insertMention(
+      view.draftMentions,
+      view.draft,
+      mention.start,
+      mention.caret,
+      selected,
+    );
+
+    updateTaskView(id, { draft: inserted.value, draftMentions: inserted.mentions });
+    setMention(undefined);
+    setActiveMention(0);
+
+    requestAnimationFrame(() => {
+      const field = textarea.current;
+      field?.focus();
+      field?.setSelectionRange(inserted.caret, inserted.caret);
+    });
+  };
 
   useLayoutEffect(() => {
     const field = textarea.current;
@@ -114,7 +296,6 @@ export const Composer = ({
         ],
       });
 
-      onEdit?.();
       setOpen(false);
       setOption(undefined);
       setInput("");
@@ -167,29 +348,117 @@ export const Composer = ({
         </div>
       )}
 
-      <textarea
-        ref={textarea}
-        aria-label={label}
-        aria-describedby={`composer-hint-${id}`}
-        rows={compact ? 1 : 2}
-        value={view.draft}
-        placeholder={placeholder}
-        onChange={(event) => {
-          updateTaskView(id, { draft: event.target.value });
-          onEdit?.();
-        }}
-        onKeyDown={(event) => {
-          if (
-            event.key === "Enter" &&
-            !event.shiftKey &&
-            !event.nativeEvent.isComposing &&
-            event.nativeEvent.keyCode !== 229
-          ) {
-            event.preventDefault();
-            event.currentTarget.form?.requestSubmit();
+      <div className="composer-typing relative">
+        <textarea
+          ref={textarea}
+          aria-label={label}
+          aria-describedby={`composer-hint-${id}`}
+          aria-autocomplete={mentions.length > 0 ? "list" : undefined}
+          aria-expanded={mentionOpen}
+          aria-controls={mentionOpen ? mentionListId : undefined}
+          aria-activedescendant={
+            mentionOpen ? `${mentionListId}-${mentionOptions[mentionIndex]?.id}` : undefined
           }
-        }}
-      />
+          rows={compact ? 1 : 2}
+          value={view.draft}
+          placeholder={placeholder}
+          onChange={(event) => {
+            const next = event.target.value;
+
+            updateTaskView(id, {
+              draft: next,
+              draftMentions: adjustMentions(view.draftMentions, view.draft, next),
+            });
+
+            syncMention(next, event.target.selectionStart);
+          }}
+          onSelect={(event) => {
+            syncMention(event.currentTarget.value, event.currentTarget.selectionStart);
+          }}
+          onBlur={() => setMention(undefined)}
+          onKeyDown={(event) => {
+            if (mentionOpen) {
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const move = event.key === "ArrowDown" ? 1 : -1;
+
+                setActiveMention(
+                  (current) => (current + move + mentionOptions.length) % mentionOptions.length,
+                );
+
+                return;
+              }
+
+              if (
+                (event.key === "Enter" || event.key === "Tab") &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                const selected = mentionOptions[mentionIndex];
+                if (selected) {
+                  chooseMention(selected);
+                }
+
+                return;
+              }
+
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setMention(undefined);
+                return;
+              }
+            }
+
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing &&
+              event.nativeEvent.keyCode !== 229
+            ) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+        />
+
+        {mentionOpen && mention && (
+          <div
+            id={mentionListId}
+            className="composer-mentions absolute z-[36] flex flex-col overflow-y-auto p-1.5"
+            role="listbox"
+            aria-label="Mention a Viber"
+          >
+            {mentionOptions.map((candidate, index) => (
+              <button
+                type="button"
+                key={candidate.id}
+                id={`${mentionListId}-${candidate.id}`}
+                role="option"
+                aria-selected={index === mentionIndex}
+                className="composer-mention flex items-center gap-2.5 text-left"
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setActiveMention(index)}
+                onClick={() => chooseMention(candidate)}
+              >
+                {candidate.icon && (
+                  <span className="composer-mention-icon" aria-hidden="true">
+                    {candidate.icon}
+                  </span>
+                )}
+                <span className="grid min-w-0">
+                  <strong className="truncate text-[13px] font-medium">{candidate.label}</strong>
+                  {candidate.description && (
+                    <small className="truncate text-[11px] text-ink-muted">
+                      {candidate.description}
+                    </small>
+                  )}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="composer-toolbar flex items-center gap-[5px] min-w-0">
         <div className="context-picker-anchor relative">
@@ -302,19 +571,9 @@ export const Composer = ({
           )}
         </div>
 
-        {save && content && (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy || !content || tooLong || save.disabled}
-            onClick={save.run}
-          >
-            {save.label}
-          </Button>
-        )}
         <span className="flex-1 min-w-0" />
         {compact ? <div className="composer-model">{model}</div> : model}
-        {stop ? (
+        {stop && (
           <Button
             type="button"
             variant="default"
@@ -324,7 +583,8 @@ export const Composer = ({
           >
             <Square size={14} />
           </Button>
-        ) : (
+        )}
+        {(!stop || allowSendWithStop) && (
           <Button
             type="submit"
             variant="default"
@@ -347,16 +607,10 @@ export const Composer = ({
         </small>
       )}
 
-      {view.persistenceError ? (
+      {view.persistenceError && (
         <small role="alert" className="failure">
           {view.persistenceError}
         </small>
-      ) : (
-        notice && (
-          <small className="block pt-[5px] text-ink-secondary text-[11px]" role="status">
-            {notice}
-          </small>
-        )
       )}
     </form>
   );

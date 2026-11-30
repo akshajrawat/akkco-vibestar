@@ -21,4 +21,5 @@
 @import "./features/settings-workspace.css" layer(app-overrides);
 @import "./features/sidebar.css" layer(app-overrides);
 @import "./features/viber-appearance.css" layer(app-overrides);
+@import "./features/teams.css" layer(app-overrides);
 @import "./components/notifications.css" layer(app-overrides);
