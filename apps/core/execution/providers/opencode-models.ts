@@ -43,6 +43,7 @@ export const discoverOpenCodeModels = async (
   let index = 0;
   let discovered: Discovery | undefined;
   let failure: Error | undefined;
+  const names = new Map<string, string>();
 
   const finish = () => {
     if (phase === "done") {
@@ -90,6 +91,7 @@ export const discoverOpenCodeModels = async (
           }
 
           send?.({ jsonrpc: "2.0", method: "notifications/initialized", params: {} });
+          phase = "session";
 
           send?.({
             jsonrpc: "2.0",
@@ -98,7 +100,6 @@ export const discoverOpenCodeModels = async (
             params: { cwd, mcpServers: [] },
           });
 
-          phase = "session";
           return;
         }
 
@@ -123,6 +124,12 @@ export const discoverOpenCodeModels = async (
 
           defaultModel = typeof model?.currentValue === "string" ? model.currentValue : undefined;
           queue = options.map((value) => String(value.value));
+          for (const option of options) {
+            if (typeof option.value === "string" && typeof option.name === "string") {
+              names.set(option.value, option.name);
+            }
+          }
+
           if (!queue.length) {
             discovered = { models: [], defaultModel };
             finish();
@@ -146,24 +153,22 @@ export const discoverOpenCodeModels = async (
           const result = object(raw.result);
           const supported = "error" in raw ? [] : efforts(result);
 
-          const label = modelOptions(result)?.options
-            ? (() => {
-                const options = modelOptions(result)?.options;
+          const label = (() => {
+            const options = modelOptions(result)?.options;
 
-                const option = Array.isArray(options)
-                  ? options.map(object).find((entry) => entry.value === current)
-                  : undefined;
+            const option = Array.isArray(options)
+              ? options.map(object).find((entry) => entry.value === current)
+              : undefined;
 
-                return typeof option?.name === "string" ? option.name : undefined;
-              })()
-            : undefined;
+            return typeof option?.name === "string" ? option.name : names.get(current);
+          })();
 
           discovered ||= { models: [], defaultModel };
 
           discovered.models.push({
             id: current,
             ...(label ? { label } : {}),
-            supportedEfforts: supported.length ? supported : ["default"],
+            supportedEfforts: "error" in raw ? [] : supported.length ? supported : ["default"],
             ...(current === defaultModel ? { isDefault: true } : {}),
           });
 
@@ -245,7 +250,13 @@ export const detectOpenCode = async (
       return detection;
     }
 
-    const auth = await capture("opencode", ["auth", "list", "--format", "json"], cwd, signal);
+    const auth = await capture(
+      "opencode",
+      ["auth", "list", "--standalone", "--format", "json"],
+      cwd,
+      signal,
+    );
+
     if (auth.code !== 0) {
       detection.error = `OpenCode authentication could not be read: ${auth.stderr.trim().slice(-1000)}`;
       return detection;

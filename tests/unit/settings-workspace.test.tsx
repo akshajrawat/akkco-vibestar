@@ -124,7 +124,7 @@ it("saves setting changes automatically across categories", async () => {
 
 it("uses switches for Viber sharing and Memory under Viber Workspaces with independent provider memory controls", async () => {
   vi.mocked(useProviders).mockReturnValue({
-    providers: ["codex", "antigravity"].map((provider) => ({
+    providers: ["codex", "antigravity", "opencode"].map((provider) => ({
       provider,
       installed: true,
       connected: true,
@@ -205,7 +205,9 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces with indep
   expect(rpc).toHaveBeenLastCalledWith(
     "settings.save",
     expect.objectContaining({
-      viber_memory: expect.objectContaining({ share_with: { codex: true, antigravity: false } }),
+      viber_memory: expect.objectContaining({
+        share_with: { codex: true, antigravity: false, opencode: false },
+      }),
     }),
   );
 

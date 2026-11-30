@@ -4,6 +4,7 @@ sequenceDiagram
     participant Chat as Viber chat
     participant Codex as Codex thread
     participant AGY as Antigravity ACP thread
+    participant OC as OpenCode ACP thread
     participant Print as Antigravity print mode
 
     participant Provider as Turn provider
@@ -19,9 +20,21 @@ sequenceDiagram
     AGY-->>Chat: Return session ID, set scoped mode and config
     Chat->>AGY: Dispatch prompt with gated recalled facts
     AGY-->>Chat: Stream message and tool call updates
+    User->>Chat: Switch to OpenCode and send
+    Chat->>OC: Negotiate ACP v1 initialize and create session
+    OC-->>Chat: Return session ID and model, effort and mode controls
+    Chat->>OC: Select the exact opencode-go model, effort and plan/build mode
+    OC-->>Chat: Confirm the reported configuration values
+    Chat->>OC: Dispatch prompt with gated recalled facts and scoped MCP tools
+    OC-->>Chat: Stream message, thought and tool updates
+    Note over Chat,OC: OpenCode instruction schedules stay gated because V2 credentials and transcripts share one provider store
     User->>Chat: Switch back to Codex and send
     Chat->>Codex: Resume thread with Antigravity exchange and new message
     Codex-->>Chat: Reply
+    User->>Chat: Continue an OpenCode thread after restart
+    Chat->>OC: Resume the saved OpenCode session ID
+    OC-->>Chat: Confirm the session and reported configuration
+    Chat->>OC: Dispatch only the new instruction
     User->>Chat: Switch to Antigravity and resume
     alt Saved thread was confirmed through ACP
         Chat->>AGY: Resume saved ACP session ID
@@ -62,6 +75,10 @@ sequenceDiagram
         Chat->>Codex: Start turn with selected model and effort
         User->>Chat: Stop response
         Chat->>Codex: Interrupt process
+    else OpenCode
+        Chat->>OC: Send session/cancel
+        OC-->>Chat: Reply to prompt with cancelled
+        Chat->>OC: Close stdin after bounded grace period
     end
     Chat-->>User: Show Continue where you left off
     opt User selects another provider for the stopped turn
@@ -77,6 +94,8 @@ sequenceDiagram
             Codex-->>Chat: Confirm the prepared thread
         else Target is Antigravity
             Chat-->>User: Context-only preload is unavailable. Keep the original provider selected
+        else Target is OpenCode
+            Chat-->>User: Context-only preload is unavailable. Continue with the original provider or start a new instruction
         end
     end
     User->>Chat: Continue where you left off

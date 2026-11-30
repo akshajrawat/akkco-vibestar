@@ -39,6 +39,15 @@ that boundary. Vibestar does not read, deserialize or copy OAuth credentials, an
 not claim complete credential isolation from a malicious provider executable. Provider
 sandboxes and official account restrictions remain separate requirements.
 
+OpenCode V2 stores its credentials and conversation transcripts in the same SQLite
+provider database. Foreground OpenCode sessions therefore keep that provider-owned state
+inside the same Bubblewrap boundary as other providers, and Vibestar never parses it.
+Because a detached scheduled instruction could read foreground OpenCode history,
+OpenCode instruction schedules are rejected with an explicit limitation. ACP is a
+transport, not a sandbox: Vibestar applies the selected model and effort from the ACP
+session, auto-approves only registered Vibestar native tools, rejects unknown host
+requests, and relies on the outer sandbox for filesystem and process isolation.
+
 ## Filesystem and saved authority
 
 Managed paths are bound to the canonical startup root, with no-follow parent/file

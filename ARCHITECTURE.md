@@ -37,18 +37,18 @@ permissions after workspace ownership checks. See the [security guide](docs/secu
 
 ## Module ownership
 
-| Area                                                 | Responsibility                                                               |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `apps/electron/`                                     | Desktop lifecycle, isolated preload, stdio bridge and platform contracts     |
-| `apps/desktop/app/`                                  | Navigation, desktop composition and global actions                           |
-| `apps/desktop/features/`                             | Feature-owned UI: Vibers, Sessions, Settings, Usage                          |
-| `apps/desktop/components/` and `apps/desktop/hooks/` | Reusable controls and hooks shared across features                           |
-| `apps/core/rpc/`                                     | Validated domain requests; `apps/core/rpc.ts` composes services and dispatch |
-| `apps/core/vibers/`                                  | Viber profiles, appearance, sessions, message store and continuity           |
-| `apps/core/execution/`                               | Agent runner, providers (Codex, Antigravity), sandbox, output and usage      |
-| `apps/core/workspace/`                               | Git operations, path ownership, worktrees and runtime mounts                 |
-| `apps/core/storage/`                                 | SQLite lifecycle, migrations, recovery, inspection and cleanups              |
-| `tests/`                                             | Unit, integration and security coverage                                      |
+| Area                                                 | Responsibility                                                                    |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `apps/electron/`                                     | Desktop lifecycle, isolated preload, stdio bridge and platform contracts          |
+| `apps/desktop/app/`                                  | Navigation, desktop composition and global actions                                |
+| `apps/desktop/features/`                             | Feature-owned UI: Vibers, Sessions, Settings, Usage                               |
+| `apps/desktop/components/` and `apps/desktop/hooks/` | Reusable controls and hooks shared across features                                |
+| `apps/core/rpc/`                                     | Validated domain requests; `apps/core/rpc.ts` composes services and dispatch      |
+| `apps/core/vibers/`                                  | Viber profiles, appearance, sessions, message store and continuity                |
+| `apps/core/execution/`                               | Agent runner, providers (Codex, Antigravity, OpenCode), sandbox, output and usage |
+| `apps/core/workspace/`                               | Git operations, path ownership, worktrees and runtime mounts                      |
+| `apps/core/storage/`                                 | SQLite lifecycle, migrations, recovery, inspection and cleanups                   |
+| `tests/`                                             | Unit, integration and security coverage                                           |
 
 Feature-specific code belongs with its owner. Shared renderer primitives stay under `apps/desktop/components`
 and ordered CSS chapters under `apps/desktop/styles/`. Detailed folder and check ownership is documented in
@@ -88,7 +88,7 @@ Vibestar is built entirely around persistent AI employees called **Vibers**:
 - **Simplified Viber identity**: Each Viber is defined by its name and custom appearance avatar. Viber creation requires only name and appearance; there are no mandatory descriptions, custom instructions, predefined roles, default model configs, or built-in presets (`planner`, `refiner`, `implementer`, `reviewer`). Essential internal runtime and security instructions are applied automatically.
 - **One continuous chat per Viber**: Each Viber owns exactly one continuous conversation. There are no multiple-chat creation buttons or session-switching dropdowns. Selecting a Viber directly displays its ongoing continuous conversation and associated workspace. New chats start in managed workspaces. Existing repository-linked chats keep their dedicated worktrees.
 - **Native provider session management**:
-  - Separate native conversation IDs are maintained for Codex and Antigravity.
+  - Separate native conversation IDs are maintained for Codex, Antigravity and OpenCode.
   - Native sessions are resumed seamlessly across turns and application restarts.
   - On a provider switch, a new native thread receives saved chat context. A resumed thread receives the messages added since its last completed turn.
   - Context compaction is delegated directly to the provider CLIs.

@@ -21,6 +21,18 @@ Install official provider CLIs separately and authenticate through their support
 login flows. Discoverable models/efforts come from those CLIs, not hardcoded tier claims.
 Unit/integration/security fixtures do not require logged-in providers.
 
+For OpenCode, install the official CLI (v2 or newer) so `opencode acp` is available,
+then run `opencode auth login` and select the OpenCode Go account. Vibestar detects the
+binary, reads the exact model and effort controls from the ACP session, and never
+substitutes another model. OpenCode V2 keeps credentials and conversation history in
+one provider store, so detached instruction schedules are intentionally unavailable for
+OpenCode until that store can be isolated. Use Codex or Antigravity for scheduled
+instructions. A live smoke is opt-in:
+
+```bash
+OPENCODE_LIVE=1 OPENCODE_LIVE_HOME="$HOME" npm exec -- vitest run --project integration tests/integration/opencode-live.test.ts
+```
+
 ## Run the checkout
 
 ```bash

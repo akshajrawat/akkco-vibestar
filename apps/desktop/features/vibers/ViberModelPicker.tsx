@@ -10,7 +10,11 @@ import { useProviders } from "../../hooks/useWorkspace";
 import { Select } from "../../components/ui/Select";
 import { ProviderIcon } from "../../components/ui/ProviderIcon";
 
-const providerNames = { codex: "Codex", antigravity: "Antigravity" } as const;
+const providerNames = {
+  codex: "Codex",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+} as const;
 
 const effortNames: Record<string, string> = {
   default: "Automatic",
@@ -183,7 +187,7 @@ export const ViberModelPicker = ({
       popoverClassName="viber-model-popover"
       navigation={
         <div className="viber-model-providers" role="group" aria-label="Model providers">
-          {(["codex", "antigravity"] as const).map((provider) => (
+          {(["codex", "antigravity", "opencode"] as const).map((provider) => (
             <button
               key={provider}
               type="button"

@@ -20,7 +20,6 @@ import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
 import { providerTraits } from "../providers/registry";
-import { providerTraits } from "../providers/registry";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
 
@@ -277,13 +276,6 @@ export class ViberSessions {
       async (runSignal) => {
         const session = this.store.writableSession(sessionId, profileId);
         const profile = new ViberStore(this.host.db).profile(profileId);
-        if (!providerTraits(session.selection.provider).schedules) {
-          throw new AdeError(
-            "provider_unavailable",
-            `${session.selection.provider} cannot run scheduled instructions yet. Its credentials and chat store share one provider database, so detached runs are blocked until they can be isolated. Use Codex or Antigravity for this instruction.`,
-          );
-        }
-
         const workspace = await this.prepareWorkspace(sessionId, profileId, runSignal);
 
         const origins =
@@ -496,6 +488,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 },
                 (instructions) =>
                   assertScheduleEvidence(instructions, browser?.verified, evidence.files),
+                providerTraits(snapshot.execution.provider).schedules,
               ),
             ];
 

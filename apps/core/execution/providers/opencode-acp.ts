@@ -43,16 +43,34 @@ const errorMessage = (raw: Record<string, unknown>) => {
   return typeof detail === "string" ? detail : "invalid response";
 };
 
-const errorKind = (message: string) =>
-  /rate limit|usage limit|quota|too many requests|\b429\b/i.test(message)
-    ? "rate_limit"
-    : /auth|credential|unauthori[sz]ed|sign in|login/i.test(message)
-      ? "authentication"
-      : "provider_failed";
+const errorKind = (raw: Record<string, unknown>) => {
+  const error = object(raw.error);
+  const data = object(error.data);
+
+  const text = [
+    typeof error.message === "string" ? error.message : "",
+    typeof data.errorName === "string" ? data.errorName : "",
+    typeof data.message === "string" ? data.message : "",
+  ].join(" ");
+
+  if (/rate limit|usage limit|quota|too many requests|\b429\b/i.test(text)) {
+    return "rate_limit";
+  }
+
+  if (/auth|credential|unauthori[sz]ed|sign in|login/i.test(text)) {
+    return "authentication";
+  }
+
+  if (/unknown model|model .*not (?:found|available)|invalid model/i.test(text)) {
+    return "model";
+  }
+
+  return "provider_failed";
+};
 
 const providerFailure = (raw: Record<string, unknown>, action: string) => {
   const message = errorMessage(raw);
-  return new AdeError(errorKind(message), `OpenCode ${action} failed: ${message}`);
+  return new AdeError(errorKind(raw), `OpenCode ${action} failed: ${message}`);
 };
 
 const requireResult = (raw: Record<string, unknown>, action: string) => {
@@ -99,6 +117,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
   let inputAccepted = false;
   let cancelled = false;
   let supportsAdditionalDirectories = false;
+  let modeValues: string[] = [];
 
   const tools = new Map<unknown, { name: unknown; kind: unknown }>();
 
@@ -366,6 +385,12 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
 
         const effort = configOption(result, "effort");
         const efforts = optionValues(effort);
+        const modelMode = configOption(result, "mode");
+        const modelModes = optionValues(modelMode);
+        if (modelModes.length) {
+          modeValues = modelModes;
+        }
+
         if (!effort) {
           if (request.config.effort !== "default") {
             throw new AdeError(
@@ -377,11 +402,14 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
           phase = "setting_mode";
           const mode = configOption(result, "mode");
           const modes = optionValues(mode);
+          if (modes.length) {
+            modeValues = modes;
+          }
 
           const desired =
             request.nativeTools || request.access === "workspace-write" ? "build" : "plan";
 
-          if (!modes.includes(desired)) {
+          if (!modeValues.includes(desired)) {
             throw new AdeError("provider_failed", `OpenCode has no '${desired}' session mode.`);
           }
 
@@ -412,11 +440,14 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
 
         const mode = configOption(result, "mode");
         const modes = optionValues(mode);
+        if (modes.length) {
+          modeValues = modes;
+        }
 
         const desired =
           request.nativeTools || request.access === "workspace-write" ? "build" : "plan";
 
-        if (!modes.includes(desired)) {
+        if (!modeValues.includes(desired)) {
           throw new AdeError("provider_failed", `OpenCode has no '${desired}' session mode.`);
         }
 
@@ -478,7 +509,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
 
   return {
     program: "opencode",
-    args: ["acp"],
+    args: ["acp", "--log-level", "error"],
     inputProtocol,
     shouldObserveStdout,
     conversationId: (raw: Record<string, unknown>) =>

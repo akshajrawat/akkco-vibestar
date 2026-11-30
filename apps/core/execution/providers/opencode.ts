@@ -42,5 +42,7 @@ export class OpenCodeProvider implements AgentProvider {
   normalize = (raw: Record<string, unknown>): NormalizedEvent[] =>
     this.activeAcp?.normalize(raw) ?? [];
 
+  result = () => undefined;
+
   conversationId = (raw: Record<string, unknown>) => this.activeAcp?.conversationId(raw) ?? null;
 }

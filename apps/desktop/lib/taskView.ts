@@ -12,7 +12,7 @@ interface TaskView {
   messageRequest: { id: string; signature: string } | null;
   chatScroll: number;
   chatFollow: boolean;
-  followupProvider: "codex" | "antigravity" | null;
+  followupProvider: "codex" | "antigravity" | "opencode" | null;
   followupModel: string | null;
   followupEffort: string | null;
   persistenceError: string | null;
@@ -71,7 +71,9 @@ const savedLayout = (id: string): Partial<TaskView> => {
       chatScroll: bounded(saved.chatScroll, 0, 0, Number.MAX_SAFE_INTEGER),
       chatFollow: saved.chatFollow !== false,
       followupProvider:
-        saved.followupProvider === "antigravity" || saved.followupProvider === "codex"
+        saved.followupProvider === "antigravity" ||
+        saved.followupProvider === "codex" ||
+        saved.followupProvider === "opencode"
           ? saved.followupProvider
           : null,
       followupModel: typeof saved.followupModel === "string" ? saved.followupModel : null,

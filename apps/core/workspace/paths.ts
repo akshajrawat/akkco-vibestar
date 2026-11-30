@@ -210,9 +210,14 @@ export const createLayout = async (root: string) => {
       "/var",
       "/mnt",
     ].includes(candidate) ||
-    [".codex", ".gemini"].some(
-      (name) => candidate === join(homedir(), name) || inside(join(homedir(), name), candidate),
-    );
+    [
+      join(homedir(), ".codex"),
+      join(homedir(), ".gemini"),
+      join(homedir(), ".local", "share", "opencode"),
+      join(homedir(), ".config", "opencode"),
+      join(homedir(), ".local", "state", "opencode"),
+      join(homedir(), ".cache", "opencode"),
+    ].some((state) => candidate === state || inside(state, candidate));
 
   if (!isAbsolute(root) || protectedRoot(resolve(root))) {
     throw new AdeError(

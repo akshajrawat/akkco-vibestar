@@ -309,3 +309,51 @@ it("isolates scheduled Antigravity history while retaining authentication", asyn
     await rm(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+it("mounts only OpenCode provider state for OpenCode executions", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-sandbox-"));
+  fixture.home = join(dir, "home");
+  const data = join(fixture.home, ".local", "share", "opencode");
+  const config = join(fixture.home, ".config", "opencode");
+  const cache = join(fixture.home, ".cache", "opencode");
+  const state = join(fixture.home, ".local", "state", "opencode");
+  const codex = join(fixture.home, ".codex");
+  await mkdir(data, { recursive: true });
+  await mkdir(config, { recursive: true });
+  await mkdir(cache, { recursive: true });
+  await mkdir(state, { recursive: true });
+  await mkdir(codex, { recursive: true });
+  await writeFile(join(data, "fixture"), "opencode-owned state");
+  const engine = await createFixtureEngine(join(dir, "data"));
+
+  try {
+    const { repo } = await fixtureRepository(engine, dir);
+    const task = await prepareFixtureTask(engine, repo, "opencode-sandbox");
+
+    const invocation = await sandboxInvocation(
+      engine.root,
+      engine.db,
+      task,
+      { program: "cat", args: [join(data, "fixture")] },
+      true,
+      undefined,
+      "opencode",
+    );
+
+    const args = invocation.args.join(" ");
+    expect(args).toContain(data);
+    expect(args).toContain(config);
+    expect(args).toContain(cache);
+    expect(args).toContain(state);
+    expect(args).not.toContain(codex);
+    expect(args).not.toContain(join(fixture.home, ".gemini"));
+
+    const output = await execute({ ...invocation, cwd: task.worktree_path });
+    expect(output.code, output.stderr).toBe(0);
+    expect(output.stdout).toBe("opencode-owned state");
+  } finally {
+    await engine.close();
+    fixture.home = "";
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -51,12 +51,16 @@ export const ProvidersPage = ({
               ? "GitHub"
               : p.provider === "codex"
                 ? "OpenAI Codex"
-                : "Google Antigravity";
+                : p.provider === "opencode"
+                  ? "OpenCode"
+                  : "Google Antigravity";
 
           const connected = p.connected;
 
           const provider =
-            p.provider === "codex" || p.provider === "antigravity" ? p.provider : null;
+            p.provider === "codex" || p.provider === "antigravity" || p.provider === "opencode"
+              ? p.provider
+              : null;
 
           return (
             <section
@@ -119,7 +123,7 @@ export const ProvidersPage = ({
                 </button>
               ) : (
                 <Button disabled={!p.installed || !!login} onClick={() => setLogin(p.provider)}>
-                  {`Connect ${p.provider === "github" ? "GitHub" : p.provider === "codex" ? "Codex" : "Antigravity"}`}
+                  {`Connect ${p.provider === "github" ? "GitHub" : p.provider === "codex" ? "Codex" : p.provider === "opencode" ? "OpenCode" : "Antigravity"}`}
                 </Button>
               )}
             </section>

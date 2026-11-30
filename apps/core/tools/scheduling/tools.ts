@@ -9,6 +9,7 @@ export const schedulingTools = (
   scope: { sessionId: string; profileId: string },
   assertAvailable: () => void,
   assertEvidence?: (instructions: string) => void,
+  supportsInstructionSchedules = true,
 ): NativeTool[] => [
   {
     name: "trigger_info",
@@ -33,6 +34,16 @@ export const schedulingTools = (
     run: (raw) => {
       assertAvailable();
       const input = TriggerInput.parse(raw);
+      if (
+        input.action === "create" &&
+        input.task === "instruction" &&
+        !supportsInstructionSchedules
+      ) {
+        throw new Error(
+          "OpenCode cannot create instruction schedules because its credentials and chat history share one provider store. Use Codex or Antigravity for this instruction, or create a reminder instead.",
+        );
+      }
+
       if (
         (input.action === "create" || input.action === "update") &&
         input.initial_result &&

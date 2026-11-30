@@ -504,7 +504,7 @@ export const acpNormalize = (
         kind = "file.changed";
       } else if (
         kindName === "execute" ||
-        ["run_command", "send_command_input", "Bash"].includes(toolName)
+        ["run_command", "send_command_input", "Bash", "shell", "execute"].includes(toolName)
       ) {
         status = reportedStatus ?? (type === "tool_call" ? "pending" : undefined);
 
@@ -548,8 +548,8 @@ export const acpNormalize = (
               args.AbsolutePath ??
               args.TargetFile ??
               args.file_path ??
-              args.path ??
-              location.path,
+              location.path ??
+              args.path,
             status: status === "failed" || status === "ERROR" ? "failed" : status,
             exit_code: update.exitCode ?? update.exit_code,
             stdout:

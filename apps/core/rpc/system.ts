@@ -124,7 +124,8 @@ export const callSystem = async (
 
     case "auth.connect":
       return services.auth.connect(
-        z.object({ provider: z.enum(["codex", "antigravity", "github"]) }).parse(input).provider,
+        z.object({ provider: z.enum(["codex", "antigravity", "opencode", "github"]) }).parse(input)
+          .provider,
       );
 
     case "auth.input": {

@@ -42,6 +42,23 @@ vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
         ],
         efforts: ["low", "medium", "high", "xhigh"],
       },
+      {
+        provider: "opencode",
+        models: [
+          {
+            id: "opencode-go/step-5",
+            label: "OpenCode Go / Step 5",
+            supportedEfforts: ["default"],
+            isDefault: true,
+          },
+          {
+            id: "opencode-go/deepseek-v4.1-flash",
+            label: "OpenCode Go / DeepSeek V4.1 Flash 1017",
+            supportedEfforts: ["low", "high", "max"],
+          },
+        ],
+        efforts: ["low", "high", "max"],
+      },
     ],
   })),
 }));
@@ -340,3 +357,32 @@ it.each([
     expect(change).not.toHaveBeenCalled();
   },
 );
+
+it("selects an exact OpenCode Go model and reasoning effort", () => {
+  const change = vi.fn();
+  render(<Harness change={change} />);
+  const trigger = screen.getByRole("combobox", { name: "Model" });
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "OpenCode" }));
+
+  const model = screen.getByRole("option", { name: /DeepSeek V4.1 Flash 1017/ });
+  fireEvent.click(model);
+  const reasoning = screen.getByRole("region", { name: "Reasoning effort" });
+
+  expect(
+    within(reasoning)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Low", "High", "Max"]);
+
+  fireEvent.click(within(reasoning).getByRole("button", { name: "High" }));
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
+
+  expect(change).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      provider: "opencode",
+      model: "opencode-go/deepseek-v4.1-flash",
+      effort: "high",
+    }),
+  );
+});

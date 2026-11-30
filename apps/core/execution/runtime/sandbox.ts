@@ -262,7 +262,25 @@ export const sandboxInvocation = async (
   }
 
   const configurationMounts: string[] = [];
-  if (provider) {
+  if (provider === "opencode") {
+    if (background) {
+      throw new AdeError(
+        "isolation",
+        "OpenCode detached runs are blocked until provider credentials can be isolated from session history.",
+      );
+    }
+
+    for (const path of [
+      join(home, ".local", "share", "opencode"),
+      join(home, ".config", "opencode"),
+      join(home, ".cache", "opencode"),
+      join(home, ".local", "state", "opencode"),
+    ]) {
+      if (await exists(path)) {
+        args.push("--bind", await realpath(path), path);
+      }
+    }
+  } else if (provider) {
     const state = join(home, provider === "antigravity" ? ".gemini" : ".codex");
     const antigravityCredentials = join(home, ".config", "antigravity");
     if (provider === "antigravity" && background) {
