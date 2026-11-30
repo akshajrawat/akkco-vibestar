@@ -621,7 +621,6 @@ export class Computers {
   };
 
   control = (action: Action) => {
-    this.engine.assertAvailable();
     if (this.busy()) {
       throw new AdeError(
         "busy",
@@ -629,6 +628,11 @@ export class Computers {
       );
     }
 
+    return this.changeState(action);
+  };
+
+  private changeState = (action: Action) => {
+    this.engine.assertAvailable();
     const saved = this.binding();
 
     const release = this.engine.trackActivity(
@@ -771,6 +775,7 @@ export class Computers {
     };
 
     const closing = args[0] === "close";
+    const claim = !insideTurn && !closing;
     assertAvailable();
     if (!insideTurn) {
       if (this.reservations) {
@@ -781,26 +786,8 @@ export class Computers {
         throw new AdeError("computer_stopped", "Shared Computer is unavailable. Check its status.");
       }
 
-      if (!closing) {
+      if (claim) {
         if (this.clients) {
-          throw new AdeError("busy", "Shared Computer is in use by another execution.");
-        }
-
-        await this.operation;
-        assertAvailable();
-        const current = await this.running().catch(() => undefined);
-        assertAvailable();
-        if (!current) {
-          const state = await (this.operation ?? this.control("start"));
-          if (state.status !== "ready") {
-            throw new AdeError(
-              "computer_stopped",
-              state.error ?? "Shared Computer is unavailable.",
-            );
-          }
-        }
-
-        if (this.busy()) {
           throw new AdeError("busy", "Shared Computer is in use by another execution.");
         }
 
@@ -809,6 +796,23 @@ export class Computers {
     }
 
     const operation = (async () => {
+      if (claim) {
+        await this.operation;
+        assertAvailable();
+        const current = await this.running().catch(() => undefined);
+        assertAvailable();
+        if (!current) {
+          const state = await this.changeState("start");
+          assertAvailable();
+          if (state.status !== "ready") {
+            throw new AdeError(
+              "computer_stopped",
+              state.error ?? "Shared Computer is unavailable.",
+            );
+          }
+        }
+      }
+
       const target = await this.running();
       assertAvailable();
       return this.docker.command(
@@ -836,7 +840,7 @@ export class Computers {
       return await operation;
     } finally {
       this.turns.delete(operation);
-      if (!insideTurn && !closing) {
+      if (claim) {
         this.clients--;
         this.engine.startWaiting();
       }

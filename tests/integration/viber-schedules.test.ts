@@ -672,6 +672,47 @@ it("rechecks the approval after an in-flight takeover opens the sign-in page", a
   await expect(takeover).rejects.toThrow("Request sign-in again");
 });
 
+it("keeps an admitted Shared Computer send queued through scheduled sign-in", async () => {
+  const { action } = await signInPending("Sign in before dispatch");
+
+  const other = engine.viberSessions.store.create({
+    profile_id: testProfileIds.reviewer,
+    request_id: randomUUID(),
+    selection,
+  });
+
+  const turn = vi.spyOn(engine.computers, "withTurn").mockRejectedValue(new Error("Test turn"));
+  const release = engine.computers.reserve();
+  try {
+    engine.viberSessions.send({
+      session_id: other.id,
+      profile_id: other.profile_id,
+      request_id: randomUUID(),
+      content: "Use Shared Computer",
+      history_ids: [],
+      shared_computer: true,
+    });
+
+    await userAction("takeControl", action.id);
+  } finally {
+    release();
+  }
+
+  expect(engine.computers.busy()).toBe(false);
+  expect(engine.viberSessions.detail(other.id, other.profile_id).queued).toBe(true);
+  expect(turn).not.toHaveBeenCalled();
+
+  await rpc.call("viber.userAction.resolve", {
+    profile_id: profileId,
+    session_id: session.id,
+    action_id: action.id,
+    dismiss: true,
+  });
+
+  await expect.poll(() => turn.mock.calls.length).toBe(1);
+  expect(engine.viberSessions.detail(other.id, other.profile_id).queued).toBe(false);
+});
+
 it("rolls back a reminder occurrence and retries delivery after a failed notification insert", async () => {
   const schedule = create(reminder("Notify exactly once"));
   const writes = vi.spyOn(engine.db, "run");

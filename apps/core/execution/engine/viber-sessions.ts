@@ -37,6 +37,7 @@ export class ViberSessions {
       | "root"
       | "git"
       | "changed"
+      | "startWaiting"
       | "assertAvailable"
       | "isActive"
       | "memory"
@@ -51,7 +52,7 @@ export class ViberSessions {
     >,
   ) {
     this.store = new ViberSessionStore(host.db);
-    this.userActions = new UserActions(host.db, host.changed);
+    this.userActions = new UserActions(host.db, host.changed, host.startWaiting);
   }
 
   prepareWorkspace = async (sessionId: string, profileId: string, signal?: AbortSignal) => {
@@ -402,7 +403,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
               );
             }
 
-            return !this.host.computers.busy();
+            return !this.host.computers.busy() && !this.userActions.hasActive();
           },
           reserve: this.host.computers.reserve,
         }

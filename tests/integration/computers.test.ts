@@ -49,18 +49,16 @@ it("does not auto-start the browser computer when Stop arrives during boot verif
   bind();
   const controller = new AbortController();
 
-  vi.spyOn(ComputerDocker.prototype, "daemon").mockImplementation(async () => {
+  const probe = vi.spyOn(ComputerDocker.prototype, "daemon").mockImplementation(async () => {
     controller.abort(new Error("stopped"));
     throw new Error("Computer was unavailable");
   });
-
-  const start = vi.spyOn(engine.computers, "control");
 
   await expect(
     engine.computers.runBrowser(["open", "", "https://example.org/"], controller.signal),
   ).rejects.toThrow("stopped");
 
-  expect(start).not.toHaveBeenCalled();
+  expect(probe).toHaveBeenCalledOnce();
 });
 
 it("does not reserve an execution client for a tab close and wakes the queue on release", async () => {
@@ -491,7 +489,26 @@ it("requires a successful guest write probe for the current boot and shared dire
   expect(await engine.computers.control("start")).toMatchObject({ status: "error" });
   stopDuringCleanup = false;
   container.State.Running = true;
-  expect(await engine.computers.control("start")).toMatchObject({ status: "ready" });
+  const availabilityAtWake: boolean[] = [];
+
+  const wake = vi.spyOn(engine, "startWaiting").mockImplementation(() => {
+    availabilityAtWake.push(!engine.computers.busy());
+  });
+
+  const verifyBind = probe.getMockImplementation()!;
+
+  probe.mockImplementation((socket, args) =>
+    args.includes("vibestar-browser")
+      ? Promise.resolve("browser opened")
+      : verifyBind(socket, args),
+  );
+
+  await expect(
+    engine.computers.runBrowser(["open", "", "https://example.org/"], new AbortController().signal),
+  ).resolves.toBe("browser opened");
+
+  expect(availabilityAtWake).toEqual([false, true]);
+  wake.mockRestore();
   expect((await engine.computers.status()).status).toBe("ready");
   await expect(withTurn()).resolves.toBe("response");
 

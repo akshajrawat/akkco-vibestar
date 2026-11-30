@@ -48,6 +48,7 @@ export class UserActions {
   constructor(
     private readonly db: Database,
     private readonly changed: () => void,
+    private readonly wakeQueue = () => {},
   ) {
     this.db.run("DELETE FROM viber_user_actions");
   }
@@ -170,6 +171,7 @@ export class UserActions {
     if (this.takeover === id) {
       this.takeover = undefined;
       browser.abandon();
+      this.wakeQueue();
       return;
     }
 
@@ -388,6 +390,7 @@ export class UserActions {
     } finally {
       if (this.activation?.controller === controller) {
         this.activation = undefined;
+        this.wakeQueue();
       }
     }
   };
@@ -440,14 +443,18 @@ export class UserActions {
       this.takeover = undefined;
     }
 
+    this.wakeQueue();
     this.changed();
   };
 
   active = (except = "") => {
     this.reconcile();
-    return [...this.leases].some(
+    return this.hasActive(except);
+  };
+
+  hasActive = (except = "") =>
+    [...this.leases].some(
       ([id, { scheduleId }]) =>
         id !== except && (!scheduleId || id === this.takeover || id === this.activation?.id),
     );
-  };
 }
