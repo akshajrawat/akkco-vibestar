@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS viber_teams(
   name TEXT NOT NULL,
   description TEXT,
   logo TEXT,
+  chief_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -15,6 +16,13 @@ CREATE TABLE IF NOT EXISTS viber_team_participants(
   PRIMARY KEY(team_id,profile_id)
 );
 
+CREATE TABLE IF NOT EXISTS viber_team_removals(
+  id TEXT PRIMARY KEY,
+  team_id TEXT NOT NULL,
+  profile_id TEXT NOT NULL,
+  workspace TEXT NOT NULL CHECK(json_valid(workspace))
+);
+
 CREATE TABLE IF NOT EXISTS viber_team_threads(
   team_id TEXT NOT NULL,
   profile_id TEXT NOT NULL,
@@ -23,6 +31,7 @@ CREATE TABLE IF NOT EXISTS viber_team_threads(
   protocol TEXT,
   configuration TEXT NOT NULL,
   received_through INTEGER NOT NULL,
+  omitted TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(omitted)),
   status TEXT NOT NULL CHECK(status IN ('ready','uncertain')),
   PRIMARY KEY(team_id,profile_id,provider),
   UNIQUE(provider,thread_id),

@@ -8,9 +8,9 @@ import type { EngineScheduling } from "../execution/engine/scheduling";
 import { ConversationOutputSchema } from "../execution/contracts";
 import { prepareManagedWorkspace, removeManagedWorkspace } from "../workspace/managed";
 import { managedPath } from "../workspace/paths";
-import { ViberWorkspaceSchema } from "../vibers/contracts";
+import { ViberWorkspaceSchema, type ViberWorkspace } from "../vibers/contracts";
 import type { TeamInput, TeamSaveInput } from "./contracts";
-import { teamPrompt } from "./context";
+import { fitTeamHistory, teamPrompt } from "./context";
 import { TeamStore } from "./store";
 
 export class TeamExecution {
@@ -28,7 +28,7 @@ export class TeamExecution {
     private readonly runner: AgentRunner,
     private readonly scheduling: Pick<
       EngineScheduling,
-      "assertAvailable" | "queueExecution" | "trackActivity"
+      "assertAvailable" | "queueExecution" | "repositoryOperation" | "trackActivity"
     >,
     private readonly shutdown: AbortSignal,
   ) {
@@ -42,13 +42,22 @@ export class TeamExecution {
       throw new AdeError("busy", "Wait for the team membership update to finish.");
     }
 
-    const replies = this.store.submit(input);
+    this.dispatchAll(input.team_id, input.request_id, this.store.submit(input));
+    this.engine.changed(input.team_id);
+    return this.store.detail(input.team_id);
+  };
+
+  private dispatchAll = (
+    teamId: string,
+    sourceId: string,
+    replies: ReturnType<TeamStore["submit"]>,
+  ) => {
     for (const reply of replies) {
       try {
-        this.dispatch(input.team_id, input.request_id, reply);
+        this.dispatch(teamId, sourceId, reply);
       } catch (reason) {
         this.store.finish(
-          input.team_id,
+          teamId,
           reply.id,
           this.shutdown.aborted ? "interrupted" : "failed",
           undefined,
@@ -56,9 +65,6 @@ export class TeamExecution {
         );
       }
     }
-
-    this.engine.changed(input.team_id);
-    return this.store.detail(input.team_id);
   };
 
   save = async (input: TeamSaveInput) => {
@@ -73,10 +79,6 @@ export class TeamExecution {
     const existing = new Set(this.store.participants(input.id).map(({ profile_id }) => profile_id));
     const removed = [...existing].filter((profileId) => !input.participant_ids.includes(profileId));
 
-    if (!removed.length) {
-      return this.store.save(input);
-    }
-
     for (const profileId of removed) {
       if (this.store.active(input.id, profileId)) {
         throw new AdeError(
@@ -86,22 +88,27 @@ export class TeamExecution {
       }
     }
 
+    // Commit membership first so cleanup can never strip the files of an active member.
+    const team = this.store.save(input);
+    if (!this.store.removals(input.id).length) {
+      return team;
+    }
+
     this.saving.add(input.id);
     try {
-      for (const profileId of removed) {
-        if (this.store.active(input.id, profileId)) {
-          throw new AdeError(
-            "busy",
-            "Wait for this Viber’s queued or running team replies to finish, or cancel them before removing the member.",
-          );
-        }
-      }
+      await this.scheduling.repositoryOperation(
+        () => this.finishRemovals(input.id),
+        "Team member workspace removal is running",
+      );
 
-      for (const profileId of removed) {
-        await this.removeWorkspaces(input.id, profileId);
-      }
+      return team;
+    } catch (error) {
+      this.engine.changed(input.id);
 
-      return this.store.save(input);
+      throw new AdeError(
+        "recovery",
+        `The team was saved, but removing a former member’s workspace did not finish. Save the team again or restart to retry. ${String(error)}`,
+      );
     } finally {
       this.saving.delete(input.id);
     }
@@ -183,8 +190,14 @@ export class TeamExecution {
     const source = this.store.message(teamId, sourceId);
     const receivedThrough = source.published_order;
     if (receivedThrough === null) {
-      throw new AdeError("isolation", "A team execution requires a submitted user message.");
+      throw new AdeError("isolation", "A team execution requires a published message.");
     }
+
+    // Only the user's own messages can be delegated, so assignments never cascade.
+    const roster =
+      source.profile_id === null && this.store.get(teamId).chief_id === profileId
+        ? this.store.roster(teamId, profileId, source)
+        : [];
 
     const uncertainWrite =
       execution.access === "workspace-write"
@@ -204,20 +217,30 @@ export class TeamExecution {
 
     let thread = this.store.previousThread(teamId, profile);
 
-    const buildPrompt = () =>
-      teamPrompt(
-        profile.name,
-        thread ? undefined : profile.instructions,
-        source,
-        reply,
-        this.store.history(
-          teamId,
-          thread?.received_through ?? 0,
-          receivedThrough,
-          source.reply_to_id,
-          thread ? profileId : null,
-        ),
+    let omitted: number[] = [];
+
+    const buildPrompt = () => {
+      const { pending, recent } = this.store.history(
+        teamId,
+        thread,
+        receivedThrough,
+        source.reply_to_id,
+        profileId,
       );
+
+      const { context, included } = fitTeamHistory(recent);
+      omitted = pending.filter((order) => !included.has(order));
+
+      return teamPrompt({
+        sender: profile.name,
+        instructions: thread ? undefined : profile.instructions,
+        source,
+        assignedBy: source.profile_id === null ? undefined : source.sender_name,
+        roster,
+        reply,
+        context,
+      });
+    };
 
     signal.throwIfAborted();
 
@@ -251,7 +274,7 @@ export class TeamExecution {
           }
         },
         recordThread: (threadId, protocol) =>
-          this.store.recordThread(teamId, profile, messageId, threadId, thread, protocol),
+          this.store.recordThread(teamId, profile, messageId, threadId, thread, omitted, protocol),
         freshPrompt: () => {
           thread = undefined;
           return buildPrompt();
@@ -259,11 +282,14 @@ export class TeamExecution {
       },
     });
 
-    this.store.finish(teamId, messageId, "completed", {
+    const assignments = this.store.finish(teamId, messageId, "completed", {
       ...ConversationOutputSchema.parse(output),
       profile,
       receivedThrough,
+      roster,
     });
+
+    this.dispatchAll(teamId, messageId, assignments);
   };
 
   cancel = async (teamId: string, messageId: string) => {
@@ -308,16 +334,42 @@ export class TeamExecution {
 
   removeWorkspaces = async (teamId?: string, profileId?: string) => {
     for (const participant of this.store.participants(teamId, profileId)) {
-      const workspace = ViberWorkspaceSchema.parse(JSON.parse(participant.workspace));
-      if (workspace.worktree_path) {
-        await removeManagedWorkspace(this.engine.root, workspace, () =>
-          this.store.saveWorkspace(participant.team_id, participant.profile_id, workspace),
-        );
-      }
-
-      const logs = await managedPath(this.engine.root, join("logs", `team-${workspace.id}`));
-      await rm(logs, { recursive: true, force: true });
+      await this.removeWorkspace(participant.workspace, (workspace) =>
+        this.store.saveWorkspace(participant.team_id, participant.profile_id, workspace),
+      );
     }
+
+    await this.finishRemovals(teamId, profileId);
+  };
+
+  /** Former members' workspaces stay recorded until their files are gone. */
+  finishRemovals = async (teamId?: string, profileId?: string) => {
+    const errors: unknown[] = [];
+    for (const removal of this.store.removals(teamId, profileId)) {
+      try {
+        await this.removeWorkspace(removal.workspace, (workspace) =>
+          this.store.saveRemoval(removal.id, workspace),
+        );
+
+        this.store.finishRemoval(removal.id);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+
+    if (errors.length) {
+      throw errors[0];
+    }
+  };
+
+  private removeWorkspace = async (data: string, save: (workspace: ViberWorkspace) => void) => {
+    const workspace = ViberWorkspaceSchema.parse(JSON.parse(data));
+    if (workspace.worktree_path) {
+      await removeManagedWorkspace(this.engine.root, workspace, () => save(workspace));
+    }
+
+    const logs = await managedPath(this.engine.root, join("logs", `team-${workspace.id}`));
+    await rm(logs, { recursive: true, force: true });
   };
 
   close = async () => {

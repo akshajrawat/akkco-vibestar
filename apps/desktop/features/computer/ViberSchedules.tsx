@@ -90,7 +90,7 @@ export const ViberSchedules = ({
   emptyLabel?: string;
   revision: number;
 }) => {
-  const [schedules, setSchedules] = useState<OwnedSchedule[]>();
+  const [loaded, setLoaded] = useState<{ profileKey: string; schedules: OwnedSchedule[] }>();
   const [error, setError] = useState("");
   const [approvalError, setApprovalError] = useState<{ id: string; message: string }>();
   const [expanded, setExpanded] = useState(false);
@@ -98,6 +98,7 @@ export const ViberSchedules = ({
   const sectionId = useId();
   const [open, setOpen] = useState(true);
   const profileKey = profileIds.join(",");
+  const schedules = loaded?.profileKey === profileKey ? loaded.schedules : undefined;
 
   useEffect(() => {
     let alive = true;
@@ -110,7 +111,11 @@ export const ViberSchedules = ({
     )
       .then((rows) => {
         if (alive) {
-          setSchedules(rows.flat().sort((left, right) => finished(left) - finished(right)));
+          setLoaded({
+            profileKey,
+            schedules: rows.flat().sort((left, right) => finished(left) - finished(right)),
+          });
+
           setError("");
         }
       })
@@ -259,12 +264,16 @@ export const ViberSchedules = ({
                                 revision: schedule.browser_approval_revision,
                               })
                                 .then((approved) => {
-                                  setSchedules((rows) =>
-                                    rows?.map((row) =>
-                                      row.id === approved.id
-                                        ? { ...approved, profile_id: row.profile_id }
-                                        : row,
-                                    ),
+                                  setLoaded(
+                                    (current) =>
+                                      current && {
+                                        ...current,
+                                        schedules: current.schedules.map((row) =>
+                                          row.id === approved.id
+                                            ? { ...approved, profile_id: row.profile_id }
+                                            : row,
+                                        ),
+                                      },
                                   );
                                 })
                                 .catch((reason: unknown) =>

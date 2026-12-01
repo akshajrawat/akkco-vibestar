@@ -208,20 +208,36 @@
   @apply px-[calc(var(--chat-gutter)-8px)] pt-2;
 }
 
+/* A short conversation rests on the composer instead of leaving a gap above it. */
+.team-chat-page .chat-main:not(.chat-draft) .event-timeline {
+  @apply flex flex-col;
+  padding-bottom: calc(var(--composer-height, 80px) + 4px);
+}
+
 .team-chat-page .timeline-content {
-  @apply gap-0 max-w-none;
+  @apply mt-auto w-full shrink-0 gap-0 max-w-none;
+}
+
+.team-chat-page .timeline-content:has(> .team-welcome) {
+  @apply my-auto;
 }
 
 .team-welcome {
-  @apply my-6 rounded-panel bg-surface-elevated px-5 py-6 text-ink-secondary;
+  @apply flex flex-col items-center px-4 py-8 text-center;
+}
+
+.team-welcome-avatar {
+  --team-avatar-surface: black;
+  --team-avatar-gap: 3px;
+  @apply mb-6 size-32;
 }
 
 .team-welcome h2 {
-  @apply m-0 text-[18px] font-semibold text-ink-primary;
+  @apply m-0 text-[26px] leading-tight font-semibold tracking-[-0.02em] text-ink-primary;
 }
 
-.team-welcome p {
-  @apply mt-2 text-[13px] leading-[1.6];
+.team-welcome > p {
+  @apply mt-2.5 text-[14px] leading-[1.6] text-ink-muted;
 }
 
 .team-message-group {
@@ -450,6 +466,18 @@
 
 .team-member-face .viber-avatar {
   @apply size-10;
+}
+
+.team-chief-badge {
+  @apply inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-selected px-1.5 py-0.5 text-[10px] leading-none font-medium text-accent-amber;
+}
+
+.team-member-model {
+  @apply min-w-0 pl-[52px];
+}
+
+.team-member-model .select-trigger-chip {
+  @apply min-h-7 text-[12px] font-medium text-ink-secondary;
 }
 
 .team-member-dot {

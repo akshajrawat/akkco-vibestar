@@ -14,6 +14,12 @@ const participantIds = z
 
 export const TeamScopeSchema = z.object({ team_id: identity }).strict();
 
+export const teamMessagePageSize = 100;
+
+export const TeamDetailSchema = TeamScopeSchema.extend({
+  limit: z.number().int().min(1).max(10_000).default(teamMessagePageSize),
+});
+
 export const TeamSaveSchema = z
   .object({
     id: identity,
@@ -26,8 +32,13 @@ export const TeamSaveSchema = z
       .regex(new RegExp(`^data:(?:${teamLogoMimeTypes.join("|")});base64,[A-Za-z0-9+/]+={0,2}$`))
       .nullable()
       .default(null),
+    chief_id: identity.nullable().default(null),
   })
-  .strict();
+  .strict()
+  .refine(({ chief_id, participant_ids }) => !chief_id || participant_ids.includes(chief_id), {
+    path: ["chief_id"],
+    message: "The Chief of Staff must be a member of this team.",
+  });
 
 const TeamMentionSchema = z
   .object({
@@ -65,7 +76,7 @@ export const TeamSendSchema = TeamScopeSchema.extend({
   }
 });
 
-export const TeamCancelSchema = TeamScopeSchema.extend({ message_id: identity });
+export const TeamMessageScopeSchema = TeamScopeSchema.extend({ message_id: identity });
 
 export type TeamMention = z.output<typeof TeamMentionSchema>;
 export type TeamInput = z.output<typeof TeamSendSchema>;
@@ -77,6 +88,8 @@ export interface TeamSummary {
   name: string;
   description: string;
   logo: string | null;
+  /** Answers messages that mention nobody and assigns work to the other members. */
+  chief_id: string | null;
   created_at: string;
   updated_at: string;
   participants: { profile_id: string; name: string }[];
@@ -128,6 +141,10 @@ interface TeamEvent {
 export interface TeamDetail {
   team: TeamSummary;
   messages: TeamMessage[];
-  runs: TeamRun[];
+  has_more: boolean;
+}
+
+export interface TeamDiagnostics {
+  run: TeamRun | null;
   events: TeamEvent[];
 }

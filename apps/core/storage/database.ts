@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   baselineSchema,
   schemaVersion,
@@ -36,8 +37,9 @@ export class Database {
     suffix: string,
     label: string,
     verify?: (copy: BetterSqlite3.Database) => void,
+    current?: (copy: BetterSqlite3.Database) => boolean,
   ) => {
-    const backup = `${path}${suffix}`;
+    let backup = `${path}${suffix}`;
     const staged = `${backup}.partial`;
 
     const privateFile = async (file: string) => {
@@ -71,6 +73,7 @@ export class Database {
         }
 
         verify?.(copy);
+        return current?.(copy) ?? true;
       } finally {
         copy.close();
       }
@@ -86,9 +89,13 @@ export class Database {
 
     await removeStaged();
 
-    if (await privateFile(backup)) {
-      validate(backup);
-      return;
+    // A stale backup may hold the only copy of older data, so a fresh one gets its own name.
+    for (let copy = 2; await privateFile(backup); copy++) {
+      if (validate(backup)) {
+        return;
+      }
+
+      backup = `${path}${suffix}-${copy}`;
     }
 
     const file = await open(staged, "wx", 0o600);
@@ -103,7 +110,10 @@ export class Database {
         copy.close();
       }
 
-      validate(staged);
+      if (!validate(staged)) {
+        throw new AdeError("backup", `${label} data changed while it was being backed up.`);
+      }
+
       await rename(staged, backup);
     } finally {
       await removeStaged();
@@ -219,6 +229,13 @@ export class Database {
                   );
                 }
               },
+              (copy) =>
+                ["viber_team_members", "viber_team_handoffs"].every((table) => {
+                  const rows = (database: BetterSqlite3.Database) =>
+                    database.prepare(`SELECT * FROM ${table}`).all();
+
+                  return isDeepStrictEqual(rows(copy), rows(source));
+                }),
             );
           }
         }
@@ -396,6 +413,24 @@ export class Database {
             .get()
         ) {
           this.connection.exec("ALTER TABLE viber_teams ADD COLUMN logo TEXT");
+        }
+
+        if (
+          !this.connection
+            .prepare("SELECT 1 FROM pragma_table_info('viber_teams') WHERE name='chief_id'")
+            .get()
+        ) {
+          this.connection.exec("ALTER TABLE viber_teams ADD COLUMN chief_id TEXT");
+        }
+
+        if (
+          !this.connection
+            .prepare("SELECT 1 FROM pragma_table_info('viber_team_threads') WHERE name='omitted'")
+            .get()
+        ) {
+          this.connection.exec(
+            "ALTER TABLE viber_team_threads ADD COLUMN omitted TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(omitted))",
+          );
         }
 
         // The old handoff tables recorded private-chat snapshots and predefined membership.

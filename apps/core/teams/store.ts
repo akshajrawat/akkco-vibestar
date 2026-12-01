@@ -6,8 +6,21 @@ import { redact } from "../execution/runtime/process";
 import type { Database } from "../storage/database";
 import { ViberWorkspaceSchema, type AgentProfile, type ViberWorkspace } from "../vibers/contracts";
 import { threadConfiguration, ViberStore } from "../vibers/store";
-import type { TeamDetail, TeamInput, TeamMessage, TeamSaveInput, TeamSummary } from "./contracts";
-import { streamedTeamResponse } from "./context";
+import {
+  teamMessagePageSize,
+  type TeamDetail,
+  type TeamDiagnostics,
+  type TeamInput,
+  type TeamMessage,
+  type TeamSaveInput,
+  type TeamSummary,
+} from "./contracts";
+import {
+  streamedTeamResponse,
+  teamAssignments,
+  teamHandles,
+  type TeamRosterMember,
+} from "./context";
 
 type TeamRecord = Omit<TeamSummary, "participants" | "latest_message">;
 
@@ -33,11 +46,18 @@ type MessageRecord = Omit<TeamMessage, "mentions" | "activity"> & {
   published_order: number | null;
 };
 
+interface QueuedReply {
+  id: string;
+  profileId: string;
+  name: string;
+}
+
 interface TeamThread {
   thread_id: string;
   protocol: "acp" | "print" | null;
   configuration: string;
   received_through: number;
+  omitted: string;
   status: "ready" | "uncertain";
 }
 
@@ -51,13 +71,13 @@ export class TeamStore {
   list = () =>
     this.db
       .all<TeamRecord>(
-        "SELECT id,name,COALESCE(description,'') AS description,logo,created_at,updated_at FROM viber_teams ORDER BY updated_at DESC,rowid DESC",
+        "SELECT id,name,COALESCE(description,'') AS description,logo,chief_id,created_at,updated_at FROM viber_teams ORDER BY updated_at DESC,rowid DESC",
       )
       .map(this.summary);
 
   get = (id: string) => {
     const row = this.db.all<TeamRecord>(
-      "SELECT id,name,COALESCE(description,'') AS description,logo,created_at,updated_at FROM viber_teams WHERE id=?",
+      "SELECT id,name,COALESCE(description,'') AS description,logo,chief_id,created_at,updated_at FROM viber_teams WHERE id=?",
       id,
     )[0];
 
@@ -68,9 +88,8 @@ export class TeamStore {
     return this.summary(row);
   };
 
-  private summary = (row: TeamRecord): TeamSummary => ({
-    ...row,
-    participants: this.db.all<{ profile_id: string; name: string }>(
+  private summary = (row: TeamRecord): TeamSummary => {
+    const participants = this.db.all<{ profile_id: string; name: string }>(
       `SELECT p.profile_id,json_extract(r.data,'$.name') AS name
        FROM viber_team_participants p
        JOIN agent_profiles a ON a.id=p.profile_id
@@ -78,17 +97,24 @@ export class TeamStore {
        WHERE p.team_id=? AND p.profile_id NOT IN (SELECT profile_id FROM retired_viber_profiles)
        ORDER BY p.rowid`,
       row.id,
-    ),
-    latest_message:
-      this.db.all<NonNullable<TeamSummary["latest_message"]>>(
-        "SELECT substr(content,1,280) AS content,created_at,profile_id FROM viber_team_messages WHERE team_id=? AND published_order IS NOT NULL ORDER BY published_order DESC LIMIT 1",
-        row.id,
-      )[0] ?? null,
-  });
+    );
+
+    return {
+      ...row,
+      chief_id:
+        participants.find(({ profile_id }) => profile_id === row.chief_id)?.profile_id ?? null,
+      participants,
+      latest_message:
+        this.db.all<NonNullable<TeamSummary["latest_message"]>>(
+          "SELECT substr(content,1,280) AS content,created_at,profile_id FROM viber_team_messages WHERE team_id=? AND published_order IS NOT NULL ORDER BY published_order DESC LIMIT 1",
+          row.id,
+        )[0] ?? null,
+    };
+  };
 
   save = (input: TeamSaveInput) =>
     this.db.transaction(() => {
-      const { id, name, description, logo, participant_ids } = input;
+      const { id, name, description, logo, chief_id, participant_ids } = input;
       const timestamp = now();
       const selected = new Set(participant_ids);
 
@@ -103,13 +129,14 @@ export class TeamStore {
       this.assertProfiles(participant_ids);
 
       this.db.run(
-        `INSERT INTO viber_teams(id,name,description,logo,created_at,updated_at) VALUES(?,?,?,?,?,?)
+        `INSERT INTO viber_teams(id,name,description,logo,chief_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,
-           logo=excluded.logo,updated_at=excluded.updated_at`,
+           logo=excluded.logo,chief_id=excluded.chief_id,updated_at=excluded.updated_at`,
         id,
         name,
         description,
         logo,
+        chief_id,
         timestamp,
         timestamp,
       );
@@ -136,6 +163,14 @@ export class TeamStore {
 
       for (const profileId of existing) {
         if (!selected.has(profileId)) {
+          this.db.run(
+            `INSERT INTO viber_team_removals(id,team_id,profile_id,workspace)
+             SELECT json_extract(workspace,'$.id'),team_id,profile_id,workspace
+             FROM viber_team_participants WHERE team_id=? AND profile_id=?`,
+            id,
+            profileId,
+          );
+
           this.db.run(
             "DELETE FROM viber_team_participants WHERE team_id=? AND profile_id=?",
             id,
@@ -167,62 +202,75 @@ export class TeamStore {
       return { sender_name, content };
     }
 
-    const events = this.db.all<TeamDetail["events"][number]>(
-      "SELECT * FROM utility_events WHERE run_id=? ORDER BY id",
-      run_id,
-    );
-
-    return { sender_name, content: streamedTeamResponse(events).content };
+    return { sender_name, content: streamedTeamResponse(this.runEvents(run_id)).content };
   };
 
-  detail = (id: string): TeamDetail => {
-    const team = this.get(id);
-
-    const runs = this.db.all<TeamDetail["runs"][number]>(
-      "SELECT r.* FROM utility_runs r JOIN viber_team_messages m ON m.run_id=r.id WHERE m.team_id=? ORDER BY r.rowid",
-      id,
+  private runEvents = (runId: string) =>
+    this.db.all<TeamDiagnostics["events"][number]>(
+      "SELECT * FROM utility_events WHERE run_id=? ORDER BY id",
+      runId,
     );
 
-    const events = this.db.all<TeamDetail["events"][number]>(
-      "SELECT e.* FROM utility_events e JOIN viber_team_messages m ON m.run_id=e.run_id WHERE m.team_id=? ORDER BY e.id",
-      id,
-    );
-
-    const eventsByRun = new Map<string, TeamDetail["events"]>();
-    for (const event of events) {
-      const grouped = eventsByRun.get(event.run_id) ?? [];
-      grouped.push(event);
-      eventsByRun.set(event.run_id, grouped);
+  diagnostics = (teamId: string, messageId: string): TeamDiagnostics => {
+    const { run_id } = this.message(teamId, messageId);
+    if (!run_id) {
+      return { run: null, events: [] };
     }
 
-    const messages = this.db
+    const run = this.db.all<NonNullable<TeamDiagnostics["run"]>>(
+      "SELECT * FROM utility_runs WHERE id=?",
+      run_id,
+    )[0];
+
+    return { run, events: this.runEvents(run_id) };
+  };
+
+  detail = (id: string, limit = teamMessagePageSize): TeamDetail => {
+    const team = this.get(id);
+
+    const rows = this.db.all<MessageRecord>(
+      `SELECT * FROM viber_team_messages WHERE team_id=?
+       ORDER BY created_at DESC,published_order IS NULL DESC,published_order DESC,position DESC LIMIT ?`,
+      id,
+      limit + 1,
+    );
+
+    const has_more = rows.length > limit;
+    const page = rows.slice(0, limit).reverse();
+    const visible = new Set(page.map((message) => message.id));
+
+    // Active replies outside the page must stay visible so they can be cancelled.
+    const active = this.db
       .all<MessageRecord>(
-        "SELECT * FROM viber_team_messages WHERE team_id=? ORDER BY created_at,published_order IS NULL,published_order,position",
+        `SELECT * FROM viber_team_messages WHERE team_id=? AND status IN ('queued','running')
+         ORDER BY created_at,position`,
         id,
       )
-      .map(({ mentions, ...message }) => {
-        // Finished responses use the canonical runner output. Partial responses remain visible after a stop.
-        const stream =
-          message.run_id && !message.content
-            ? streamedTeamResponse(eventsByRun.get(message.run_id) ?? [])
-            : { content: "", activity: null };
+      .filter((message) => !visible.has(message.id));
 
-        return {
-          id: message.id,
-          profile_id: message.profile_id,
-          sender_name: message.sender_name,
-          content: message.content || stream.content,
-          created_at: message.created_at,
-          reply_to_id: message.reply_to_id,
-          mentions: JSON.parse(mentions) as TeamMessage["mentions"],
-          status: message.status,
-          run_id: message.run_id,
-          error: message.error,
-          activity: message.status === "running" ? stream.activity : null,
-        };
-      });
+    const messages = [...active, ...page].map(({ mentions, ...message }) => {
+      // Finished responses use the canonical runner output. Partial responses remain visible after a stop.
+      const stream =
+        message.run_id && !message.content
+          ? streamedTeamResponse(this.runEvents(message.run_id))
+          : { content: "", activity: null };
 
-    return { team, messages, runs, events };
+      return {
+        id: message.id,
+        profile_id: message.profile_id,
+        sender_name: message.sender_name,
+        content: message.content || stream.content,
+        created_at: message.created_at,
+        reply_to_id: message.reply_to_id,
+        mentions: JSON.parse(mentions) as TeamMessage["mentions"],
+        status: message.status,
+        run_id: message.run_id,
+        error: message.error,
+        activity: message.status === "running" ? stream.activity : null,
+      };
+    });
+
+    return { team, messages, has_more };
   };
 
   profile = (id: string) => {
@@ -263,7 +311,7 @@ export class TeamStore {
   submit = (input: TeamInput) =>
     this.db.transaction(() => {
       const { team_id, request_id, content, reply_to_id, mentions } = input;
-      this.get(team_id);
+      const { chief_id } = this.get(team_id);
       const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
 
       const previous = this.db.all<{ request_fingerprint: string | null }>(
@@ -298,7 +346,9 @@ export class TeamStore {
         throw new AdeError("invalid_input", "You can mention up to 8 team members.");
       }
 
-      const profiles = distinctIds.map((profileId) => {
+      const recipientIds = distinctIds.length || !chief_id ? distinctIds : [chief_id];
+
+      const profiles = recipientIds.map((profileId) => {
         const retired = this.db.all(
           "SELECT 1 FROM retired_viber_profiles WHERE profile_id=?",
           profileId,
@@ -331,45 +381,79 @@ export class TeamStore {
         this.nextPublication(),
       );
 
-      const replies = profiles.map((profile) => {
-        const id = randomUUID();
-
-        this.db.run(
-          "INSERT INTO viber_team_messages(id,team_id,profile_id,sender_name,content,reply_to_id,status,created_at) VALUES(?,?,?,?,'',?,'queued',?)",
-          id,
-          team_id,
-          profile.id,
-          profile.name,
-          request_id,
-          timestamp,
-        );
-
-        return { id, profileId: profile.id, name: profile.name };
-      });
-
+      const replies = this.queueReplies(team_id, request_id, profiles, timestamp);
       this.db.run("UPDATE viber_teams SET updated_at=? WHERE id=?", timestamp, team_id);
       return replies;
     });
 
+  private queueReplies = (
+    teamId: string,
+    sourceId: string,
+    profiles: Pick<AgentProfile, "id" | "name">[],
+    timestamp: string,
+  ) =>
+    profiles.map((profile): QueuedReply => {
+      const id = randomUUID();
+
+      this.db.run(
+        "INSERT INTO viber_team_messages(id,team_id,profile_id,sender_name,content,reply_to_id,status,created_at) VALUES(?,?,?,?,'',?,'queued',?)",
+        id,
+        teamId,
+        profile.id,
+        profile.name,
+        sourceId,
+        timestamp,
+      );
+
+      return { id, profileId: profile.id, name: profile.name };
+    });
+
+  /** Members the Chief of Staff may assign: everyone the user did not already address. */
+  roster = (teamId: string, chiefId: string, source: Pick<MessageRecord, "mentions">) => {
+    const addressed = new Set(
+      (JSON.parse(source.mentions) as TeamMessage["mentions"]).map(({ profile_id }) => profile_id),
+    );
+
+    const members = this.get(teamId).participants.map(({ profile_id }) => this.profile(profile_id));
+
+    return teamHandles(members).filter(({ id }) => id !== chiefId && !addressed.has(id));
+  };
+
   history = (
     teamId: string,
-    after: number,
+    thread: TeamThread | undefined,
     before: number,
     replyId: string | null,
-    sender: string | null,
-  ) =>
-    this.db.all<{ sender_name: string; content: string }>(
-      `SELECT sender_name,content FROM viber_team_messages
-       WHERE team_id=? AND published_order>? AND published_order<? AND id IS NOT ?
-         AND (? IS NULL OR profile_id IS NOT ?)
-       ORDER BY published_order DESC LIMIT 100`,
+    profileId: string,
+  ) => {
+    const sender = thread ? profileId : null;
+
+    const eligible = `FROM viber_team_messages
+       WHERE team_id=? AND published_order<? AND id IS NOT ?
+         AND ((published_order>? AND (? IS NULL OR profile_id IS NOT ?))
+           OR published_order IN (SELECT value FROM json_each(?)))
+       ORDER BY published_order DESC`;
+
+    const parameters = [
       teamId,
-      after,
       before,
       replyId,
+      thread?.received_through ?? 0,
       sender,
       sender,
-    );
+      thread?.omitted ?? "[]",
+    ];
+
+    return {
+      pending: this.db
+        .all<{ published_order: number }>(`SELECT published_order ${eligible}`, ...parameters)
+        .map(({ published_order }) => published_order),
+      recent: this.db.all<{ sender_name: string; content: string; published_order: number }>(
+        `SELECT sender_name,content,published_order ${eligible} LIMIT 100`,
+        ...parameters,
+      ),
+    };
+  };
 
   participants = (teamId?: string, profileId?: string) =>
     this.db.all<{ team_id: string; profile_id: string; workspace: string }>(
@@ -406,9 +490,30 @@ export class TeamStore {
       profileId,
     );
 
+  removals = (teamId?: string, profileId?: string) =>
+    this.db.all<{ id: string; team_id: string; profile_id: string; workspace: string }>(
+      "SELECT * FROM viber_team_removals WHERE (? IS NULL OR team_id=?) AND (? IS NULL OR profile_id=?)",
+      teamId ?? null,
+      teamId ?? null,
+      profileId ?? null,
+      profileId ?? null,
+    );
+
+  saveRemoval = (id: string, workspace: ViberWorkspace) =>
+    this.db.run(
+      "UPDATE viber_team_removals SET workspace=? WHERE id=?",
+      JSON.stringify(workspace),
+      id,
+    );
+
+  finishRemoval = (id: string) => this.db.run("DELETE FROM viber_team_removals WHERE id=?", id);
+
   markInvocation = (teamId: string, messageId: string) => {
     const result = this.db.run(
-      `UPDATE utility_runs SET execution=json_set(COALESCE(execution,'{}'),'$.invocation_started',1)
+      `UPDATE utility_runs SET execution=json_set(COALESCE(execution,'{}'),'$.invocation_started',1,
+         '$.workspace_id',(SELECT json_extract(p.workspace,'$.id') FROM viber_team_participants p
+           JOIN viber_team_messages m ON m.team_id=p.team_id AND m.profile_id=p.profile_id
+           WHERE m.run_id=utility_runs.id))
        WHERE id=(SELECT run_id FROM viber_team_messages WHERE team_id=? AND id=? AND status='running')`,
       teamId,
       messageId,
@@ -422,7 +527,10 @@ export class TeamStore {
   uncertainWrite = (teamId: string, profileId: string) => {
     const previous = this.db.all<Pick<TeamMessage, "id" | "status">>(
       `SELECT m.id,m.status FROM viber_team_messages m JOIN utility_runs r ON r.id=m.run_id
+       JOIN viber_team_participants p ON p.team_id=m.team_id AND p.profile_id=m.profile_id
        WHERE m.team_id=? AND m.profile_id=?
+         AND COALESCE(json_extract(r.execution,'$.workspace_id'),json_extract(p.workspace,'$.id'))
+           =json_extract(p.workspace,'$.id')
          AND (r.pid IS NOT NULL OR r.conversation_id IS NOT NULL
            OR json_extract(r.execution,'$.invocation_started')=1)
          AND json_extract(r.execution,'$.configuration.access')='workspace-write'
@@ -469,6 +577,7 @@ export class TeamStore {
     messageId: string,
     threadId: string,
     expected: TeamThread | undefined,
+    omitted: number[],
     protocol?: TeamThread["protocol"],
   ) => {
     const runId = this.message(teamId, messageId).run_id;
@@ -519,11 +628,11 @@ export class TeamStore {
     }
 
     this.db.run(
-      `INSERT INTO viber_team_threads(team_id,profile_id,provider,thread_id,protocol,configuration,received_through,status)
-       VALUES(?,?,?,?,?,?,?,'uncertain')
+      `INSERT INTO viber_team_threads(team_id,profile_id,provider,thread_id,protocol,configuration,received_through,omitted,status)
+       VALUES(?,?,?,?,?,?,?,?,'uncertain')
        ON CONFLICT(team_id,profile_id,provider) DO UPDATE SET thread_id=excluded.thread_id,
          protocol=excluded.protocol,configuration=excluded.configuration,
-         received_through=excluded.received_through,status='uncertain'`,
+         received_through=excluded.received_through,omitted=excluded.omitted,status='uncertain'`,
       teamId,
       profile.id,
       provider,
@@ -531,6 +640,7 @@ export class TeamStore {
       protocol ?? null,
       threadConfiguration(profile.execution, profile.instructions),
       expected?.received_through ?? 0,
+      JSON.stringify(omitted),
     );
   };
 
@@ -546,22 +656,36 @@ export class TeamStore {
     teamId: string,
     messageId: string,
     status: "completed" | "failed" | "cancelled" | "interrupted",
-    result?: { summary: string; profile: AgentProfile; receivedThrough: number },
+    result?: {
+      summary: string;
+      profile: AgentProfile;
+      receivedThrough: number;
+      roster?: TeamRosterMember[];
+    },
     error?: unknown,
   ) =>
-    this.db.transaction(() => {
+    this.db.transaction((): QueuedReply[] => {
       const message = this.message(teamId, messageId);
       if (message.status !== "running" && message.status !== "queued") {
-        return;
+        return [];
       }
 
       const timestamp = now();
+      const content = result ? redact(result.summary) : "";
+
+      const active = new Set(this.get(teamId).participants.map(({ profile_id }) => profile_id));
+
+      const mentions = teamAssignments(
+        content,
+        result?.roster?.filter(({ id }) => active.has(id)) ?? [],
+      );
 
       this.db.run(
-        `UPDATE viber_team_messages SET status=?,content=?,error=?,published_order=?,
+        `UPDATE viber_team_messages SET status=?,content=?,mentions=?,error=?,published_order=?,
          created_at=CASE WHEN ?='completed' THEN ? ELSE created_at END WHERE id=?`,
         status,
-        result ? redact(result.summary) : "",
+        content,
+        JSON.stringify(mentions),
         error ? redact(String(error)).slice(0, 32000) : null,
         result ? this.nextPublication() : null,
         status,
@@ -580,6 +704,10 @@ export class TeamStore {
 
         this.db.run("UPDATE viber_teams SET updated_at=? WHERE id=?", timestamp, teamId);
       }
+
+      const assigned = new Set(mentions.map(({ profile_id }) => profile_id));
+
+      return this.queueReplies(teamId, messageId, [...assigned].map(this.profile), timestamp);
     });
 
   delete = (teamId: string) =>

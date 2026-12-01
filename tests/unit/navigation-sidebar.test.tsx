@@ -120,6 +120,7 @@ it("hides an empty Teams section and exposes team actions on right-click", () =>
     name: "Draft Team",
     description: "",
     logo: null,
+    chief_id: null,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     participants: [],

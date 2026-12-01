@@ -170,17 +170,12 @@ it("runs each distinct team profile concurrently when slots allow", async () => 
     ],
   });
 
-  const running = await waitForTeam(
-    rpc,
-    team.id,
-    (detail) =>
-      responses(detail).every((message) => message.status === "running") &&
-      detail.runs.length === 2 &&
-      detail.runs.every((run) => run.status === "running"),
+  const running = await waitForTeam(rpc, team.id, (detail) =>
+    responses(detail).every((message) => message.status === "running"),
   );
 
   await expect.poll(() => provider.requests.length).toBe(2);
-  expect(new Set(running.runs.map((run) => run.status))).toEqual(new Set(["running"]));
+  expect(responses(running)).toHaveLength(2);
 
   for (const message of responses(running)) {
     await rpc.call("viber.team.cancel", { team_id: team.id, message_id: message.id });

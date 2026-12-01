@@ -4,9 +4,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { defaultAppearance } from "../../apps/core/vibers/appearance";
 import type { AgentProfile } from "../../apps/core/vibers/contracts";
+import type { ProviderDetection } from "../../apps/core/execution/providers/contracts";
 import type { TeamDetail, TeamMessage, TeamSummary } from "../../apps/core/teams/contracts";
 import { TeamChat } from "../../apps/desktop/features/teams/TeamChat";
+import { CreateViberDialog } from "../../apps/desktop/features/vibers/CreateViberDialog";
+import { ViberSchedules } from "../../apps/desktop/features/computer/ViberSchedules";
 import { splitTeamAttachments } from "../../apps/desktop/features/teams/team-utils";
+import { CreateTeamForm } from "../../apps/desktop/features/teams/CreateTeamForm";
+import { TeamMembersPanel } from "../../apps/desktop/features/teams/TeamMembersPanel";
 import { mockDialog } from "../helpers/dialog";
 import { testProfileIds, viberProfile } from "../helpers/viber-fixtures";
 
@@ -32,6 +37,7 @@ const summary: TeamSummary = {
   name: "Product Team",
   description: "Ship the release.",
   logo: null,
+  chief_id: null,
   created_at: "2026-01-01T09:00:00.000Z",
   updated_at: "2026-01-02T09:00:00.000Z",
   participants: [
@@ -72,8 +78,7 @@ const agentMessage: TeamMessage = {
 const detail: TeamDetail = {
   team: summary,
   messages: [userMessage, agentMessage],
-  runs: [],
-  events: [],
+  has_more: false,
 };
 
 const rpc = vi.fn();
@@ -321,24 +326,26 @@ it("opens the mention picker from the composer button", async () => {
 it("lists every member's schedules with their owner in the collapsible members panel", async () => {
   rpc.mockImplementation((method: string, params: { profile_id?: string }) =>
     Promise.resolve(
-      method !== "viber.schedule.list"
-        ? detail
-        : params.profile_id === reviewer.id
-          ? [
-              {
-                id: "schedule",
-                name: "Morning triage",
-                instructions: "Triage.",
-                task: { kind: "reminder" },
-                cadence: { kind: "interval", minutes: 30 },
-                timezone: "UTC",
-                error: null,
-                last_run_at: null,
-                next_run_at: null,
-                status: "paused",
-              },
-            ]
-          : [],
+      method === "providers.detect"
+        ? []
+        : method !== "viber.schedule.list"
+          ? detail
+          : params.profile_id === reviewer.id
+            ? [
+                {
+                  id: "schedule",
+                  name: "Morning triage",
+                  instructions: "Triage.",
+                  task: { kind: "reminder" },
+                  cadence: { kind: "interval", minutes: 30 },
+                  timezone: "UTC",
+                  error: null,
+                  last_run_at: null,
+                  next_run_at: null,
+                  status: "paused",
+                },
+              ]
+            : [],
     ),
   );
 
@@ -347,7 +354,150 @@ it("lists every member's schedules with their owner in the collapsible members p
   const schedule = (await screen.findByText("Morning triage")).closest("li")!;
   expect(schedule.textContent).toContain("Reviewer · Every 30 min");
 
+  const controlled = document.getElementById("team-members-panel");
+  expect(controlled).not.toBeNull();
+
   const toggle = screen.getByRole("button", { name: "Collapse schedules" });
   fireEvent.click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("loads earlier messages when the feed is bounded", async () => {
+  rpc.mockResolvedValue({ ...detail, has_more: true });
+  renderChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Load earlier messages" }));
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith("viber.team.get", { team_id: teamId, limit: 200 }),
+  );
+});
+
+it("hides schedules from a previous roster until the new roster loads", async () => {
+  rpc.mockImplementation((_method: string, { profile_id }: { profile_id: string }) =>
+    profile_id === planner.id
+      ? new Promise(() => {})
+      : Promise.resolve([
+          {
+            id: profile_id,
+            name: "Previous schedule",
+            instructions: "Check.",
+            task: { kind: "reminder" },
+            cadence: { kind: "interval", minutes: 30 },
+            timezone: "UTC",
+            error: null,
+            next_run_at: null,
+            status: "paused",
+          },
+        ]),
+  );
+
+  const view = render(<ViberSchedules profileIds={[reviewer.id]} revision={0} />);
+  await screen.findByText("Previous schedule");
+
+  view.rerender(<ViberSchedules profileIds={[reviewer.id]} revision={1} />);
+  expect(screen.queryByText("Previous schedule")).not.toBeNull();
+
+  view.rerender(<ViberSchedules profileIds={[planner.id]} revision={1} />);
+  expect(screen.queryByText("Previous schedule")).toBeNull();
+});
+
+it("confirms before discarding team edits and closes an unchanged form immediately", () => {
+  const close = vi.fn();
+
+  render(
+    <CreateViberDialog
+      profile={{ ...implementer, revision: 0 }}
+      profiles={[implementer, reviewer]}
+      close={close}
+      saved={() => {}}
+      initialTab="team"
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Close create team dialog" }));
+  expect(close).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(screen.getByPlaceholderText("Team name"), { target: { value: "Draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "Close create team dialog" }));
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Discard unsaved changes?")).not.toBeNull();
+});
+
+it("assigns a Chief of Staff and clears the choice when that member is removed", async () => {
+  rpc.mockResolvedValue(summary);
+
+  render(
+    <CreateTeamForm
+      team={{ ...summary, chief_id: reviewer.id }}
+      profiles={[implementer, reviewer, { ...planner, id: testProfileIds.implementer }]}
+      saved={() => {}}
+      close={() => {}}
+    />,
+  );
+
+  const save = async () => {
+    rpc.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Save Team" }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledOnce());
+    return (rpc.mock.calls[0][1] as { chief_id: string | null }).chief_id;
+  };
+
+  expect(await save()).toBe(reviewer.id);
+
+  const chief = screen.getByRole("combobox", { name: /Chief of Staff/ });
+  fireEvent.click(chief);
+  expect(screen.queryByRole("option", { name: /Planner/ })).toBeNull();
+  fireEvent.click(screen.getByRole("option", { name: /Implementer/ }));
+  expect(await save()).toBe(implementer.id);
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Planner" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Implementer" }));
+  expect(await save()).toBeNull();
+});
+
+it("marks the Chief of Staff and saves a member's model from the panel", async () => {
+  const providers: Partial<ProviderDetection>[] = [
+    {
+      provider: "codex",
+      connected: true,
+      models: [
+        {
+          id: "gpt-team",
+          label: "GPT Team",
+          supportedEfforts: ["high"],
+          isDefault: false,
+        },
+      ],
+    },
+  ];
+
+  rpc.mockImplementation((method: string) =>
+    Promise.resolve(method === "providers.detect" ? providers : []),
+  );
+
+  render(
+    <TeamMembersPanel
+      team={{ ...summary, chief_id: reviewer.id }}
+      profiles={[implementer, reviewer]}
+    />,
+  );
+
+  const chief = screen.getByText("Chief of Staff").closest("li")!;
+  expect(chief.textContent).toContain("Reviewer");
+
+  const model = within(screen.getByRole("group", { name: "Implementer model" }));
+  fireEvent.click(model.getByRole("combobox", { name: /Model/ }));
+  fireEvent.click(await screen.findByRole("option", { name: /Team/ }));
+  fireEvent.pointerDown(document.body);
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith("profile.save", {
+      expected_revision: implementer.revision,
+      profile: {
+        ...implementer,
+        revision: implementer.revision + 1,
+        execution: expect.objectContaining({ provider: "codex", model: "gpt-team" }),
+      },
+    }),
+  );
 });

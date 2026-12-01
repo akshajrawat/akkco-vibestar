@@ -25,6 +25,7 @@ import type { TeamSummary } from "../../core/teams/contracts";
 import { TeamAvatar } from "../features/teams/TeamAvatar";
 import { teamMessagePreview } from "../features/teams/team-utils";
 import { ViberProfileAvatar } from "../features/vibers/ViberAvatar";
+import { VibestarLogo } from "../features/vibers/VibestarLogo";
 import type { Snapshot, WorkspaceTool } from "../lib/types";
 
 interface NavigationSidebarProps {
@@ -283,7 +284,12 @@ export const NavigationSidebar = ({
       aria-label="Workspace navigation"
     >
       <div className="sidebar-brand-header flex items-center justify-between flex-[0_0_42px] pt-2 pb-1">
-        {!collapsed && <span className="sidebar-brand-title">Vibestar</span>}
+        {!collapsed && (
+          <span className="flex min-w-0 items-center gap-2">
+            <VibestarLogo className="size-7 shrink-0" />
+            <span className="sidebar-brand-title">Vibestar</span>
+          </span>
+        )}
         <button
           ref={toggleRef}
           type="button"

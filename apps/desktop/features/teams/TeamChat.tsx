@@ -10,7 +10,12 @@ import { ArrowLeft, Check, CircleUserRound, Copy, CornerUpLeft, Square, X } from
 
 import type { ComputerStatus } from "../../../core/computers/contracts";
 import type { AgentProfile } from "../../../core/vibers/contracts";
-import type { TeamDetail, TeamMessage, TeamSummary } from "../../../core/teams/contracts";
+import {
+  teamMessagePageSize,
+  type TeamDetail,
+  type TeamMessage,
+  type TeamSummary,
+} from "../../../core/teams/contracts";
 import { Button } from "../../components/ui/button";
 import { ResizeHandle } from "../../components/shared/ResizeHandle";
 import { errorMessage, rpc } from "../../lib/api";
@@ -23,6 +28,7 @@ import { RunError } from "../chat/RunError";
 import { ComputerPanel } from "../computer/ComputerPanel";
 import { ViberProfileAvatar } from "../vibers/ViberAvatar";
 import { TeamMembersPanel } from "./TeamMembersPanel";
+import { TeamWelcome } from "./TeamWelcome";
 import { useTeamDetail } from "./useTeams";
 import {
   markTeamMentions,
@@ -74,7 +80,8 @@ export const TeamChat = ({
   computerReset?: () => Promise<void>;
 }) => {
   const id = `team:${team.id}`;
-  const { detail, error, refresh } = useTeamDetail(team.id, revision);
+  const [messageLimit, setMessageLimit] = useState(teamMessagePageSize);
+  const { detail, error, refresh } = useTeamDetail(team.id, revision, messageLimit);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -88,6 +95,7 @@ export const TeamChat = ({
   const cancelling = useRef(false);
 
   const teamSummary = detail?.team ?? team;
+
   const activity = teamActivityStatus(detail);
 
   const activeMessages = useMemo(
@@ -485,17 +493,21 @@ export const TeamChat = ({
                   {error ? "" : "Opening team…"}
                 </p>
               ) : groups.length === 0 ? (
-                <div className="team-welcome">
-                  <h2>{teamSummary.name}</h2>
-                  {teamSummary.description && <p>{teamSummary.description}</p>}
-                  <p>
-                    {profiles.length > 0
-                      ? "Start the conversation, then mention Vibers with @ to bring them in."
-                      : "Start the conversation once you have created a Viber."}
-                  </p>
-                </div>
+                <TeamWelcome team={teamSummary} profiles={profiles} />
               ) : (
-                groups.map(renderMessage)
+                <>
+                  {detail.has_more && (
+                    <Button
+                      className="self-center"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setMessageLimit((limit) => limit + teamMessagePageSize)}
+                    >
+                      Load earlier messages
+                    </Button>
+                  )}
+                  {groups.map(renderMessage)}
+                </>
               )}
               {error && <RunError error={error} />}
               {actionError && <RunError error={actionError} />}
@@ -560,6 +572,7 @@ export const TeamChat = ({
               reverse
             />
             <div
+              id="team-members-panel"
               className="team-members-lane min-h-0 max-w-[70vw] shrink-0 border-l border-l-border-default"
               style={{ width: visibleMembersWidth }}
             >

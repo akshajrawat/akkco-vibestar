@@ -19,7 +19,7 @@ export const defaultTeamParticipantIds = [
 
 export const saveTeam = async (
   rpc: Rpc,
-  input: Partial<Pick<TeamSummary, "name" | "description" | "logo">> & {
+  input: Partial<Pick<TeamSummary, "name" | "description" | "logo" | "chief_id">> & {
     id?: string;
     participant_ids?: string[];
   } = {},
@@ -30,6 +30,7 @@ export const saveTeam = async (
     description: input.description ?? "",
     participant_ids: input.participant_ids ?? [...defaultTeamParticipantIds],
     logo: input.logo ?? null,
+    chief_id: input.chief_id ?? null,
   })) as TeamSummary;
 
 export const teamDetail = async (rpc: Rpc, teamId: string) =>

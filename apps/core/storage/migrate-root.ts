@@ -135,7 +135,9 @@ export const migrateDataRoot = async (source: string, target: string) => {
         db.all(
           `SELECT id FROM viber_sessions WHERE json_extract(workspace,'$.worktree_path')<>''
            UNION ALL
-           SELECT team_id FROM viber_team_participants WHERE json_extract(workspace,'$.worktree_path')<>''`,
+           SELECT team_id FROM viber_team_participants WHERE json_extract(workspace,'$.worktree_path')<>''
+           UNION ALL
+           SELECT team_id FROM viber_team_removals WHERE json_extract(workspace,'$.worktree_path')<>''`,
         ).length
       ) {
         throw new AdeError(

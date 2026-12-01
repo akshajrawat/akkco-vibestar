@@ -12,6 +12,9 @@ export class TeamTestProvider extends CodexProvider {
 
   aborted = false;
 
+  /** Replies used instead of the numbered default, in invocation order. */
+  readonly replies: string[] = [];
+
   private reply = 0;
 
   invocation = (request: AgentRunRequest) => {
@@ -22,6 +25,7 @@ export class TeamTestProvider extends CodexProvider {
     });
 
     const reply = ++this.reply;
+    const text = JSON.stringify(this.replies.shift() ?? `Team reply ${reply}.`);
     const thread = JSON.stringify(request.conversation?.threadId || request.runId);
 
     return {
@@ -44,7 +48,7 @@ export class TeamTestProvider extends CodexProvider {
       `
             : `
         console.log(JSON.stringify({type:'thread.started',thread_id:${thread}}));
-        console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Team reply ${reply}.'}}));
+        console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${text}}}));
         console.log(JSON.stringify({type:'turn.completed'}));
       `,
       ],

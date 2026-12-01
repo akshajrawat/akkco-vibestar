@@ -880,14 +880,13 @@ it("keeps the same expandable activity row as the provider starts", async () => 
   );
 
   const pending = await screen.findByText("Waiting for an execution slot…");
-  const activity = pending.closest("details")!;
-  expect(activity.querySelector("summary svg")).toBeTruthy();
-  activity.open = true;
+  const activity = pending.closest(".typing-bubble")!;
+  fireEvent.click(screen.getByRole("button", { name: "Show activity" }));
 
   view.rerender(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={1} />);
   const working = await screen.findByText("Working…");
-  expect(working.closest("details")).toBe(activity);
-  expect(activity.open).toBe(true);
+  expect(working.closest(".typing-bubble")).toBe(activity);
+  expect(activity.getAttribute("data-open")).toBe("true");
   expect(screen.getAllByRole("status")).toHaveLength(1);
 });
 

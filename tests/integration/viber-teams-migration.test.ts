@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
@@ -148,12 +148,21 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
     sqlite.close();
   }
 
-  const engine = await Engine.create(root);
+  const stalePath = `${path}.before-teams-draft`;
+  const live = new BetterSqlite3(path);
+  await live.backup(stalePath);
+  await chmod(stalePath, 0o600);
+  live.prepare("UPDATE viber_team_handoffs SET instruction='NEWER_INSTRUCTION'").run();
+  live.close();
 
-  const backupPath = `${path}.before-teams-draft`;
+  const engine = await Engine.create(root);
+  const backupPath = `${stalePath}-2`;
 
   try {
-    expect((await lstat(backupPath)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect((await lstat(backupPath)).mode & 0o777).toBe(0o600);
+    }
+
     const backup = new BetterSqlite3(backupPath, { readonly: true, fileMustExist: true });
     try {
       expect(backup.pragma("quick_check", { simple: true })).toBe("ok");
@@ -165,6 +174,12 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
       expect(backup.prepare("SELECT context_snapshot FROM viber_team_handoffs").all()).toEqual([
         { context_snapshot: "PRIVATE_HANDOFF_SENTINEL" },
       ]);
+
+      const stale = new BetterSqlite3(stalePath, { readonly: true, fileMustExist: true });
+      const instruction = "SELECT instruction FROM viber_team_handoffs";
+      expect(stale.prepare(instruction).pluck().get()).toBe("PRIVATE_HANDOFF_SENTINEL");
+      stale.close();
+      expect(backup.prepare(instruction).pluck().get()).toBe("NEWER_INSTRUCTION");
     } finally {
       backup.close();
     }
@@ -174,6 +189,7 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
     expect(tableNames(engine)).toEqual([
       "viber_team_messages",
       "viber_team_participants",
+      "viber_team_removals",
       "viber_team_threads",
       "viber_teams",
     ]);
@@ -190,6 +206,7 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
         name: "Draft Team",
         description: "Preserved description",
         logo: null,
+        chief_id: null,
         participants: [],
         latest_message: null,
       },
@@ -232,6 +249,7 @@ it("adds current team tables to a draft schema-0 database that has no team data"
     expect(tableNames(engine)).toEqual([
       "viber_team_messages",
       "viber_team_participants",
+      "viber_team_removals",
       "viber_team_threads",
       "viber_teams",
     ]);
@@ -248,6 +266,7 @@ it("adds current team tables to a draft schema-0 database that has no team data"
         description: "",
         participant_ids: [testProfileIds.implementer, testProfileIds.reviewer],
         logo: null,
+        chief_id: null,
       }),
     ).toMatchObject({
       id,

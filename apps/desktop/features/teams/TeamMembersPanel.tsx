@@ -1,11 +1,13 @@
 import { useId, useState } from "react";
-import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Crown } from "lucide-react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import type { TeamDetail, TeamSummary } from "../../../core/teams/contracts";
 import { ViberSchedules } from "../computer/ViberSchedules";
 import { ViberProfileAvatar } from "../vibers/ViberAvatar";
+import { TeamMemberModel } from "./TeamMemberModel";
 import {
+  chiefFirst,
   resolveTeamMembers,
   teamActivityStatus,
   teamMemberState,
@@ -26,19 +28,25 @@ export const TeamMembersPanel = ({
   onOpenMember,
 }: {
   detail?: TeamDetail;
-  team?: Pick<TeamSummary, "participants">;
+  team?: Pick<TeamSummary, "participants" | "chief_id">;
   profiles: AgentProfile[];
   revision?: number;
   onOpenMember?: (member: ResolvedTeamMember) => void;
 }) => {
   const [open, setOpen] = useState(true);
   const listId = useId();
-  const members = resolveTeamMembers(detail?.team ?? team ?? { participants: [] }, profiles);
+  const currentTeam = detail?.team ?? team;
+  const chiefId = currentTeam?.chief_id;
+
+  const members = chiefFirst(
+    resolveTeamMembers(currentTeam ?? { participants: [] }, profiles),
+    chiefId,
+  );
+
   const activity = teamActivityStatus(detail);
 
   return (
     <aside
-      id="team-members-panel"
       className="team-members-panel h-full min-h-0 overflow-auto bg-background p-3"
       aria-label="Team members"
     >
@@ -96,7 +104,15 @@ export const TeamMembersPanel = ({
                       />
                     </span>
                     <span className="grid min-w-0 flex-1">
-                      <strong className="truncate text-[14px] font-medium">{member.name}</strong>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <strong className="truncate text-[14px] font-medium">{member.name}</strong>
+                        {member.profile_id === chiefId && (
+                          <span className="team-chief-badge">
+                            <Crown size={11} aria-hidden="true" />
+                            Chief of Staff
+                          </span>
+                        )}
+                      </span>
                       <small className="team-member-status truncate text-[12px] text-ink-muted">
                         {teamMemberStateLabel[state]}
                         {member.profile?.description && ` · ${member.profile.description}`}
@@ -108,6 +124,7 @@ export const TeamMembersPanel = ({
                       className="team-member-open shrink-0 text-ink-muted"
                     />
                   </button>
+                  {member.profile && <TeamMemberModel profile={member.profile} />}
                 </li>
               );
             })}

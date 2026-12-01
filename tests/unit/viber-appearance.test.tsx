@@ -181,6 +181,8 @@ it("creates a Viber from colors, face parts and an accessory chosen on separate 
   fireEvent.click(region("Accessory").getByRole("button", { name: "Crown" }));
 
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New Viber" } });
+  fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Reviews code" } });
+  expect(screen.queryByLabelText("Instructions")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Create Viber" }));
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
 
@@ -189,6 +191,7 @@ it("creates a Viber from colors, face parts and an accessory chosen on separate 
     profile: {
       ...viberProfile,
       name: "New Viber",
+      description: "Reviews code",
       appearance: {
         version: 4,
         shape: "cat",

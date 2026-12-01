@@ -203,20 +203,16 @@
 }
 
 .sidebar-pinned {
-  @apply mb-1 flex flex-wrap justify-center gap-2 py-1;
+  @apply mb-1 flex justify-center gap-2 py-1;
 }
 
 .sidebar-pinned .sidebar-pinned-viber {
-  @apply flex-col justify-center gap-0.5 px-1.5 py-2 text-center text-xs;
+  @apply min-w-0 flex-col justify-center gap-0.5 px-1.5 py-2 text-center text-xs;
   flex: 0 0 calc((100% - 16px) / 3);
 }
 
 .sidebar-pinned:has(> :last-child:nth-child(2)) .sidebar-pinned-viber {
   flex-basis: calc((100% - 8px) / 2);
-}
-
-.sidebar-collapsed .sidebar-pinned .sidebar-pinned-viber {
-  flex-basis: 100%;
 }
 
 .sidebar-viber-menu {

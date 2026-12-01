@@ -15,7 +15,7 @@ import {
 import { Button } from "../../components/ui/button";
 import { rpc, errorMessage } from "../../lib/api";
 import { WorkspaceOverlay } from "../../components/ui/WorkspaceOverlay";
-import { CreateTeamForm } from "../teams/CreateTeamForm";
+import { CreateTeamForm, type TeamFormHandle } from "../teams/CreateTeamForm";
 import { AvatarBuilder } from "./AvatarBuilder";
 import { ViberAvatar } from "./ViberAvatar";
 import { DiscardChangesDialog } from "../../components/ui/DiscardChangesDialog";
@@ -45,6 +45,7 @@ export const CreateViberDialog = ({
   const [teamStarted, setTeamStarted] = useState(initialTab === "team");
   const teamTab = !editing && tab === "team";
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  const teamForm = useRef<TeamFormHandle>(null);
   const id = useId();
 
   const appearance = useMemo(
@@ -60,7 +61,7 @@ export const CreateViberDialog = ({
       return;
     }
 
-    if (JSON.stringify(draft) !== JSON.stringify(profile)) {
+    if (JSON.stringify(draft) !== JSON.stringify(profile) || teamForm.current?.hasChanges()) {
       setConfirmClose(true);
     } else {
       close();
@@ -177,6 +178,7 @@ export const CreateViberDialog = ({
           className={teamTab ? "contents" : "hidden"}
         >
           <CreateTeamForm
+            ref={teamForm}
             profiles={profiles}
             onPendingChange={setTeamSaving}
             close={requestClose}
@@ -266,30 +268,20 @@ export const CreateViberDialog = ({
                     <Shuffle size={14} aria-hidden="true" />
                     Random
                   </Button>
-                  {editing && (
-                    <>
-                      <label>
-                        Description
-                        <input
-                          value={draft.description ?? ""}
-                          maxLength={2000}
-                          onChange={(event) =>
-                            setDraft({ ...draft, description: event.currentTarget.value })
-                          }
-                        />
-                      </label>
-                      <label>
-                        Instructions
-                        <textarea
-                          value={draft.instructions}
-                          maxLength={32000}
-                          onChange={(event) =>
-                            setDraft({ ...draft, instructions: event.currentTarget.value })
-                          }
-                        />
-                      </label>
-                    </>
-                  )}
+                  <label>
+                    Description
+                    <textarea
+                      className="viber-description-input"
+                      placeholder="What this Viber is good at"
+                      value={draft.description ?? ""}
+                      maxLength={2000}
+                      rows={7}
+                      onChange={(event) => {
+                        const description = event.currentTarget.value;
+                        setDraft((current) => ({ ...current, description }));
+                      }}
+                    />
+                  </label>
                 </div>
               </div>
               <AvatarBuilder

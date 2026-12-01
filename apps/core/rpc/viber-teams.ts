@@ -1,6 +1,7 @@
 import { AdeError } from "../domain";
 import {
-  TeamCancelSchema,
+  TeamDetailSchema,
+  TeamMessageScopeSchema,
   TeamSaveSchema,
   TeamScopeSchema,
   TeamSendSchema,
@@ -10,6 +11,7 @@ import type { RpcServices } from "./services";
 export const viberTeamMethods = [
   "viber.team.list",
   "viber.team.get",
+  "viber.team.diagnostics",
   "viber.team.save",
   "viber.team.delete",
   "viber.team.send",
@@ -26,8 +28,15 @@ export const callViberTeams = async (
     case "viber.team.list":
       return teams.store.list();
 
-    case "viber.team.get":
-      return teams.store.detail(TeamScopeSchema.parse(raw).team_id);
+    case "viber.team.get": {
+      const { team_id, limit } = TeamDetailSchema.parse(raw);
+      return teams.store.detail(team_id, limit);
+    }
+
+    case "viber.team.diagnostics": {
+      const { team_id, message_id } = TeamMessageScopeSchema.parse(raw);
+      return teams.store.diagnostics(team_id, message_id);
+    }
 
     case "viber.team.save": {
       engine.assertAvailable();
@@ -45,7 +54,7 @@ export const callViberTeams = async (
       return teams.send(TeamSendSchema.parse(raw));
 
     case "viber.team.cancel": {
-      const { team_id, message_id } = TeamCancelSchema.parse(raw);
+      const { team_id, message_id } = TeamMessageScopeSchema.parse(raw);
       return teams.cancel(team_id, message_id);
     }
 

@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { Rpc } from "../../apps/core/rpc";
+import type { TeamDiagnostics } from "../../apps/core/teams/contracts";
 import { testProfileIds } from "../helpers/viber-fixtures";
 import { createFixtureEngine } from "../helpers/fixtures";
 import { TeamTestProvider } from "../helpers/team-provider";
@@ -81,8 +82,7 @@ it("creates a team with explicit members without dispatching a provider and keep
   const detail = await teamDetail(rpc, team.id);
   expect(detail.team).toEqual(team);
   expect(detail.messages).toEqual([]);
-  expect(detail.runs).toEqual([]);
-  expect(detail.events).toEqual([]);
+  expect(detail.has_more).toBe(false);
   expect(provider.requests).toEqual([]);
 
   expect(await rpc.call("viber.team.list", {})).toEqual([team]);
@@ -283,17 +283,19 @@ it("returns running message activity and streamed events before completion", asy
     mentions: [mention(content, "Implementer", implementer)],
   });
 
-  const running = await waitForTeam(
-    rpc,
-    team.id,
-    (detail) =>
-      responses(detail).some(
-        (message) => message.status === "running" && message.activity !== null,
-      ) && detail.events.length > 0,
+  const running = await waitForTeam(rpc, team.id, (detail) =>
+    responses(detail).some((message) => message.status === "running" && message.activity !== null),
   );
 
   expect(responses(running)[0].activity).toMatch(/typing|working/);
-  expect(running.runs.at(-1)?.status).toBe("running");
+
+  const diagnostics = (await rpc.call("viber.team.diagnostics", {
+    team_id: team.id,
+    message_id: responses(running)[0].id,
+  })) as TeamDiagnostics;
+
+  expect(diagnostics.run?.status).toBe("running");
+  expect(diagnostics.events.length).toBeGreaterThan(0);
 
   const assistant = responses(running)[0];
   await rpc.call("viber.team.cancel", { team_id: team.id, message_id: assistant.id });
@@ -617,4 +619,179 @@ it("publishes a completed provider reply during recovery exactly once", async ()
   rpc = new Rpc(engine);
 
   expect(await teamDetail(rpc, team.id)).toEqual(snapshot);
+});
+
+const mentionReviewer = (content: string) => ({
+  content,
+  mentions: [mention(content, "Reviewer", reviewer)],
+});
+
+const restart = async () => {
+  await rpc.close();
+  await engine.close();
+  provider = new TeamTestProvider();
+  engine = await createFixtureEngine(join(dir, "data"), () => provider);
+  rpc = new Rpc(engine);
+};
+
+it("commits membership before cleanup and finishes a failed removal after restart", async () => {
+  const team = await saveTeam(rpc);
+  await sendTeamMessage(rpc, team.id, mentionReviewer("@Reviewer create a workspace."));
+  await waitForResponses(rpc, team.id, 1);
+
+  const owner = dirname(engine.teams.store.workspace(team.id, reviewer).worktree_path);
+  await rename(owner, `${owner}-hidden`);
+  const roster = { id: team.id, participant_ids: [implementer, planner] };
+
+  await expect(saveTeam(rpc, roster)).rejects.toThrow(/team was saved/i);
+
+  expect(
+    (await teamDetail(rpc, team.id)).team.participants.map(({ profile_id }) => profile_id),
+  ).toEqual([implementer, planner]);
+
+  expect(engine.teams.store.removals(team.id)).toHaveLength(1);
+
+  await rename(`${owner}-hidden`, owner);
+  await restart();
+
+  expect(engine.teams.store.removals()).toEqual([]);
+  await expect(stat(owner)).rejects.toThrow("ENOENT");
+});
+
+it("rejects Viber deletion while its former team workspace is being removed", async () => {
+  const team = await saveTeam(rpc);
+  await sendTeamMessage(rpc, team.id, mentionReviewer("@Reviewer create a workspace."));
+  await waitForResponses(rpc, team.id, 1);
+
+  const saving = saveTeam(rpc, { id: team.id, participant_ids: [implementer, planner] });
+  const deleting = rpc.call("profile.delete", { profile_id: reviewer, confirmed: true });
+
+  await expect(deleting).rejects.toThrow(/active operations/i);
+  await saving;
+  expect(engine.teams.store.removals()).toEqual([]);
+
+  await rpc.call("profile.delete", { profile_id: reviewer, confirmed: true });
+});
+
+it("delivers history that did not fit the prompt on a later turn, including after recovery", async () => {
+  const team = await saveTeam(rpc);
+  await sendTeamMessage(rpc, team.id, mentionReviewer("@Reviewer start."));
+  await waitForResponses(rpc, team.id, 1);
+
+  for (let index = 0; index < 6; index++) {
+    await sendTeamMessage(rpc, team.id, { content: `BACKLOG_${index} ${"x".repeat(7900)}` });
+  }
+
+  await sendTeamMessage(rpc, team.id, mentionReviewer("@Reviewer continue."));
+  await waitForResponses(rpc, team.id, 2);
+
+  expect(provider.requests.at(-1)!.prompt).toContain("BACKLOG_5");
+  expect(provider.requests.at(-1)!.prompt).not.toContain("BACKLOG_0");
+
+  await restart();
+  await sendTeamMessage(rpc, team.id, mentionReviewer("@Reviewer catch up."));
+  await waitForResponses(rpc, team.id, 3);
+
+  const { prompt } = provider.requests.at(-1)!;
+  expect(prompt).toContain("BACKLOG_0");
+  expect(prompt).not.toContain("BACKLOG_5");
+
+  await sendTeamMessage(rpc, team.id, mentionReviewer("@Reviewer finish."));
+  await waitForResponses(rpc, team.id, 4);
+  expect(provider.requests.at(-1)!.prompt).not.toContain("BACKLOG_");
+});
+
+it("does not require write recovery for a member re-added with a new workspace", async () => {
+  const team = await saveTeam(rpc);
+  provider.mode = "fail";
+  await sendTeamMessage(rpc, team.id, mentionReviewer("@Reviewer fail."));
+  await waitForResponses(rpc, team.id, 1);
+
+  engine.db.run(
+    "UPDATE utility_runs SET execution=json_set(execution,'$.configuration.access','workspace-write')",
+  );
+
+  expect(engine.teams.store.uncertainWrite(team.id, reviewer)).toBeDefined();
+
+  await saveTeam(rpc, { id: team.id, participant_ids: [implementer, planner] });
+  await saveTeam(rpc, { id: team.id, participant_ids: [implementer, reviewer] });
+
+  expect(engine.teams.store.uncertainWrite(team.id, reviewer)).toBeUndefined();
+});
+
+it("bounds the routine message feed and loads earlier messages on request", async () => {
+  const team = await saveTeam(rpc);
+  for (let index = 0; index < 4; index++) {
+    await sendTeamMessage(rpc, team.id, { content: `Message ${index}` });
+  }
+
+  const load = (limit: number) => rpc.call("viber.team.get", { team_id: team.id, limit });
+
+  expect(await load(2)).toMatchObject({
+    has_more: true,
+    messages: [{ content: "Message 2" }, { content: "Message 3" }],
+  });
+
+  expect(await load(4)).toMatchObject({ has_more: false, messages: { length: 4 } });
+});
+
+it("wakes the Chief of Staff for an unaddressed message and dispatches its assignments once", async () => {
+  const team = await saveTeam(rpc, {
+    participant_ids: [implementer, reviewer, planner],
+    chief_id: planner,
+  });
+
+  expect(team.chief_id).toBe(planner);
+  const row = engine.vibers.listProfiles().find(({ id }) => id === reviewer)!;
+
+  await rpc.call("profile.save", {
+    profile: { ...row, description: "ROSTER_SENTINEL reviews", revision: row.revision + 1 },
+    expected_revision: row.revision,
+  });
+
+  // The assignee's own handle line must not cascade.
+  provider.replies.push("On it.\n@Reviewer check the release.", "@Implementer do something else.");
+  const sent = await sendTeamMessage(rpc, team.id, { content: "Ship the release" });
+  expect(responses(sent).map(({ profile_id }) => profile_id)).toEqual([planner]);
+
+  const settled = await waitForResponses(rpc, team.id, 2);
+  const [chief, assigned] = responses(settled);
+  expect(chief.mentions).toEqual([{ profile_id: reviewer, start: 7, end: 16 }]);
+
+  expect(assigned).toMatchObject({
+    profile_id: reviewer,
+    reply_to_id: chief.id,
+    status: "completed",
+    mentions: [],
+  });
+
+  expect(provider.requests).toHaveLength(2);
+  expect(provider.requests[0].prompt).toContain("ROSTER_SENTINEL reviews");
+  expect(provider.requests[0].prompt).not.toContain("Do not dispatch other Vibers");
+  expect(provider.requests[1].prompt).toContain("Chief of Staff:\nOn it.\n@Reviewer check");
+  expect(provider.requests[1].prompt).toContain("Ship the release");
+  expect(provider.requests[1].prompt).toContain("Do not dispatch other Vibers");
+});
+
+it("leaves the Chief of Staff asleep when another member is mentioned and drops a retired chief", async () => {
+  const team = await saveTeam(rpc, {
+    participant_ids: [implementer, reviewer, planner],
+    chief_id: planner,
+  });
+
+  const content = "@Reviewer check this";
+
+  await sendTeamMessage(rpc, team.id, {
+    content,
+    mentions: [mention(content, "Reviewer", reviewer)],
+  });
+
+  const settled = await waitForResponses(rpc, team.id, 1);
+  expect(responses(settled).map(({ profile_id }) => profile_id)).toEqual([reviewer]);
+
+  await rpc.call("profile.delete", { profile_id: planner, confirmed: true });
+  expect((await teamDetail(rpc, team.id)).team.chief_id).toBeNull();
+
+  const detail = await sendTeamMessage(rpc, team.id, { content: "Anyone there?" });
+  expect(responses(detail)).toHaveLength(1);
 });

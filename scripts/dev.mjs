@@ -54,7 +54,12 @@ const waitForDevServer = async () => {
   throw new Error(`Vite did not respond at ${url}`);
 };
 
-await waitForDevServer();
+try {
+  await waitForDevServer();
+} catch (error) {
+  vite.kill();
+  throw error;
+}
 
 let electron;
 let stopping = false;

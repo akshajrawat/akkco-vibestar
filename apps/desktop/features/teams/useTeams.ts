@@ -36,7 +36,7 @@ export const useTeams = (revision: number) => {
   return { teams, error, loaded, refresh };
 };
 
-export const useTeamDetail = (teamId: string | undefined, revision: number) => {
+export const useTeamDetail = (teamId: string | undefined, revision: number, limit: number) => {
   const [detail, setDetail] = useState<TeamDetail>();
   const [error, setError] = useState("");
   const loadDetail = useRef<() => Promise<void>>(null);
@@ -65,7 +65,7 @@ export const useTeamDetail = (teamId: string | undefined, revision: number) => {
       do {
         invalidated = false;
         try {
-          const next = await rpc<TeamDetail>("viber.team.get", { team_id: teamId });
+          const next = await rpc<TeamDetail>("viber.team.get", { team_id: teamId, limit });
           if (active) {
             setDetail(next);
             setError("");
@@ -99,7 +99,7 @@ export const useTeamDetail = (teamId: string | undefined, revision: number) => {
       loadDetail.current = null;
       void subscription.then((unsubscribe) => unsubscribe());
     };
-  }, [teamId]);
+  }, [teamId, limit]);
 
   useEffect(() => {
     if (revision !== lastRevision.current) {

@@ -211,6 +211,11 @@ export class Engine extends EventEmitter {
       );
 
       engine.db.recover();
+
+      await engine.teams.finishRemovals().catch((error: unknown) => {
+        console.error(`Could not finish removing a team workspace: ${String(error)}`);
+      });
+
       engine.memory.queueIndex();
       engine.schedules.start();
       return engine;

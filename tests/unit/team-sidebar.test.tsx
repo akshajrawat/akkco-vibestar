@@ -27,6 +27,7 @@ const team = (
   name,
   description,
   logo: null,
+  chief_id: null,
   created_at: "2026-01-01T09:00:00.000Z",
   updated_at: "2026-01-02T09:00:00.000Z",
   participants: [{ profile_id: builder.id, name: builder.name }],

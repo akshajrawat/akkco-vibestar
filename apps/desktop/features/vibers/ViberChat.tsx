@@ -320,6 +320,7 @@ export const ViberChat = ({
               <ViberGreeting name={profile.name} />
               {submitted && (
                 <AgentTimeline
+                  typing
                   runs={[]}
                   events={[]}
                   messages={[submitted]}

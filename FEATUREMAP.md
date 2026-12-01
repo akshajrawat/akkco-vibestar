@@ -13,7 +13,9 @@ sequenceDiagram
     Codex-->>Chat: Reply and tool activity
     Note over Chat: Tool activity shows only messages with text
     Note over Chat: Reasoning stays in one disclosure across invisible usage updates<br/>Visible tool activity starts a new reasoning group
-    Note over Chat: A streamed reply stays outside the collapsed Work Log when an empty thought arrives
+    Note over Chat: A live turn shows three bouncing dots<br/>Click to expand its activity, click again or outside to close
+    Note over Chat: A streamed reply stays outside the typing bubble when an empty thought arrives
+    Note over Chat: A finished turn keeps only the permanent reply
     User->>Chat: Switch to Antigravity and send
     Chat->>AGY: Negotiate ACP v1 initialize and create session
     AGY-->>Chat: Return session ID, set scoped mode and config
@@ -253,15 +255,25 @@ flowchart LR
     Members --> Team
     Team --> Send["Group message · multiple member mentions · reply"]
     Send --> History[("Shared message history")]
+    Create --> Chief["Optional Chief of Staff · crown badge"]
+    Send -- "nobody mentioned" --> Chief
+    Chief --> Roster["Roster · member names and descriptions"]
+    Roster -- "line starting with @member" --> Queue
     Queue["Each mentioned member · shared execution slots"] --> Runner["Existing agent runner"]
     Send --> Queue
+    History --> Feed["Latest messages · load earlier on request"]
+    Feed --> Team
     History --> Context["Team context · unseen messages · referenced reply"]
+    Context -. "messages that did not fit" .-> Backlog[("Pending for a later turn")]
+    Backlog --> Context
+    Create --> Removal["Removed member · membership saved first · workspace cleanup retried"]
     Context --> Runner
     Runner <--> Threads[("Provider threads per team and Viber")]
     Runner --> Response["Streamed response · reply to triggering message"]
     Response --> History
     Runner --> Activity["Header activity and member status"]
     Team --> Panel["Member panel · resizable · member opens Shared Computer"]
+    Panel --> Models["Model picker per member · used from the next reply"]
     Panel --> Schedules["Schedules dropdown · every member's schedules with owner"]
     Team --> Colors["Sender names and mentions in avatar colors · face added when colors match"]
 ```

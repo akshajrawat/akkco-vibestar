@@ -36,6 +36,11 @@ export const resolveTeamMembers = (
     };
   });
 
+export const chiefFirst = (members: ResolvedTeamMember[], chiefId?: string | null) => [
+  ...members.filter(({ profile_id }) => profile_id === chiefId),
+  ...members.filter(({ profile_id }) => profile_id !== chiefId),
+];
+
 const similarColors = (left: string, right: string) => {
   const distance = [1, 3, 5].reduce((sum, index) => {
     const channel = (color: string) => parseInt(color.slice(index, index + 2), 16);

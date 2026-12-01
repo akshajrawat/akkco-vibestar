@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { Check, ImagePlus, X } from "lucide-react";
+import { useImperativeHandle, useRef, useState, type Ref } from "react";
+import { Check, Crown, ImagePlus, X } from "lucide-react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import {
@@ -8,6 +8,7 @@ import {
   type TeamSummary,
 } from "../../../core/teams/contracts";
 import { Button } from "../../components/ui/button";
+import { Select } from "../../components/ui/Select";
 import { errorMessage, rpc } from "../../lib/api";
 import { ViberProfileAvatar } from "../vibers/ViberAvatar";
 import { TeamAvatar } from "./TeamAvatar";
@@ -20,13 +21,19 @@ const readLogo = (file: File) =>
     reader.readAsDataURL(file);
   });
 
+export interface TeamFormHandle {
+  hasChanges: () => boolean;
+}
+
 export const CreateTeamForm = ({
+  ref,
   team,
   profiles,
   saved,
   close,
   onPendingChange,
 }: {
+  ref?: Ref<TeamFormHandle>;
   team?: TeamSummary;
   profiles: AgentProfile[];
   saved: (team: TeamSummary) => void;
@@ -37,17 +44,31 @@ export const CreateTeamForm = ({
   const [description, setDescription] = useState(team?.description ?? "");
   const [logo, setLogo] = useState<string | null>(team?.logo ?? null);
 
-  const [selected, setSelected] = useState<string[]>(
+  const [initialMembers] = useState<string[]>(
     team?.participants
       .map(({ profile_id }) => profile_id)
       .filter((id) => profiles.some((profile) => profile.id === id)) ?? [],
   );
 
+  const [selected, setSelected] = useState(initialMembers);
+  const [chosenChief, setChosenChief] = useState(team?.chief_id ?? "");
+  const chief = selected.includes(chosenChief) ? chosenChief : "";
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [readingLogo, setReadingLogo] = useState(false);
   const logoInput = useRef<HTMLInputElement>(null);
   const logoGeneration = useRef(0);
+
+  useImperativeHandle(ref, () => ({
+    hasChanges: () =>
+      readingLogo ||
+      name !== (team?.name ?? "") ||
+      description !== (team?.description ?? "") ||
+      logo !== (team?.logo ?? null) ||
+      chief !== (team?.chief_id ?? "") ||
+      selected.length !== initialMembers.length ||
+      selected.some((id) => !initialMembers.includes(id)),
+  }));
 
   const invalidMembers = selected.length < 2 || selected.length > 8;
 
@@ -76,10 +97,10 @@ export const CreateTeamForm = ({
             description: description.trim(),
             participant_ids: selected,
             logo,
+            chief_id: chief || null,
           });
 
           saved(savedTeam);
-          close();
         } catch (reason) {
           setError(errorMessage(reason));
         } finally {
@@ -266,6 +287,37 @@ export const CreateTeamForm = ({
                 </div>
               )}
             </fieldset>
+
+            <div className="team-create-field grid gap-1.5">
+              <span className="text-[12px] text-ink-secondary">Chief of Staff</span>
+              <Select
+                label="Chief of Staff"
+                value={chief}
+                disabled={busy || selected.length === 0}
+                options={[
+                  { value: "", label: "None" },
+                  ...selected.flatMap((id) => {
+                    const profile = profiles.find((candidate) => candidate.id === id);
+
+                    return profile
+                      ? [
+                          {
+                            value: id,
+                            label: profile.name,
+                            description: profile.description,
+                            icon: <ViberProfileAvatar profile={profile} className="size-5" />,
+                          },
+                        ]
+                      : [];
+                  }),
+                ]}
+                onChange={setChosenChief}
+              />
+              <small className="flex items-center gap-1.5 text-[11px] font-normal text-ink-muted">
+                <Crown size={12} aria-hidden="true" />
+                Answers when nobody is mentioned and assigns Vibers by their descriptions.
+              </small>
+            </div>
           </div>
         </div>
 
