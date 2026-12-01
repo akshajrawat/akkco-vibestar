@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { defaultAppearance } from "../../apps/core/vibers/appearance";
 import type { AgentProfile } from "../../apps/core/vibers/contracts";
 import type { TeamDetail, TeamMessage, TeamSummary } from "../../apps/core/teams/contracts";
 import { TeamChat } from "../../apps/desktop/features/teams/TeamChat";
@@ -230,7 +231,9 @@ it("preserves newer draft text and a changed reply selection while a send is pen
   fireEvent.change(field, { target: { value: "Newer request" } });
   fireEvent.click(within(agent).getByRole("button", { name: "Reply to message" }));
 
-  resolveSend(detail);
+  await act(async () => {
+    resolveSend(detail);
+  });
 
   await waitFor(() => expect(field.value).toBe("Newer request"));
   expect(screen.getByText("Replying to Implementer")).not.toBeNull();
@@ -273,4 +276,78 @@ it("renders attachment-only messages without a no-response body", async () => {
   const message = await screen.findByLabelText("You message");
   expect(within(message).queryByText("No response")).toBeNull();
   expect(within(message).getByText("Notes")).not.toBeNull();
+});
+
+it("colors mentions by member and adds a face when members share a color", async () => {
+  const paint = (profile: AgentProfile, body: string): AgentProfile => ({
+    ...profile,
+    appearance: { ...defaultAppearance(), colors: { body } },
+  });
+
+  const draw = async (implementerColor: string) => {
+    const { unmount } = render(
+      <TeamChat
+        team={summary}
+        profiles={[paint(implementer, implementerColor), paint(reviewer, "#ffca58")]}
+        revision={0}
+      />,
+    );
+
+    const user = await screen.findByLabelText("You message");
+    const mention = user.querySelector<HTMLElement>(`a[href="mention:${reviewer.id}"]`)!;
+
+    const result = {
+      color: mention.style.getPropertyValue("--member-color"),
+      face: mention.querySelector(".viber-avatar") !== null,
+    };
+
+    unmount();
+    return result;
+  };
+
+  expect(await draw("#3797ea")).toEqual({ color: "#ffca58", face: false });
+  expect(await draw("#ffcb5a")).toEqual({ color: "#ffca58", face: true });
+});
+
+it("opens the mention picker from the composer button", async () => {
+  renderChat();
+
+  await screen.findByLabelText("You message");
+  fireEvent.click(screen.getByRole("button", { name: "Mention a Viber" }));
+
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+});
+
+it("lists every member's schedules with their owner in the collapsible members panel", async () => {
+  rpc.mockImplementation((method: string, params: { profile_id?: string }) =>
+    Promise.resolve(
+      method !== "viber.schedule.list"
+        ? detail
+        : params.profile_id === reviewer.id
+          ? [
+              {
+                id: "schedule",
+                name: "Morning triage",
+                instructions: "Triage.",
+                task: { kind: "reminder" },
+                cadence: { kind: "interval", minutes: 30 },
+                timezone: "UTC",
+                error: null,
+                last_run_at: null,
+                next_run_at: null,
+                status: "paused",
+              },
+            ]
+          : [],
+    ),
+  );
+
+  render(<TeamChat team={summary} profiles={[implementer, reviewer]} revision={0} membersOpen />);
+
+  const schedule = (await screen.findByText("Morning triage")).closest("li")!;
+  expect(schedule.textContent).toContain("Reviewer · Every 30 min");
+
+  const toggle = screen.getByRole("button", { name: "Collapse schedules" });
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
 });

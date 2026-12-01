@@ -21,7 +21,7 @@ const team = (members: AgentProfile[], logo: string | null = null) => ({
   participants: members.map((profile) => ({ profile_id: profile.id, name: profile.name })),
 });
 
-const faces = (container: HTMLElement) => container.querySelectorAll("canvas.viber-face").length;
+const faces = (container: HTMLElement) => container.querySelectorAll("svg.viber-avatar").length;
 
 it("falls back to a users icon without exposing an unnamed decoration", () => {
   const { container } = render(<TeamAvatar team={team([])} profiles={profiles} />);

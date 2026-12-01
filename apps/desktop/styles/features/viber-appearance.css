@@ -1,14 +1,13 @@
-.viber-face {
-  @apply block;
-  image-rendering: pixelated;
+.viber-avatar {
+  @apply block overflow-visible;
 }
 
 .avatar-categories {
-  @apply sticky top-0 z-10 grid grid-cols-3 gap-1 rounded-xl bg-surface-sidebar p-1;
+  @apply sticky top-0 z-10 mb-4 grid grid-cols-3 gap-1.5 rounded-2xl bg-surface-sidebar p-1.5;
 }
 
 .avatar-categories button {
-  @apply flex min-w-0 items-center justify-center gap-2 rounded-lg border-0 bg-transparent py-2 text-xs font-medium text-ink-secondary;
+  @apply flex min-w-0 items-center justify-center gap-2 rounded-xl border-0 bg-transparent py-2.5 text-xs font-medium text-ink-secondary;
 }
 
 .avatar-categories button:hover,
@@ -50,11 +49,7 @@
 }
 
 .avatar-options {
-  @apply grid grid-cols-[repeat(auto-fill,minmax(52px,1fr))] gap-1.5;
-}
-
-.avatar-part-group[aria-label="Eyes"] .avatar-options {
-  @apply grid-cols-[repeat(auto-fill,minmax(48px,1fr))];
+  @apply grid grid-cols-[repeat(auto-fill,minmax(68px,1fr))] gap-1.5;
 }
 
 .avatar-options > button {
@@ -69,8 +64,9 @@
   @apply ring-1 ring-inset ring-focus-ring;
 }
 
-.avatar-options .viber-face,
-.avatar-empty-option {
+.avatar-options .viber-avatar,
+.avatar-empty-option,
+.avatar-glyph {
   @apply size-8;
 }
 
@@ -78,8 +74,12 @@
   @apply grid-cols-4;
 }
 
-.avatar-shapes .viber-face {
+.avatar-shapes .viber-avatar {
   @apply size-12 max-w-full object-contain;
+}
+
+.avatar-color-details {
+  @apply flex flex-wrap gap-x-4 gap-y-1.5;
 }
 
 .avatar-empty-option {
@@ -115,7 +115,7 @@
 }
 
 .viber-create-overlay .viber-editor-heading {
-  @apply px-5 pt-3 pb-0;
+  @apply px-6 pt-4 pb-1;
 }
 
 .viber-create-overlay .viber-editor-heading h2 {
@@ -126,7 +126,7 @@
   @apply grid size-10 shrink-0 place-items-center rounded-xl;
 }
 
-.viber-editor-mascot > .viber-face {
+.viber-editor-mascot > .viber-avatar {
   @apply size-8;
 }
 
@@ -135,21 +135,17 @@
 }
 
 .viber-create-overlay .viber-editor-content {
-  @apply flex-1 overflow-y-auto px-5 pt-0 pb-3;
+  @apply flex-1 overflow-y-auto px-6 pt-2 pb-4;
   scrollbar-gutter: stable both-edges;
-  scroll-padding-top: 3rem;
+  scroll-padding-top: 4.5rem;
 }
 
 .viber-create-overlay .viber-editor-main {
-  @apply grid grid-cols-[minmax(160px,210px)_minmax(0,1fr)] items-start gap-4;
+  @apply grid grid-cols-[minmax(160px,220px)_minmax(0,1fr)] items-start gap-6;
 }
 
 .viber-profile-fields {
-  @apply sticky top-0 grid min-w-0 justify-items-center gap-3;
-}
-
-.viber-rename-overlay .viber-editor-main {
-  @apply block;
+  @apply sticky top-0 grid min-w-0 justify-items-center gap-4 pt-1;
 }
 
 @media (max-width: 680px), (max-height: 575px) {
@@ -165,19 +161,19 @@
 }
 
 .viber-create-overlay .viber-live-preview {
-  @apply mx-auto size-36 rounded-xl border border-border-strong bg-surface-sidebar;
+  @apply mx-auto grid size-40 place-items-center rounded-2xl border border-border-strong bg-[radial-gradient(circle_at_30%_20%,rgba(255,255,255,0.08),transparent_62%)] bg-surface-sidebar shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_12px_32px_rgba(0,0,0,0.28)];
 }
 
-.viber-create-overlay .viber-live-preview > .viber-face {
-  @apply size-32;
+.viber-create-overlay .viber-live-preview > .viber-avatar {
+  @apply size-36;
 }
 
 .viber-create-overlay .viber-identity-fields {
-  @apply w-[min(100%,360px)];
+  @apply w-[min(100%,360px)] gap-1.5;
 }
 
 .viber-create-overlay .viber-name-input {
-  @apply min-h-11 bg-transparent px-4 text-center text-[15px] font-semibold placeholder:text-ink-secondary focus:placeholder:text-transparent;
+  @apply min-h-12 rounded-xl bg-transparent px-4 text-center text-[16px] font-semibold placeholder:text-ink-secondary focus:placeholder:text-transparent;
 }
 
 .viber-create-overlay .avatar-builder {
@@ -201,8 +197,8 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .viber-face-animated {
-    animation: viber-float 3.2s steps(2, end) infinite alternate;
+  .viber-avatar-animated {
+    animation: viber-float 3.2s ease-in-out infinite alternate;
   }
 }
 
@@ -214,7 +210,7 @@
   @apply w-[min(100%,_480px)];
 }
 
-.viber-welcome-guide > .viber-face {
+.viber-welcome-guide > .viber-avatar {
   @apply size-32 m-[0_auto_18px];
 }
 
@@ -244,7 +240,32 @@
 }
 
 .viber-chat-page .timeline-content {
-  @apply flex flex-col gap-6;
+  @apply flex flex-col gap-5;
+}
+
+.viber-chat-page .chat-main:not(.chat-draft) .composer-lane {
+  background: linear-gradient(to bottom, transparent, black 24px);
+}
+
+/* Progress notes inside a turn recede so the answer is the only bubble. */
+.viber-chat-page .work-log .message-event {
+  @apply max-w-full bg-transparent px-0.5 py-0 text-ink-secondary;
+}
+
+.viber-chat-page .work-log .message-event > .agent-response {
+  @apply font-normal text-ink-secondary;
+}
+
+.viber-chat-page .work-log-entries > * + * {
+  @apply mt-2;
+}
+
+.viber-chat-page .work-log > summary {
+  @apply border-b-border-subtle pb-2 text-[13px];
+}
+
+.viber-chat-page .tool-event summary {
+  @apply text-[13px];
 }
 
 .viber-chat-page .event-timeline {
@@ -281,11 +302,11 @@
 .viber-chat-page .saved-assistant-message,
 .viber-chat-page .message-event,
 .viber-chat-page .agent-turn > .agent-response {
-  @apply w-fit max-w-[78%] px-[13px] py-2.5 [border:0] rounded-[20px] my-0;
+  @apply w-fit max-w-[78%] px-4 py-2.5 [border:0] rounded-[18px] my-0;
 }
 
 .viber-chat-page .user-message {
-  @apply ml-auto;
+  @apply ml-auto rounded-br-md;
   background-color: var(--viber-message-bg);
   color: var(--viber-message-ink);
 }
@@ -297,7 +318,7 @@
 .viber-chat-page .saved-assistant-message,
 .viber-chat-page .message-event,
 .viber-chat-page .agent-turn > .agent-response {
-  @apply mr-auto bg-[#222225];
+  @apply mr-auto rounded-bl-md bg-[#1c1c1f];
 }
 
 .viber-chat-page .agent-turn {
@@ -311,7 +332,7 @@
 .viber-chat-page .user-message p,
 .viber-chat-page :is(.saved-assistant-message, .message-event) > .agent-response,
 .viber-chat-page .agent-turn > .agent-response {
-  @apply text-[14px] font-medium leading-[1.55];
+  @apply text-[14px] font-normal leading-[1.6];
 }
 
 .viber-chat-page .saved-assistant-message {
@@ -471,8 +492,4 @@
   .viber-chat-page .agent-turn > .agent-response {
     @apply max-w-[88%];
   }
-}
-
-.workspace-overlay.viber-rename-overlay {
-  @apply h-auto w-[min(410px,calc(100vw_-_24px))];
 }

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { AgentExecutionSchema, WorkspaceAccessSchema } from "../execution/contracts";
-import { ViberAppearanceSchema } from "./appearance";
+import { StoredAppearanceSchema } from "./appearance";
 
 const identity = z.string().uuid();
 const instructions = z.string().max(32000);
@@ -29,7 +29,7 @@ export const AgentProfileSchema = z
     name: z.string().trim().min(1).max(100),
     instructions: instructions.default(DEFAULT_VIBER_INSTRUCTIONS),
     description: z.string().max(2000).optional(),
-    appearance: ViberAppearanceSchema.optional(),
+    appearance: StoredAppearanceSchema.optional(),
     execution: ViberExecutionSchema.default(DEFAULT_VIBER_EXECUTION),
     supported_access: z.array(WorkspaceAccessSchema).min(1).max(2).default(["workspace-write"]),
   })

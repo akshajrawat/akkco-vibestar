@@ -188,7 +188,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Open["Expanded dark sidebar · Search, Viber previews, workspace tools"] -->|Collapse or Ctrl+B| Rail["Collapsed dark sidebar · Search, 32 px pixel avatars, bottom Settings"]
+    Open["Expanded dark sidebar · Search, Viber previews, workspace tools"] -->|Collapse or Ctrl+B| Rail["Collapsed dark sidebar · Search, 32 px vector avatars, bottom Settings"]
     Rail -->|Expand or Ctrl+B| Open
     Rail -->|Search| Focus["Restore sidebar width and focus search"] --> Open
     Rail -->|Select avatar| Chat["Viber chat"]
@@ -200,18 +200,19 @@ flowchart LR
     Open -->|Settings| SettingsOverlay["Settings overlay"]
     Rail -->|Settings| SettingsOverlay
     SettingsOverlay -->|Click outside| CloseSettings["Save pending changes and close"]
-    Open -->|Create Viber| Create["Create Viber dialog · Live pixel avatar preview and name"]
-    Create --> Random["Random button below the Viber name · Refreshes the live pixel avatar"]
+    Open -->|Create Viber| Create["Create Viber dialog · Live avatar preview and name"]
+    Create --> Random["Random button below the Viber name · Refreshes the live avatar"]
     Create --> Avatar["Appearance tabs"]
-    Avatar --> Shapes["Shapes · Eight pixel silhouettes, swatches and custom color"]
-    Avatar --> Face["Face · Optional eyes and mouth with separate colors"]
-    Avatar --> Accessories["Accessories · Head, face, neck and extras with separate colors"]
-    Avatar -->|Save appearance| Views["Same pixel sprite in sidebar, chat header and profile"]
+    Avatar --> Shapes["Shapes · Blob, square, cloud, cat, flame, star, swatches and custom colors"]
+    Avatar --> Face["Face · Mood with optional eyes, mouth and brows"]
+    Avatar --> Accessories["Accessories · One optional accessory, none by default"]
+    Avatar -->|Save appearance| Views["Same vector avatar in sidebar, chat header and profile"]
     Create -->|Click outside| CloseCreate{"Unsaved changes?"}
     CloseCreate -->|No| Open
     CloseCreate -->|Yes| Discard["Discard changes or keep editing"]
+    Palette["Command palette"] -->|Avatar System| Showcase["Avatar showcase · Two heroes, mascot family, design system"]
     Open -->|Right click| Actions["Pin, rename, edit or delete"]
-    Actions -->|Edit| Edit["Edit Viber dialog · Profile fields and live pixel avatar preview"] --> Avatar
+    Actions -->|Edit| Edit["Edit Viber dialog · Profile fields and live avatar preview"] --> Avatar
     Actions -->|Pin| Pinned["Pinned avatars below search"]
     Actions -->|Delete| DeleteConfirmation["Compact, centered delete confirmation · Cancel or Delete Viber"]
     Pinned -->|Select avatar| Chat
@@ -247,7 +248,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Sidebar["Sidebar · Pinned Vibers / Vibers / Teams"] --> Team["Team chat"]
+    Sidebar["Sidebar · Pinned Vibers / Vibers / Teams · right-click Pin / Edit / Delete"] --> Team["Team chat"]
     Create["Create / Edit Team"] --> Members["Select 2–8 active Vibers"]
     Members --> Team
     Team --> Send["Group message · multiple member mentions · reply"]
@@ -260,5 +261,7 @@ flowchart LR
     Runner --> Response["Streamed response · reply to triggering message"]
     Response --> History
     Runner --> Activity["Header activity and member status"]
-    Team --> Panel["Member panel · Edit Team · expandable Computer panel"]
+    Team --> Panel["Member panel · resizable · member opens Shared Computer"]
+    Panel --> Schedules["Schedules dropdown · every member's schedules with owner"]
+    Team --> Colors["Sender names and mentions in avatar colors · face added when colors match"]
 ```

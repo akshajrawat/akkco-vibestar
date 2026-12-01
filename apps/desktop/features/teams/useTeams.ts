@@ -108,5 +108,5 @@ export const useTeamDetail = (teamId: string | undefined, revision: number) => {
     }
   }, [revision, refresh]);
 
-  return { detail, error, refresh, apply: setDetail };
+  return { detail, error, refresh };
 };

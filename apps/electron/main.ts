@@ -280,6 +280,7 @@ const main = async () => {
     minHeight: 540,
     frame: false,
     autoHideMenuBar: true,
+    show: false,
     backgroundColor: "#0b0b0b",
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
@@ -288,6 +289,33 @@ const main = async () => {
       sandbox: true,
     },
   });
+
+  const reveal = () => {
+    if (window && !window.isDestroyed() && !window.isVisible()) {
+      window.show();
+    }
+  };
+
+  window.once("ready-to-show", reveal);
+  window.webContents.once("did-finish-load", reveal);
+
+  if (!app.isPackaged) {
+    window.webContents.on("console-message", (details) => {
+      if (details.level === "error" || details.level === "warning") {
+        process.stderr.write(`[renderer:${details.level}] ${details.message}\n`);
+      }
+    });
+
+    window.webContents.on("render-process-gone", (_event, details) => {
+      process.stderr.write(`[renderer gone] ${details.reason} (${details.exitCode})\n`);
+    });
+
+    window.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+      if (isMainFrame) {
+        process.stderr.write(`[renderer load failed] ${code} ${description} ${url}\n`);
+      }
+    });
+  }
 
   const controls = configureWindowControls(window, isWslg);
 
@@ -337,6 +365,14 @@ const main = async () => {
   app.on("second-instance", () => {
     window?.show();
     window?.focus();
+
+    // A development window can outlive its Vite server. Reload so a fresh
+    // `npm run dev` never leaves a stale black window on screen.
+    if (!app.isPackaged && process.env.VIBESTAR_DEV_URL) {
+      void window?.loadURL(process.env.VIBESTAR_DEV_URL).catch((error) => {
+        process.stderr.write(`${error}\n`);
+      });
+    }
   });
 
   app.on("window-all-closed", () => app.quit());

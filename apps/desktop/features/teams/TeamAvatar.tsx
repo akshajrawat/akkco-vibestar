@@ -2,7 +2,7 @@ import { Users } from "lucide-react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import type { TeamSummary } from "../../../core/teams/contracts";
-import { ViberFace } from "../vibers/ViberFace";
+import { ViberProfileAvatar } from "../vibers/ViberAvatar";
 
 export const TeamAvatar = ({
   team,
@@ -37,18 +37,18 @@ export const TeamAvatar = ({
         </span>
       ) : count === 1 ? (
         <span className="team-avatar-single">
-          <ViberFace profile={members[0]} />
+          <ViberProfileAvatar profile={members[0]} />
         </span>
       ) : count === 2 ? (
         <span className="team-avatar-pair">
           {members.map((profile) => (
-            <ViberFace key={profile.id} profile={profile} />
+            <ViberProfileAvatar key={profile.id} profile={profile} />
           ))}
         </span>
       ) : (
         <span className="team-avatar-triangle">
           {members.slice(0, 3).map((profile) => (
-            <ViberFace key={profile.id} profile={profile} />
+            <ViberProfileAvatar key={profile.id} profile={profile} />
           ))}
           {overflow > 0 && <span className="team-avatar-overflow">+{overflow}</span>}
         </span>

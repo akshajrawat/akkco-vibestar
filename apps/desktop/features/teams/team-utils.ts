@@ -1,3 +1,4 @@
+import { appearanceAccent, resolveAppearance } from "../../../core/vibers/appearance";
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import type {
   TeamDetail,
@@ -34,6 +35,42 @@ export const resolveTeamMembers = (
       profile,
     };
   });
+
+const similarColors = (left: string, right: string) => {
+  const distance = [1, 3, 5].reduce((sum, index) => {
+    const channel = (color: string) => parseInt(color.slice(index, index + 2), 16);
+    return sum + (channel(left) - channel(right)) ** 2;
+  }, 0);
+
+  return distance < 48 ** 2;
+};
+
+/** Members keep their avatar color. Those sharing a lookalike color also need their face shown. */
+export const teamMemberColors = (members: ResolvedTeamMember[]) => {
+  const colors = members.flatMap(({ profile_id, profile }) =>
+    profile
+      ? [
+          {
+            profile_id,
+            profile,
+            color: appearanceAccent(resolveAppearance(profile.appearance, profile.id)),
+          },
+        ]
+      : [],
+  );
+
+  return new Map(
+    colors.map((member) => [
+      member.profile_id,
+      {
+        ...member,
+        shared: colors.some(
+          (other) => other !== member && similarColors(other.color, member.color),
+        ),
+      },
+    ]),
+  );
+};
 
 export const teamMessagePreview = (content: string, limit = 160) => {
   const plain = content

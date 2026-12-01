@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ImagePlus, X } from "lucide-react";
+import { Check, ImagePlus, X } from "lucide-react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import {
@@ -9,6 +9,8 @@ import {
 } from "../../../core/teams/contracts";
 import { Button } from "../../components/ui/button";
 import { errorMessage, rpc } from "../../lib/api";
+import { ViberProfileAvatar } from "../vibers/ViberAvatar";
+import { TeamAvatar } from "./TeamAvatar";
 
 const readLogo = (file: File) =>
   new Promise<string>((resolve, reject) => {
@@ -86,14 +88,21 @@ export const CreateTeamForm = ({
         }
       }}
     >
-      <div className="team-create-content flex min-h-0 flex-col gap-4 overflow-y-auto px-6 py-2">
-        <div className="team-logo-field flex items-center gap-3">
-          <span className="team-logo-preview grid size-16 shrink-0 place-items-center overflow-hidden rounded-2xl bg-surface-sidebar">
-            {logo ? <img src={logo} alt="" /> : <ImagePlus size={22} aria-hidden="true" />}
-          </span>
-          <div className="grid gap-1">
-            <span className="text-[12px] font-medium text-ink-secondary">Team image</span>
-            <div className="flex gap-2">
+      <div className="viber-editor-content min-h-0">
+        <div className="viber-editor-main">
+          <div className="viber-profile-fields">
+            <section className="viber-live-preview" aria-label="Team image preview">
+              <TeamAvatar
+                className="team-create-avatar"
+                profiles={profiles}
+                team={{
+                  name,
+                  logo,
+                  participants: selected.map((profile_id) => ({ profile_id, name: "" })),
+                }}
+              />
+            </section>
+            <div className="flex flex-wrap justify-center gap-1">
               <Button
                 type="button"
                 variant="secondary"
@@ -101,6 +110,7 @@ export const CreateTeamForm = ({
                 disabled={busy || readingLogo}
                 onClick={() => logoInput.current?.click()}
               >
+                <ImagePlus size={14} aria-hidden="true" />
                 Choose image
               </Button>
               {(logo || readingLogo) && (
@@ -122,133 +132,142 @@ export const CreateTeamForm = ({
                 </Button>
               )}
             </div>
-            <small className="text-[11px] text-ink-muted">
-              Optional. Saved locally with the team.
+            <small className="text-center text-[11px] text-ink-muted">
+              Optional. Members’ faces are used by default.
             </small>
+            <input
+              ref={logoInput}
+              className="sr-only"
+              type="file"
+              accept={teamLogoMimeTypes.join(",")}
+              aria-label="Team image"
+              disabled={busy}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+
+                if (!file) {
+                  return;
+                }
+
+                if (!teamLogoMimeTypes.includes(file.type)) {
+                  setError("Choose a PNG, JPEG, WebP, or GIF image.");
+                  return;
+                }
+
+                if (file.size > 1_000_000) {
+                  setError("Choose an image that is 1 MB or smaller.");
+                  return;
+                }
+
+                const generation = ++logoGeneration.current;
+                setReadingLogo(true);
+
+                void readLogo(file)
+                  .then((value) => {
+                    if (generation !== logoGeneration.current) {
+                      return;
+                    }
+
+                    if (!value.startsWith("data:image/")) {
+                      throw new Error("Could not read this image.");
+                    }
+
+                    if (value.length > teamLogoMaxLength) {
+                      setError("The encoded team image is too large. Choose a smaller image.");
+                      return;
+                    }
+
+                    setLogo(value);
+                    setError("");
+                  })
+                  .catch((reason) => {
+                    if (generation === logoGeneration.current) {
+                      setError(errorMessage(reason));
+                    }
+                  })
+                  .finally(() => {
+                    if (generation === logoGeneration.current) {
+                      setReadingLogo(false);
+                    }
+                  });
+              }}
+            />
           </div>
-          <input
-            ref={logoInput}
-            className="sr-only"
-            type="file"
-            accept={teamLogoMimeTypes.join(",")}
-            aria-label="Team image"
-            disabled={busy}
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = "";
 
-              if (!file) {
-                return;
-              }
+          <div className="grid min-w-0 gap-4">
+            <label className="team-create-field">
+              Name
+              <input
+                autoFocus
+                value={name}
+                maxLength={100}
+                required
+                placeholder="Team name"
+                disabled={busy}
+                onChange={(event) => setName(event.currentTarget.value)}
+              />
+            </label>
 
-              if (!teamLogoMimeTypes.includes(file.type)) {
-                setError("Choose a PNG, JPEG, WebP, or GIF image.");
-                return;
-              }
+            <label className="team-create-field">
+              Description
+              <textarea
+                className="resize-none"
+                value={description}
+                maxLength={2000}
+                rows={2}
+                placeholder="What this team works on"
+                disabled={busy}
+                onChange={(event) => setDescription(event.currentTarget.value)}
+              />
+            </label>
 
-              if (file.size > 1_000_000) {
-                setError("Choose an image that is 1 MB or smaller.");
-                return;
-              }
+            <fieldset className="m-0 min-w-0 border-0 p-0" disabled={busy}>
+              <legend className="mb-2 flex w-full items-baseline justify-between gap-2 p-0 text-[12px] font-medium text-ink-secondary">
+                Team members
+                <small className="text-[11px] font-normal text-ink-muted">
+                  {selected.length ? `${selected.length} of 8 selected` : "Select 2 to 8"}
+                </small>
+              </legend>
+              {profiles.length < 2 ? (
+                <p role="alert" className="error">
+                  Create at least two Vibers before forming a team.
+                </p>
+              ) : (
+                <div className="team-create-members">
+                  {profiles.map((profile) => {
+                    const checked = selected.includes(profile.id);
 
-              const generation = ++logoGeneration.current;
-              setReadingLogo(true);
+                    return (
+                      <label key={profile.id} className="team-create-member">
+                        <input
+                          className="sr-only"
+                          type="checkbox"
+                          checked={checked}
+                          disabled={busy || (!checked && selected.length >= 8)}
+                          onChange={(event) => {
+                            const nextChecked = event.currentTarget.checked;
 
-              void readLogo(file)
-                .then((value) => {
-                  if (generation !== logoGeneration.current) {
-                    return;
-                  }
-
-                  if (!value.startsWith("data:image/")) {
-                    throw new Error("Could not read this image.");
-                  }
-
-                  if (value.length > teamLogoMaxLength) {
-                    setError("The encoded team image is too large. Choose a smaller image.");
-                    return;
-                  }
-
-                  setLogo(value);
-                  setError("");
-                })
-                .catch((reason) => {
-                  if (generation === logoGeneration.current) {
-                    setError(errorMessage(reason));
-                  }
-                })
-                .finally(() => {
-                  if (generation === logoGeneration.current) {
-                    setReadingLogo(false);
-                  }
-                });
-            }}
-          />
+                            setSelected((current) =>
+                              nextChecked
+                                ? [...current, profile.id]
+                                : current.filter((id) => id !== profile.id),
+                            );
+                          }}
+                        />
+                        <ViberProfileAvatar profile={profile} />
+                        <span className="min-w-0 flex-1 truncate">{profile.name}</span>
+                        <span className="team-create-check" aria-hidden="true">
+                          {checked && <Check size={12} strokeWidth={3} />}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </fieldset>
+          </div>
         </div>
-
-        <label>
-          Name
-          <input
-            autoFocus
-            value={name}
-            maxLength={100}
-            required
-            placeholder="Team name"
-            disabled={busy}
-            onChange={(event) => setName(event.currentTarget.value)}
-          />
-        </label>
-
-        <label>
-          Description
-          <textarea
-            value={description}
-            maxLength={2000}
-            rows={4}
-            placeholder="What this team works on"
-            disabled={busy}
-            onChange={(event) => setDescription(event.currentTarget.value)}
-          />
-        </label>
-
-        <fieldset className="grid gap-2" disabled={busy}>
-          <legend className="text-[12px] font-medium text-ink-secondary">Team members</legend>
-          <small className="text-[11px] text-ink-muted">
-            Select 2 to 8 Vibers. Members can be mentioned in team chat.
-          </small>
-          {profiles.length < 2 ? (
-            <p role="alert" className="error">
-              Create at least two Vibers before forming a team.
-            </p>
-          ) : (
-            <div className="grid gap-1.5">
-              {profiles.map((profile) => {
-                const checked = selected.includes(profile.id);
-
-                return (
-                  <label
-                    key={profile.id}
-                    className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-surface-hover"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={busy || (!checked && selected.length >= 8)}
-                      onChange={(event) =>
-                        setSelected((current) =>
-                          event.currentTarget.checked
-                            ? [...current, profile.id]
-                            : current.filter((id) => id !== profile.id),
-                        )
-                      }
-                    />
-                    <span className="truncate text-[13px]">{profile.name}</span>
-                  </label>
-                );
-              })}
-            </div>
-          )}
-        </fieldset>
 
         {error && (
           <p role="alert" className="error">
@@ -257,7 +276,7 @@ export const CreateTeamForm = ({
         )}
       </div>
 
-      <footer className="flex shrink-0 justify-end gap-2.5 px-6 pb-5 pt-3">
+      <footer className="viber-editor-actions flex shrink-0 gap-2.5 px-6">
         <Button type="button" disabled={busy} onClick={close}>
           Cancel
         </Button>

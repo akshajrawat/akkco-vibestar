@@ -316,43 +316,14 @@ export class TeamStore {
 
       const timestamp = now();
       const redacted = redact(content);
-      let visibleContent = redacted;
-      let visibleMentions = mentions;
-
-      if (redacted !== content) {
-        let cursor = 0;
-        let visible = "";
-        const adjusted: TeamMessage["mentions"] = [];
-
-        for (const mention of mentions) {
-          if (mention.start < cursor) {
-            continue;
-          }
-
-          visible += redact(content.slice(cursor, mention.start));
-          const text = content.slice(mention.start, mention.end);
-          const rendered = redact(text);
-          const start = visible.length;
-          visible += rendered;
-
-          if (rendered === text) {
-            adjusted.push({ ...mention, start, end: start + text.length });
-          }
-
-          cursor = mention.end;
-        }
-
-        visible += redact(content.slice(cursor));
-        visibleContent = visible;
-        visibleMentions = adjusted;
-      }
+      const visibleMentions = redacted === content ? mentions : [];
 
       this.db.run(
         `INSERT INTO viber_team_messages(id,team_id,sender_name,content,reply_to_id,mentions,request_fingerprint,status,created_at,published_order)
          VALUES(?,?,'You',?,?,?,?,'completed',?,?)`,
         request_id,
         team_id,
-        visibleContent,
+        redacted,
         reply_to_id,
         JSON.stringify(visibleMentions),
         fingerprint,

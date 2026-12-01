@@ -140,12 +140,14 @@ export const App = () => {
   };
 
   const [newProfile, setNewProfile] = useState<AgentProfile>();
-  const [renameOnly, setRenameOnly] = useState(false);
   const [editingTeam, setEditingTeam] = useState<TeamSummary>();
   const [teamFormBusy, setTeamFormBusy] = useState(false);
   const [deleteProfile, setDeleteProfile] = useState<AgentProfile>();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [deleteTeam, setDeleteTeam] = useState<TeamSummary>();
+  const [deletingTeam, setDeletingTeam] = useState(false);
+  const [deleteTeamError, setDeleteTeamError] = useState("");
 
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => {
     try {
@@ -164,6 +166,23 @@ export const App = () => {
     localStorage.setItem("vibestar.pinnedVibers", JSON.stringify(unique));
   };
 
+  const [pinnedTeamIds, setPinnedTeamIds] = useState<string[]>(() => {
+    try {
+      const stored: unknown = JSON.parse(localStorage.getItem("vibestar.pinnedTeams") || "[]");
+      return Array.isArray(stored)
+        ? [...new Set(stored.filter((id): id is string => typeof id === "string"))].slice(0, 3)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const saveTeamPins = (next: string[]) => {
+    const unique = [...new Set(next)].slice(0, 3);
+    setPinnedTeamIds(unique);
+    localStorage.setItem("vibestar.pinnedTeams", JSON.stringify(unique));
+  };
+
   const confirmDelete = async (profile: AgentProfile) => {
     setDeleting(true);
     setDeleteError("");
@@ -171,6 +190,7 @@ export const App = () => {
       await rpc("profile.delete", { profile_id: profile.id, confirmed: true });
       savePins(pinnedIds.filter((id) => id !== profile.id));
       refreshProfiles();
+      refreshTeams();
       setDeleteProfile(undefined);
     } catch (reason) {
       setDeleteError(errorMessage(reason));
@@ -179,12 +199,31 @@ export const App = () => {
     }
   };
 
+  const confirmDeleteTeam = async (team: TeamSummary) => {
+    setDeletingTeam(true);
+    setDeleteTeamError("");
+    try {
+      await rpc("viber.team.delete", { team_id: team.id });
+      saveTeamPins(pinnedTeamIds.filter((id) => id !== team.id));
+      if (selectedTeam === team.id) {
+        setSelectedTeam("");
+        localStorage.removeItem("vibestar.activeTeam");
+        setMembersOpen(false);
+      }
+
+      refreshTeams();
+      setDeleteTeam(undefined);
+    } catch (reason) {
+      setDeleteTeamError(errorMessage(reason));
+    } finally {
+      setDeletingTeam(false);
+    }
+  };
+
   const createViber = () => {
     if (!snapshot) {
       return;
     }
-
-    setRenameOnly(false);
 
     setNewProfile({
       id: crypto.randomUUID(),
@@ -298,6 +337,7 @@ export const App = () => {
     : collapsedSidebarWidth;
 
   const maxComputerWidth = Math.max(340, Math.min(680, windowWidth - visibleSidebarWidth - 320));
+  const maxTeamMembersWidth = Math.max(320, Math.min(720, windowWidth - visibleSidebarWidth - 300));
 
   const visibleComputerWidth = Math.min(computerWidth, maxComputerWidth);
 
@@ -323,6 +363,7 @@ export const App = () => {
           selectedTeam={activeTeam?.id}
           selectTeam={openTeam}
           pinnedIds={pinnedIds}
+          pinnedTeamIds={pinnedTeamIds}
           onViberAction={(action, profile) => {
             if (action === "pin") {
               if (!pinnedIds.includes(profile.id) && pinnedIds.length >= 3) {
@@ -339,8 +380,26 @@ export const App = () => {
               setDeleteError("");
               setDeleteProfile(profile);
             } else {
-              setRenameOnly(action === "rename");
               setNewProfile(profile);
+            }
+          }}
+          onTeamAction={(action, team) => {
+            if (action === "pin") {
+              if (!pinnedTeamIds.includes(team.id) && pinnedTeamIds.length >= 3) {
+                notify.error("You can pin up to three Teams.", { id: "pinned-teams" });
+                return;
+              }
+
+              saveTeamPins(
+                pinnedTeamIds.includes(team.id)
+                  ? pinnedTeamIds.filter((id) => id !== team.id)
+                  : [...pinnedTeamIds, team.id],
+              );
+            } else if (action === "delete") {
+              setDeleteTeamError("");
+              setDeleteTeam(team);
+            } else {
+              setEditingTeam(team);
             }
           }}
           openTool={openTool}
@@ -398,8 +457,8 @@ export const App = () => {
                   profiles={profiles}
                   revision={revision}
                   membersOpen={membersOpen}
+                  membersMaxWidth={maxTeamMembersWidth}
                   onActivity={setTeamActivity}
-                  onEditTeam={() => setEditingTeam(activeTeam)}
                   computerSupported={computerSupported}
                   computerStatus={computer.status}
                   computerReset={computer.reset}
@@ -465,7 +524,6 @@ export const App = () => {
             key={newProfile.id}
             profile={newProfile}
             profiles={profiles}
-            renameOnly={renameOnly}
             close={() => {
               setNewProfile(undefined);
             }}
@@ -558,6 +616,40 @@ export const App = () => {
           </WorkspaceOverlay>
         )}
 
+        {deleteTeam && (
+          <WorkspaceOverlay
+            label="Delete Team"
+            className="viber-delete-overlay"
+            onClose={() => {
+              if (!deletingTeam) {
+                setDeleteTeam(undefined);
+              }
+            }}
+          >
+            <h2>Delete {deleteTeam.name}?</h2>
+            <p className="mt-2 text-ink-secondary">
+              This removes the team, its shared conversation, and its team workspace.
+            </p>
+            {deleteTeamError && (
+              <p className="error" role="alert">
+                {deleteTeamError}
+              </p>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <Button disabled={deletingTeam} onClick={() => setDeleteTeam(undefined)}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                busy={deletingTeam}
+                onClick={() => void confirmDeleteTeam(deleteTeam)}
+              >
+                Delete Team
+              </Button>
+            </div>
+          </WorkspaceOverlay>
+        )}
+
         {palette && (
           <CommandPalette
             close={() => setPalette(false)}
@@ -604,6 +696,12 @@ export const App = () => {
                 label: "AI Usage",
                 detail: "Token and runtime metrics",
                 run: () => openTool("Usage"),
+              },
+              {
+                id: "avatar-system",
+                label: "Avatar System",
+                detail: "Viber mascots and design system",
+                run: () => openTool("Avatar System"),
               },
               {
                 id: "settings",

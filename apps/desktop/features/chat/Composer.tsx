@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, LoaderCircle, Paperclip, Square, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ArrowUp, AtSign, LoaderCircle, Paperclip, Square, X } from "lucide-react";
 
 import { useTaskView, updateTaskView } from "../../lib/taskView";
 import { containDialogFocus } from "../../lib/keyboard";
@@ -16,6 +16,7 @@ interface ContextOption {
 export interface ComposerMentionOption {
   id: string;
   label: string;
+  color?: string;
   description?: string;
   icon?: ReactNode;
 }
@@ -232,7 +233,7 @@ export const Composer = ({
   sendLabel: string;
   onSend: () => void;
   stop?: () => void;
-  model: ReactNode;
+  model?: ReactNode;
   context: ContextOption[];
   mentions?: ComposerMentionOption[];
   allowSendWithStop?: boolean;
@@ -299,6 +300,34 @@ export const Composer = ({
       const field = textarea.current;
       field?.focus();
       field?.setSelectionRange(inserted.caret, inserted.caret);
+    });
+  };
+
+  const startMention = () => {
+    const field = textarea.current;
+    if (!field) {
+      return;
+    }
+
+    const { selectionStart, selectionEnd } = field;
+    const before = view.draft.slice(0, selectionStart);
+    const inserted = /\S$/.test(before) ? " @" : "@";
+    const next = before + inserted + view.draft.slice(selectionEnd);
+    const caret = selectionStart + inserted.length;
+
+    updateTaskView(id, {
+      draft: next,
+      draftMentions: adjustMentions(view.draftMentions, view.draft, next, {
+        start: selectionStart,
+        end: selectionEnd,
+      }),
+    });
+
+    syncMention(next, caret);
+
+    requestAnimationFrame(() => {
+      field.focus();
+      field.setSelectionRange(caret, caret);
     });
   };
 
@@ -519,6 +548,11 @@ export const Composer = ({
                 role="option"
                 aria-selected={index === mentionIndex}
                 className="composer-mention flex items-center gap-2.5 text-left"
+                style={
+                  candidate.color
+                    ? ({ "--member-color": candidate.color } as CSSProperties)
+                    : undefined
+                }
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setActiveMention(index)}
                 onClick={() => chooseMention(candidate)}
@@ -655,7 +689,22 @@ export const Composer = ({
         </div>
 
         <span className="flex-1 min-w-0" />
-        {compact ? <div className="composer-model">{model}</div> : model}
+        {compact ? model && <div className="composer-model">{model}</div> : model}
+        {mentions.length > 0 && (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="composer-mention-trigger"
+            aria-label="Mention a Viber"
+            title="Mention a Viber"
+            disabled={disabled || draftLocked}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={startMention}
+          >
+            <AtSign size={17} aria-hidden="true" />
+          </Button>
+        )}
         {stop && (
           <Button
             type="button"

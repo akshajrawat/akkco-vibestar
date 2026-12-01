@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, type ComponentProps, type ComponentType } from "react";
 
 import { MarkdownContent } from "../../components/ui/MarkdownContent";
 import { VerificationCheckSchema } from "../../../core/execution/providers/contracts";
@@ -74,12 +74,12 @@ export const AgentResponse = memo(
     text,
     structured = false,
     inline = false,
-    allowMentions = false,
+    MentionLink,
   }: {
     text: string;
     structured?: boolean;
     inline?: boolean;
-    allowMentions?: boolean;
+    MentionLink?: ComponentType<ComponentProps<"a">>;
   }) => {
     let fields: Record<string, unknown> | undefined;
     try {
@@ -113,7 +113,7 @@ export const AgentResponse = memo(
 
       return (
         <div className="agent-response text-[14px] leading-[1.7] wrap-anywhere markdown">
-          <MarkdownContent text={summary} allowMentions={allowMentions} />
+          <MarkdownContent text={summary} MentionLink={MentionLink} />
           {entries.length > 0 &&
             (inline ? (
               <div className="response-fields">{sections}</div>
@@ -134,7 +134,7 @@ export const AgentResponse = memo(
           className="agent-response text-[14px] leading-[1.7] wrap-anywhere markdown"
           aria-busy="true"
         >
-          <MarkdownContent text={partial} allowMentions={allowMentions} />
+          <MarkdownContent text={partial} MentionLink={MentionLink} />
         </div>
       );
     }
@@ -152,7 +152,7 @@ export const AgentResponse = memo(
 
     return (
       <div className="agent-response text-[14px] leading-[1.7] wrap-anywhere markdown">
-        <MarkdownContent text={text} allowMentions={allowMentions} />
+        <MarkdownContent text={text} MentionLink={MentionLink} />
       </div>
     );
   },

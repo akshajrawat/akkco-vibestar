@@ -141,6 +141,23 @@ it("stores ordinary team messages without dispatching any teammate", async () =>
   expect(provider.requests).toEqual([]);
 });
 
+it("stores whole-message redaction and drops mention offsets when redaction changes the text", async () => {
+  const team = await saveTeam(rpc, { name: "Secrets" });
+  const content = "@Implementer sk-abcdefghijklmnop";
+
+  const detail = await sendTeamMessage(rpc, team.id, {
+    content,
+    mentions: [mention(content, "Implementer", implementer)],
+  });
+
+  const user = userMessages(detail)[0];
+
+  expect(user.content).toBe("@Implementer [REDACTED]");
+  expect(user.mentions).toEqual([]);
+
+  await waitForResponses(rpc, team.id, 1);
+});
+
 it("dispatches one run per distinct structured mention, replies per agent and dedupes duplicate mentions", async () => {
   const team = await saveTeam(rpc, { name: "Review Loop" });
 

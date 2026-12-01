@@ -151,23 +151,24 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
   const engine = await Engine.create(root);
 
   const backupPath = `${path}.before-teams-draft`;
-  expect((await lstat(backupPath)).mode & 0o777).toBe(0o600);
-  const backup = new BetterSqlite3(backupPath, { readonly: true, fileMustExist: true });
-  try {
-    expect(backup.pragma("quick_check", { simple: true })).toBe("ok");
-
-    expect(backup.prepare("SELECT profile_id FROM viber_team_members").all()).toEqual([
-      { profile_id: viberProfile.id },
-    ]);
-
-    expect(backup.prepare("SELECT context_snapshot FROM viber_team_handoffs").all()).toEqual([
-      { context_snapshot: "PRIVATE_HANDOFF_SENTINEL" },
-    ]);
-  } finally {
-    backup.close();
-  }
 
   try {
+    expect((await lstat(backupPath)).mode & 0o777).toBe(0o600);
+    const backup = new BetterSqlite3(backupPath, { readonly: true, fileMustExist: true });
+    try {
+      expect(backup.pragma("quick_check", { simple: true })).toBe("ok");
+
+      expect(backup.prepare("SELECT profile_id FROM viber_team_members").all()).toEqual([
+        { profile_id: viberProfile.id },
+      ]);
+
+      expect(backup.prepare("SELECT context_snapshot FROM viber_team_handoffs").all()).toEqual([
+        { context_snapshot: "PRIVATE_HANDOFF_SENTINEL" },
+      ]);
+    } finally {
+      backup.close();
+    }
+
     expect(engine.db.all("SELECT version FROM schema_migrations")).toEqual([{ version: 0 }]);
 
     expect(tableNames(engine)).toEqual([

@@ -70,4 +70,4 @@ export interface Message {
 }
 
 export type { CoreEvent } from "../../core/domain";
-export type WorkspaceTool = "Repositories" | "Providers" | "Usage" | "Settings";
+export type WorkspaceTool = "Repositories" | "Providers" | "Usage" | "Settings" | "Avatar System";

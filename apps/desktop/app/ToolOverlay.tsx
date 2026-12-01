@@ -6,6 +6,7 @@ import { WorkspaceOverlay } from "../components/ui/WorkspaceOverlay";
 import { ProvidersPage } from "../features/providers/ProvidersPage";
 import { RepositoryPage } from "../features/repositories/RepositoryPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
+import { AvatarShowcase } from "../features/vibers/AvatarShowcase";
 import { UsageView } from "../features/usage/UsageView";
 
 export const ToolOverlay = ({
@@ -33,13 +34,18 @@ export const ToolOverlay = ({
   }
 
   return (
-    <WorkspaceOverlay label={tool} className="tool-overlay" onClose={close}>
+    <WorkspaceOverlay
+      label={tool}
+      className={`tool-overlay ${tool === "Avatar System" ? "avatar-showcase-overlay" : ""}`}
+      onClose={close}
+    >
       <header className="flex shrink-0 items-center justify-between gap-3 px-5 py-3">
         <h2 className="text-[15px] font-semibold">{tool}</h2>
         <Button size="icon" variant="ghost" aria-label={`Close ${tool}`} onClick={close}>
           <X size={17} aria-hidden="true" />
         </Button>
       </header>
+      {tool === "Avatar System" && <AvatarShowcase />}
       {tool === "Usage" && <UsageView />}
       {tool === "Providers" && <ProvidersPage />}
       {tool === "Repositories" &&

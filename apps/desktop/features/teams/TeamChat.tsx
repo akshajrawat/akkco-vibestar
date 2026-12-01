@@ -1,18 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, CornerUpLeft, Square, UserRound, X } from "lucide-react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+} from "react";
+import { ArrowLeft, Check, CircleUserRound, Copy, CornerUpLeft, Square, X } from "lucide-react";
 
 import type { ComputerStatus } from "../../../core/computers/contracts";
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import type { TeamDetail, TeamMessage, TeamSummary } from "../../../core/teams/contracts";
 import { Button } from "../../components/ui/button";
+import { ResizeHandle } from "../../components/shared/ResizeHandle";
 import { errorMessage, rpc } from "../../lib/api";
 import { getTaskView, updateTaskView } from "../../lib/taskView";
+import { usePaneSize } from "../../hooks/usePaneSize";
 import { AgentResponse } from "../chat/AgentResponse";
-import { AgentTimeline } from "../chat/AgentTimeline";
 import { ChatSurface } from "../chat/ChatSurface";
 import { Composer, composerContent, composerMentions } from "../chat/Composer";
 import { RunError } from "../chat/RunError";
-import { ViberFace } from "../vibers/ViberFace";
+import { ComputerPanel } from "../computer/ComputerPanel";
+import { ViberProfileAvatar } from "../vibers/ViberAvatar";
 import { TeamMembersPanel } from "./TeamMembersPanel";
 import { useTeamDetail } from "./useTeams";
 import {
@@ -20,7 +29,9 @@ import {
   resolveTeamMembers,
   splitTeamAttachments,
   teamActivityStatus,
+  teamMemberColors,
   teamMessagePreview,
+  type ResolvedTeamMember,
 } from "./team-utils";
 
 const messageTime = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
@@ -46,8 +57,8 @@ export const TeamChat = ({
   profiles,
   revision,
   membersOpen = false,
+  membersMaxWidth = 720,
   onActivity,
-  onEditTeam,
   computerSupported = false,
   computerStatus,
   computerReset,
@@ -56,20 +67,23 @@ export const TeamChat = ({
   profiles: AgentProfile[];
   revision: number;
   membersOpen?: boolean;
+  membersMaxWidth?: number;
   onActivity?: (activity?: string) => void;
-  onEditTeam?: () => void;
   computerSupported?: boolean;
   computerStatus?: ComputerStatus;
   computerReset?: () => Promise<void>;
 }) => {
   const id = `team:${team.id}`;
-  const { detail, error, refresh, apply } = useTeamDetail(team.id, revision);
+  const { detail, error, refresh } = useTeamDetail(team.id, revision);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [actionError, setActionError] = useState("");
   const [replyTo, setReplyTo] = useState<TeamMessage>();
   const [copied, setCopied] = useState<string>();
   const [highlighted, setHighlighted] = useState<string>();
+  const [openMember, setOpenMember] = useState<ResolvedTeamMember>();
+  const [membersWidth, setMembersWidth] = usePaneSize("teamMembersWidth", () => 400, 320, 720);
+  const visibleMembersWidth = Math.min(membersWidth, membersMaxWidth);
   const sendingRequest = useRef(false);
   const cancelling = useRef(false);
 
@@ -114,6 +128,12 @@ export const TeamChat = ({
   }, [activity, onActivity]);
 
   useEffect(() => {
+    if (!membersOpen) {
+      setOpenMember(undefined);
+    }
+  }, [membersOpen]);
+
+  useEffect(() => {
     if (!copied) {
       return;
     }
@@ -131,6 +151,41 @@ export const TeamChat = ({
     return () => clearTimeout(timer);
   }, [highlighted]);
 
+  const { participants } = teamSummary;
+
+  const memberColors = useMemo(
+    () => teamMemberColors(resolveTeamMembers({ participants }, profiles)),
+    [participants, profiles],
+  );
+
+  const colorStyle = (profileId: string | null) => {
+    const color = profileId && memberColors.get(profileId)?.color;
+    return color ? ({ "--member-color": color } as CSSProperties) : undefined;
+  };
+
+  const MentionLink = useMemo(() => {
+    const Link = ({ href, children }: ComponentProps<"a">) => {
+      if (!href?.startsWith("mention:")) {
+        return <a href={href}>{children}</a>;
+      }
+
+      const member = memberColors.get(href.slice("mention:".length));
+
+      return (
+        <a
+          href={href}
+          style={member && ({ "--member-color": member.color } as CSSProperties)}
+          onClick={(event) => event.preventDefault()}
+        >
+          {member?.shared && <ViberProfileAvatar profile={member.profile} />}
+          {children}
+        </a>
+      );
+    };
+
+    return Link;
+  }, [memberColors]);
+
   const mentionOptions = resolveTeamMembers(teamSummary, profiles).flatMap(
     ({ profile_id, profile, name }) =>
       profile
@@ -138,8 +193,9 @@ export const TeamChat = ({
             {
               id: profile_id,
               label: name,
+              color: memberColors.get(profile_id)?.color,
               description: profile.description || "Viber",
-              icon: <ViberFace profile={profile} className="size-6" />,
+              icon: <ViberProfileAvatar profile={profile} className="size-6" />,
             },
           ]
         : [],
@@ -184,7 +240,7 @@ export const TeamChat = ({
     setActionError("");
     updateTaskView(id, { messageRequest: request });
     try {
-      const next = await rpc<TeamDetail>("viber.team.send", {
+      await rpc<TeamDetail>("viber.team.send", {
         team_id: team.id,
         request_id: request.id,
         content,
@@ -218,7 +274,7 @@ export const TeamChat = ({
         updateTaskView(id, update);
       }
 
-      apply(next);
+      await refresh();
       setReplyTo((selected) => (selected?.id === submitted.replyId ? undefined : selected));
     } catch (reason) {
       setActionError(errorMessage(reason));
@@ -237,16 +293,11 @@ export const TeamChat = ({
     setStopping(true);
     setActionError("");
     try {
-      let latest: TeamDetail | undefined;
       for (const messageId of messageIds) {
-        latest = await rpc<TeamDetail>("viber.team.cancel", {
+        await rpc<TeamDetail>("viber.team.cancel", {
           team_id: team.id,
           message_id: messageId,
         });
-      }
-
-      if (latest) {
-        apply(latest);
       }
 
       await refresh();
@@ -271,28 +322,6 @@ export const TeamChat = ({
   const profileFor = (profileId: string | null) =>
     profileId ? profiles.find((profile) => profile.id === profileId) : undefined;
 
-  const renderRunActivity = (message: TeamMessage) => {
-    if (!message.run_id || !detail) {
-      return null;
-    }
-
-    const run = detail.runs.find((candidate) => candidate.id === message.run_id);
-
-    const events = detail.events.filter(
-      (event) => event.run_id === message.run_id && event.kind !== "message",
-    );
-
-    if (!run || events.length === 0) {
-      return null;
-    }
-
-    return (
-      <div className="team-run-activity">
-        <AgentTimeline runs={[{ ...run, output: null }]} events={events} />
-      </div>
-    );
-  };
-
   const renderMessage = ({ message, grouped }: { message: TeamMessage; grouped: boolean }) => {
     const profile = profileFor(message.profile_id);
     const reply = message.reply_to_id ? messagesById.get(message.reply_to_id) : undefined;
@@ -310,22 +339,41 @@ export const TeamChat = ({
         data-state={message.status}
         aria-label={`${message.sender_name} message`}
       >
+        {message.reply_to_id && (
+          <button
+            type="button"
+            className="team-reply-preview"
+            aria-label={`Reply to ${reply?.sender_name ?? "an earlier message"}`}
+            onClick={() => scrollToMessage(message.reply_to_id!)}
+          >
+            <strong style={colorStyle(reply?.profile_id ?? null)}>
+              {reply?.sender_name ?? "Earlier message"}
+            </strong>
+            <span aria-hidden="true">—</span>
+            <small>
+              {reply
+                ? teamMessagePreview(reply.content, 160) || "Message unavailable"
+                : "Message unavailable"}
+            </small>
+          </button>
+        )}
+
         <span className="team-message-avatar" aria-hidden="true">
           {profile ? (
-            <ViberFace profile={profile} />
+            <ViberProfileAvatar profile={profile} />
           ) : message.profile_id ? (
             <span className="team-message-initial">
               {message.sender_name.slice(0, 1).toUpperCase()}
             </span>
           ) : (
-            <UserRound size={17} />
+            <CircleUserRound size={27} strokeWidth={1.6} />
           )}
         </span>
 
         <div className="team-message-main">
           {!grouped && (
             <header className="team-message-heading">
-              <strong>{message.sender_name}</strong>
+              <strong style={colorStyle(message.profile_id)}>{message.sender_name}</strong>
               <time
                 dateTime={message.created_at}
                 title={new Date(message.created_at).toLocaleString()}
@@ -335,35 +383,12 @@ export const TeamChat = ({
             </header>
           )}
 
-          {message.reply_to_id && (
-            <button
-              type="button"
-              className="team-reply-preview"
-              aria-label={`Reply to ${reply?.sender_name ?? "an earlier message"}`}
-              onClick={() => scrollToMessage(message.reply_to_id!)}
-            >
-              <CornerUpLeft size={13} aria-hidden="true" />
-              <span className="min-w-0">
-                <strong>{reply?.sender_name ?? "Earlier message"}</strong>
-                <small>
-                  {reply
-                    ? teamMessagePreview(reply.content, 120) || "Message unavailable"
-                    : "Message unavailable"}
-                </small>
-              </span>
-            </button>
-          )}
-
-          <div
-            className="team-message-body"
-            onClick={(event) => {
-              if ((event.target as HTMLElement).closest('a[href^="mention:"]')) {
-                event.preventDefault();
-              }
-            }}
-          >
+          <div className="team-message-body">
             {marked.trim() ? (
-              <AgentResponse text={marked} allowMentions={message.mentions.length > 0} />
+              <AgentResponse
+                text={marked}
+                MentionLink={message.mentions.length > 0 ? MentionLink : undefined}
+              />
             ) : message.status === "running" ? (
               <span
                 className="working-shimmer inline-block text-ink-secondary animate-[working-shine_2s_linear_infinite] [@media(prefers-reduced-motion:reduce)]:animate-[none]"
@@ -398,8 +423,6 @@ export const TeamChat = ({
           )}
 
           {failed && <RunError error={message.error || "This team response failed."} />}
-
-          {renderRunActivity(message)}
 
           <div className="team-message-actions">
             <Button
@@ -451,7 +474,7 @@ export const TeamChat = ({
       className="viber-chat-page team-chat-page flex flex-1 flex-col min-h-0 min-w-[260px] chat-workspace"
       aria-label={`Team ${teamSummary.name}`}
     >
-      <div className="flex flex-1 min-h-0">
+      <div className="flex flex-1 min-h-0 min-w-0">
         <ChatSurface
           id={id}
           revision={revision}
@@ -501,11 +524,7 @@ export const TeamChat = ({
                 compact
                 id={id}
                 label={`Message ${teamSummary.name}`}
-                placeholder={
-                  profiles.length > 0
-                    ? "Message the team. Use @ to mention a Viber…"
-                    : "Message the team…"
-                }
+                placeholder={`Message ${teamSummary.name}…`}
                 sendLabel="Send message"
                 onSend={() => void send()}
                 context={[
@@ -524,14 +543,6 @@ export const TeamChat = ({
                     ? () => void cancelMessages(activeMessages.map((message) => message.id))
                     : undefined
                 }
-                model={
-                  <span
-                    className="text-[11px] text-ink-muted"
-                    title="Each Viber uses its own model"
-                  >
-                    Team
-                  </span>
-                }
                 hint="Messages and mentions are shared with the whole team."
               />
             </>
@@ -539,19 +550,57 @@ export const TeamChat = ({
         />
 
         {membersOpen && (
-          <div className="team-members-lane min-h-0 w-[280px] max-w-[45vw] shrink-0 border-l border-l-border-default">
-            <TeamMembersPanel
-              detail={detail}
-              team={teamSummary}
-              profiles={profiles}
-              onEditTeam={onEditTeam}
-              computer={{
-                supported: computerSupported,
-                status: computerStatus,
-                reset: computerReset,
-              }}
+          <>
+            <ResizeHandle
+              label="Resize team members panel"
+              value={visibleMembersWidth}
+              onChange={setMembersWidth}
+              min={320}
+              max={membersMaxWidth}
+              reverse
             />
-          </div>
+            <div
+              className="team-members-lane min-h-0 max-w-[70vw] shrink-0 border-l border-l-border-default"
+              style={{ width: visibleMembersWidth }}
+            >
+              {openMember ? (
+                <div className="flex h-full min-h-0 flex-col">
+                  <header className="flex shrink-0 items-center gap-2 border-b border-b-border-default px-3 py-2">
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      aria-label="Back to team members"
+                      title="Back to team members"
+                      onClick={() => setOpenMember(undefined)}
+                    >
+                      <ArrowLeft size={15} />
+                    </Button>
+                    <span className="min-w-0 truncate text-sm font-semibold">
+                      {openMember.name}
+                    </span>
+                  </header>
+                  <div className="min-h-0 flex-1 overflow-hidden">
+                    <ComputerPanel
+                      supported={computerSupported}
+                      status={computerStatus}
+                      reset={computerReset}
+                      profileId={openMember.profile_id}
+                      revision={revision}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <TeamMembersPanel
+                  revision={revision}
+                  detail={detail}
+                  team={teamSummary}
+                  profiles={profiles}
+                  onOpenMember={setOpenMember}
+                />
+              )}
+            </div>
+          </>
         )}
       </div>
     </section>

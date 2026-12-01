@@ -1,7 +1,11 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { Shuffle, Users, X } from "lucide-react";
 
-import { pixelAppearance, randomAppearance } from "../../../core/vibers/appearance";
+import {
+  avatarExpression,
+  randomAppearance,
+  resolveAppearance,
+} from "../../../core/vibers/appearance";
 import type { TeamSummary } from "../../../core/teams/contracts";
 import {
   AgentProfileSchema,
@@ -13,13 +17,12 @@ import { rpc, errorMessage } from "../../lib/api";
 import { WorkspaceOverlay } from "../../components/ui/WorkspaceOverlay";
 import { CreateTeamForm } from "../teams/CreateTeamForm";
 import { AvatarBuilder } from "./AvatarBuilder";
-import { ViberFace } from "./ViberFace";
+import { ViberAvatar } from "./ViberAvatar";
 import { DiscardChangesDialog } from "../../components/ui/DiscardChangesDialog";
 
 export const CreateViberDialog = ({
   profile,
   profiles,
-  renameOnly = false,
   close,
   saved,
   teamSaved,
@@ -27,7 +30,6 @@ export const CreateViberDialog = ({
 }: {
   profile: AgentProfile;
   profiles: AgentProfile[];
-  renameOnly?: boolean;
   close: () => void;
   saved: (profile: AgentProfile) => void;
   teamSaved?: (team: TeamSummary) => void;
@@ -35,20 +37,22 @@ export const CreateViberDialog = ({
 }) => {
   const editing = profile.revision > 0;
   const [tab, setTab] = useState<"viber" | "team">(initialTab);
-  const title = renameOnly ? "Rename Viber" : editing ? "Edit Viber" : "Create Viber";
+  const title = editing ? "Edit Viber" : "Create Viber";
   const [draft, setDraft] = useState(profile);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [teamSaving, setTeamSaving] = useState(false);
-  const teamTab = !editing && !renameOnly && tab === "team";
+  const [teamStarted, setTeamStarted] = useState(initialTab === "team");
+  const teamTab = !editing && tab === "team";
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const id = useId();
 
   const appearance = useMemo(
-    () => pixelAppearance(draft.appearance, profile.id),
+    () => resolveAppearance(draft.appearance, profile.id),
     [draft.appearance, profile.id],
   );
 
+  const expression = avatarExpression(appearance);
   const [confirmClose, setConfirmClose] = useState(false);
 
   const requestClose = () => {
@@ -68,18 +72,22 @@ export const CreateViberDialog = ({
       return;
     }
 
+    if (value === "team") {
+      setTeamStarted(true);
+    }
+
     setTab(value);
   };
 
   return (
     <WorkspaceOverlay
       label={teamTab ? "Create team profile" : editing ? title : "Create Viber profile"}
-      className={`viber-editor-overlay viber-create-overlay ${renameOnly ? "viber-rename-overlay" : ""}`}
+      className="viber-editor-overlay viber-create-overlay"
       onClose={requestClose}
       dismissOnBackdrop
     >
       <header className="viber-editor-heading flex min-h-13 items-center shrink-0 gap-3">
-        {!editing && !renameOnly && (
+        {!editing && (
           <div className="create-tabs" role="tablist" aria-label="Create">
             {(
               [
@@ -140,17 +148,15 @@ export const CreateViberDialog = ({
                     { transform: "translateY(-4px)" },
                     { transform: "translateY(0)" },
                   ],
-                  { duration: 360, easing: "steps(4, end)" },
+                  { duration: 360, easing: "ease-out" },
                 );
               }
             }}
           >
-            <ViberFace appearance={appearance} />
+            <ViberAvatar {...appearance} />
           </button>
         )}
-        <h2 className={!editing && !renameOnly ? "sr-only" : undefined}>
-          {teamTab ? "Create Team" : title}
-        </h2>
+        <h2 className={!editing ? "sr-only" : undefined}>{teamTab ? "Create Team" : title}</h2>
         <Button
           className="ml-auto"
           type="button"
@@ -163,12 +169,12 @@ export const CreateViberDialog = ({
           <X size={19} />
         </Button>
       </header>
-      {teamTab ? (
+      {teamStarted && (
         <div
           role="tabpanel"
           id={`${id}-panel-team`}
           aria-labelledby={`${id}-tab-team`}
-          className="contents"
+          className={teamTab ? "contents" : "hidden"}
         >
           <CreateTeamForm
             profiles={profiles}
@@ -180,7 +186,8 @@ export const CreateViberDialog = ({
             }}
           />
         </div>
-      ) : (
+      )}
+      {!teamTab && (
         <form
           role="tabpanel"
           id={`${id}-panel-viber`}
@@ -192,13 +199,9 @@ export const CreateViberDialog = ({
             setError("");
             try {
               const next = AgentProfileSchema.parse({
-                ...(renameOnly
-                  ? { ...profile, name: draft.name }
-                  : {
-                      ...draft,
-                      instructions: draft.instructions.trim() || DEFAULT_VIBER_INSTRUCTIONS,
-                      ...(editing ? {} : { appearance }),
-                    }),
+                ...draft,
+                instructions: draft.instructions.trim() || DEFAULT_VIBER_INSTRUCTIONS,
+                ...(editing ? {} : { appearance }),
                 revision: profile.revision + 1,
               });
 
@@ -219,31 +222,25 @@ export const CreateViberDialog = ({
           <div className="viber-editor-content min-h-0 px-6 py-1 [@media(max-width:700px)]:px-4">
             <div className="viber-editor-main">
               <div className="viber-profile-fields">
-                {!renameOnly && (
-                  <section
-                    className="viber-live-preview grid place-items-center self-stretch"
-                    aria-label="Live avatar preview"
-                  >
-                    <ViberFace
-                      appearance={appearance}
-                      label={[
-                        `${appearance.color} ${appearance.shape.replaceAll("-", " ")}`,
-                        appearance.eyes === "none" ? "no eyes" : `${appearance.eyes} eyes`,
-                        appearance.mouth !== "none" && `${appearance.mouth} mouth`,
-                        ...[
-                          appearance.headwear,
-                          appearance.eyewear,
-                          appearance.neckwear,
-                          appearance.extra,
-                        ]
-                          .filter((part) => part !== "none")
-                          .map((part) => part.replaceAll("-", " ")),
-                      ]
-                        .filter(Boolean)
-                        .join(", ")}
-                    />
-                  </section>
-                )}
+                <section
+                  className="viber-live-preview grid place-items-center"
+                  aria-label="Live avatar preview"
+                >
+                  <ViberAvatar
+                    {...appearance}
+                    variant="hero"
+                    label={[
+                      `${appearance.colors.body} ${appearance.shape}`,
+                      `${appearance.mood} mood`,
+                      `${expression.eyes} eyes`,
+                      expression.mouth !== "none" && `${expression.mouth} mouth`,
+                      expression.brows !== "none" && `${expression.brows} brows`,
+                      appearance.accessory !== "none" && appearance.accessory,
+                    ]
+                      .filter(Boolean)
+                      .join(", ")}
+                  />
+                </section>
                 <div className="viber-identity-fields grid gap-2.5 min-w-0">
                   <label>
                     <span className="sr-only">Name</span>
@@ -257,21 +254,19 @@ export const CreateViberDialog = ({
                       maxLength={100}
                     />
                   </label>
-                  {!renameOnly && (
-                    <Button
-                      className="justify-self-center"
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() =>
-                        setDraft((current) => ({ ...current, appearance: randomAppearance() }))
-                      }
-                    >
-                      <Shuffle size={14} aria-hidden="true" />
-                      Random
-                    </Button>
-                  )}
-                  {editing && !renameOnly && (
+                  <Button
+                    className="justify-self-center"
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      setDraft((current) => ({ ...current, appearance: randomAppearance() }))
+                    }
+                  >
+                    <Shuffle size={14} aria-hidden="true" />
+                    Random
+                  </Button>
+                  {editing && (
                     <>
                       <label>
                         Description
@@ -297,12 +292,10 @@ export const CreateViberDialog = ({
                   )}
                 </div>
               </div>
-              {!renameOnly && (
-                <AvatarBuilder
-                  appearance={appearance}
-                  change={(appearance) => setDraft((current) => ({ ...current, appearance }))}
-                />
-              )}
+              <AvatarBuilder
+                appearance={appearance}
+                change={(appearance) => setDraft((current) => ({ ...current, appearance }))}
+              />
             </div>
             {error && (
               <p role="alert" className="error">

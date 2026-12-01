@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { collapsedSidebarWidth, NavigationSidebar } from "../../apps/desktop/app/NavigationSidebar";
 import type { AgentProfile } from "../../apps/core/vibers/contracts";
+import type { TeamSummary } from "../../apps/core/teams/contracts";
 import { testProfileIds, viberProfile } from "../helpers/viber-fixtures";
 
 afterEach(cleanup);
@@ -100,7 +101,6 @@ it("shows a greeting and creation time until the first turn, with pinned avatars
 
   for (const [label, action] of [
     ["Pin", "pin"],
-    ["Rename", "rename"],
     ["Edit", "edit"],
     ["Delete", "delete"],
   ]) {
@@ -112,4 +112,52 @@ it("shows a greeting and creation time until the first turn, with pinned avatars
   fireEvent.contextMenu(screen.getByRole("button", { name: "Chat with Nova" }));
   fireEvent.click(screen.getByRole("button", { name: "Unpin" }));
   expect(onViberAction).toHaveBeenLastCalledWith("pin", nova);
+});
+
+it("hides an empty Teams section and exposes team actions on right-click", () => {
+  const team: TeamSummary = {
+    id: "0f1e2d3c-4b5a-4968-8776-655443322110",
+    name: "Draft Team",
+    description: "",
+    logo: null,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    participants: [],
+    latest_message: null,
+  };
+
+  const onTeamAction = vi.fn();
+
+  const props = {
+    collapsed: false,
+    width: 340,
+    snapshot: null,
+    profiles: [viberProfile],
+    previews: [],
+    profilesError: "",
+    createViber: vi.fn(),
+    selectViber: vi.fn(),
+    openTool: vi.fn(),
+    toggleSidebar: vi.fn(),
+    onTeamAction,
+  };
+
+  const { rerender } = render(<NavigationSidebar {...props} teams={[]} />);
+
+  expect(screen.queryByText("Teams")).toBeNull();
+  expect(screen.queryByText("No teams yet")).toBeNull();
+
+  rerender(<NavigationSidebar {...props} teams={[team]} />);
+
+  const row = screen.getByText("Draft Team").closest("button")!;
+
+  for (const [label, action] of [
+    ["Pin", "pin"],
+    ["Edit", "edit"],
+    ["Delete", "delete"],
+  ]) {
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(onTeamAction).toHaveBeenLastCalledWith(action, team);
+  }
 });

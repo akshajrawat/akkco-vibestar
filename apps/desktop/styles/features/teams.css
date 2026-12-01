@@ -1,14 +1,16 @@
 /* Vibestar Teams: dynamic avatars, shared team conversation and member statuses. */
 
 .team-avatar {
-  @apply relative block size-12 shrink-0 overflow-hidden rounded-xl bg-surface-elevated;
+  --team-avatar-gap: 1.5px;
+  @apply relative block size-12 shrink-0;
 }
 
 .team-avatar-logo {
-  @apply size-full object-cover;
+  @apply size-full rounded-[28%] object-cover;
 }
 
-.team-avatar-empty {
+.team-avatar-empty,
+.team-avatar-single {
   @apply grid size-full place-items-center text-ink-muted;
 }
 
@@ -16,11 +18,7 @@
   @apply size-5;
 }
 
-.team-avatar-single {
-  @apply grid size-full place-items-center;
-}
-
-.team-avatar-single .viber-face {
+.team-avatar-single .viber-avatar {
   @apply size-full;
 }
 
@@ -29,40 +27,68 @@
   @apply relative block size-full;
 }
 
-.team-avatar-pair .viber-face {
-  @apply absolute size-[64%];
+/* Each face cuts an outline in the surface color out of the faces it overlaps. */
+.team-avatar-pair .viber-avatar,
+.team-avatar-triangle .viber-avatar {
+  @apply absolute;
+  filter: drop-shadow(var(--team-avatar-gap) 0 0 var(--team-avatar-surface))
+    drop-shadow(calc(-1 * var(--team-avatar-gap)) 0 0 var(--team-avatar-surface))
+    drop-shadow(0 var(--team-avatar-gap) 0 var(--team-avatar-surface))
+    drop-shadow(0 calc(-1 * var(--team-avatar-gap)) 0 var(--team-avatar-surface));
 }
 
-.team-avatar-pair .viber-face:first-child {
-  @apply top-[11%] left-[2%];
+.team-avatar-pair .viber-avatar {
+  @apply size-[64%];
 }
 
-.team-avatar-pair .viber-face:nth-child(2) {
-  @apply right-[2%] bottom-[11%];
+.team-avatar-pair .viber-avatar:first-child {
+  @apply top-[4%] left-0 z-[1];
 }
 
-.team-avatar-triangle .viber-face {
-  @apply absolute size-[55%];
+.team-avatar-pair .viber-avatar:nth-child(2) {
+  @apply right-0 bottom-[4%] z-[2];
 }
 
-.team-avatar-triangle .viber-face:first-child {
-  @apply top-[1%] left-1/2 -translate-x-1/2;
+.team-avatar-triangle .viber-avatar {
+  @apply size-[56%];
 }
 
-.team-avatar-triangle .viber-face:nth-child(2) {
-  @apply bottom-[1%] left-0;
+.team-avatar-triangle .viber-avatar:first-child {
+  @apply top-0 left-[22%] z-[1];
 }
 
-.team-avatar-triangle .viber-face:nth-child(3) {
-  @apply right-0 bottom-[1%];
+.team-avatar-triangle .viber-avatar:nth-child(2) {
+  @apply bottom-[2%] left-0 z-[2];
+}
+
+.team-avatar-triangle .viber-avatar:nth-child(3) {
+  @apply right-0 bottom-[2%] z-[3];
 }
 
 .team-avatar-overflow {
-  @apply absolute right-0 bottom-0 rounded-tl-md bg-surface-selected px-1 text-[10px] leading-4 font-semibold text-ink-primary;
+  @apply absolute -right-1 -bottom-0.5 z-10 rounded-full bg-surface-selected px-1 text-[9px] leading-[15px] font-semibold text-ink-primary;
+  box-shadow: 0 0 0 2px var(--team-avatar-surface);
+}
+
+.titlebar-team {
+  @apply border-b border-b-border-subtle;
 }
 
 .titlebar-team-avatar {
-  @apply size-12;
+  --team-avatar-surface: black;
+  @apply size-11;
+}
+
+.sidebar-team {
+  --team-avatar-surface: var(--background-sidebar);
+}
+
+.sidebar-team:hover {
+  --team-avatar-surface: var(--background-hover);
+}
+
+.sidebar-team[aria-current="page"] {
+  --team-avatar-surface: var(--background-selected);
 }
 
 .titlebar-activity {
@@ -70,7 +96,7 @@
 }
 
 .sidebar-team > .team-avatar {
-  @apply size-12 rounded-[10px];
+  @apply size-12;
 }
 
 .sidebar-collapsed .sidebar-team > .team-avatar {
@@ -116,14 +142,74 @@
   @apply bg-surface-selected text-foreground;
 }
 
+/* Team form */
+
+.team-create-form {
+  --team-avatar-surface: var(--background-sidebar);
+}
+
+.team-create-avatar {
+  --team-avatar-gap: 3px;
+  @apply size-28;
+}
+
+.team-create-avatar .team-avatar-empty svg {
+  @apply size-10;
+}
+
+.team-create-field {
+  @apply m-0 font-medium;
+}
+
+.team-create-members {
+  @apply grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-1.5;
+}
+
+.team-create-member {
+  @apply relative m-0 flex min-h-14 min-w-0 cursor-pointer flex-row items-center gap-2.5 rounded-xl bg-surface-elevated px-2.5 py-1.5 text-[13px] text-foreground;
+}
+
+.team-create-member:hover {
+  @apply bg-surface-hover;
+}
+
+.team-create-member:has(:checked) {
+  @apply bg-surface-selected;
+}
+
+.team-create-member:has(:focus-visible) {
+  @apply ring-1 ring-focus-ring;
+}
+
+.team-create-member:has(:disabled) {
+  @apply cursor-not-allowed opacity-45;
+}
+
+.team-create-member .viber-avatar {
+  @apply size-9 shrink-0;
+}
+
+.team-create-check {
+  @apply grid size-[18px] shrink-0 place-items-center rounded-full ring-1 ring-inset ring-border-strong;
+}
+
+:checked ~ .team-create-check {
+  @apply bg-white text-black ring-0;
+}
+
 /* Team chat */
 
-.team-chat-page .event-timeline {
-  @apply p-[20px_var(--chat-gutter)_12px];
+.team-chat-page .chat-main {
+  --chat-reading-width: 1200px;
+  --chat-gutter: 20px;
+}
+
+.team-chat-page .chat-main .event-timeline {
+  @apply px-[calc(var(--chat-gutter)-8px)] pt-2;
 }
 
 .team-chat-page .timeline-content {
-  @apply gap-0 max-w-[var(--chat-reading-width)];
+  @apply gap-0 max-w-none;
 }
 
 .team-welcome {
@@ -139,12 +225,16 @@
 }
 
 .team-message-group {
-  @apply grid gap-x-2.5 rounded-[10px] px-1 py-0.5;
-  grid-template-columns: 38px minmax(0, 1fr);
+  @apply relative grid gap-x-3 rounded-[10px] px-2 py-0.5;
+  grid-template-columns: 36px minmax(0, 1fr);
+}
+
+.team-message-group:is(:hover, :focus-within) {
+  @apply bg-white/3;
 }
 
 .team-message-group:not(.team-message-continuation) {
-  @apply mt-3.5;
+  @apply mt-3 pt-1;
 }
 
 .team-message-highlight {
@@ -162,10 +252,10 @@
 }
 
 .team-message-avatar {
-  @apply grid size-9 place-items-center self-start overflow-hidden rounded-full bg-surface-elevated text-ink-muted;
+  @apply col-start-1 grid size-9 place-items-center self-start text-ink-secondary;
 }
 
-.team-message-avatar .viber-face {
+.team-message-avatar .viber-avatar {
   @apply size-9;
 }
 
@@ -174,7 +264,7 @@
 }
 
 .team-message-main {
-  @apply min-w-0;
+  @apply col-start-2 min-w-0;
 }
 
 .team-message-initial {
@@ -186,43 +276,62 @@
 }
 
 .team-message-heading strong {
-  @apply truncate text-[13px] font-semibold text-ink-primary;
+  @apply truncate text-[14px] leading-5 font-semibold;
+  color: var(--member-ink, var(--text-primary));
 }
 
 .team-message-heading time {
-  @apply text-[11px] text-ink-muted;
+  @apply text-[12px] text-ink-muted;
 }
 
+.team-message-body ul {
+  @apply list-disc;
+}
+
+.team-message-body ol {
+  @apply list-decimal;
+}
+
+.team-message-body .agent-response,
 .team-message-body {
-  @apply text-[14px] leading-[1.65] wrap-anywhere;
+  @apply text-[14px] leading-[1.55] wrap-anywhere;
 }
 
-.team-message-body .agent-response {
-  @apply text-[14px] leading-[1.65];
+/* Dark avatar colors are lifted until they read on the black chat surface. */
+.chat-main [style*="--member-color"] {
+  --member-ink: oklch(from var(--member-color) max(l, 0.74) c h);
 }
 
 .team-message-body a[href^="mention:"] {
-  @apply rounded bg-surface-selected px-1 py-px font-medium text-accent-blue no-underline;
+  @apply cursor-default font-medium no-underline;
+  color: var(--member-ink, var(--accent-blue));
+}
+
+.team-message-body a[href^="mention:"] .viber-avatar {
+  @apply mr-1 inline-block size-[18px] align-[-4px];
 }
 
 .team-reply-preview {
-  @apply mb-1 flex w-full min-w-0 items-start gap-1.5 border-0 bg-transparent px-0 py-0.5 text-left text-ink-secondary;
+  @apply relative col-start-2 mb-0.5 flex min-w-0 items-baseline gap-1.5 justify-self-start border-0 bg-transparent p-0 text-left text-[12px] leading-5 text-ink-muted;
+  max-width: 100%;
 }
 
-.team-reply-preview:hover {
+.team-reply-preview::before {
+  @apply absolute top-[10px] -left-[30px] h-[13px] w-[24px] rounded-tl-[7px] border-t-[1.5px] border-l-[1.5px] border-border-strong;
+  content: "";
+}
+
+.team-reply-preview:hover small {
   @apply text-foreground;
 }
 
-.team-reply-preview > svg {
-  @apply mt-1 shrink-0;
-}
-
 .team-reply-preview strong {
-  @apply block truncate text-[11px] font-semibold;
+  @apply shrink-0 font-semibold;
+  color: var(--member-ink, var(--text-secondary));
 }
 
 .team-reply-preview small {
-  @apply block truncate text-[11px] text-ink-muted;
+  @apply truncate text-[12px] text-ink-muted;
 }
 
 .team-message-attachments {
@@ -242,8 +351,12 @@
 }
 
 .team-message-actions {
-  @apply flex items-center gap-0.5 opacity-0;
+  @apply absolute -top-3 right-2 z-[2] flex items-center rounded-control bg-surface-elevated p-0.5 opacity-0 ring-1 ring-border-default;
   @apply [transition:opacity_120ms_ease];
+}
+
+.team-message-actions button {
+  @apply size-7 min-h-7 p-0;
 }
 
 .team-message-group:hover .team-message-actions,
@@ -257,20 +370,58 @@
   }
 }
 
-.team-run-activity {
-  @apply mt-1.5 rounded-control bg-surface-elevated px-2 py-1;
-}
-
-.team-run-activity .work-log {
-  @apply my-1 text-[12px];
-}
-
-.team-run-activity .agent-turn {
-  @apply m-0;
+.team-chat-page .chat-main .composer-lane {
+  background: linear-gradient(to bottom, transparent, black 12px);
 }
 
 .team-reply-banner {
-  @apply mx-[var(--chat-gutter)] mt-2 flex max-w-[var(--chat-reading-width)] items-center gap-2 rounded-control bg-surface-elevated px-3 py-1.5 text-ink-secondary;
+  @apply pointer-events-auto mx-auto mt-2 flex w-[calc(100%_-_2*var(--chat-gutter))] max-w-[var(--chat-reading-width)] items-center gap-2.5 rounded-t-[16px] bg-surface-input py-1.5 pr-2 pl-4 text-ink-secondary;
+}
+
+.team-chat-page .team-reply-banner + .chat-input {
+  @apply mt-0 rounded-t-none;
+}
+
+/* One row: attach, text, then mention and send. */
+.team-chat-page .chat-input {
+  @apply grid min-h-12 items-end gap-x-1 gap-y-0 rounded-[16px] px-2 py-1.5;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+}
+
+.team-chat-page .chat-input > * {
+  @apply col-span-full;
+}
+
+.team-chat-page .chat-input > .composer-typing {
+  @apply col-span-1 col-start-2 row-start-2 self-center;
+}
+
+.team-chat-page .chat-input > .context-chips {
+  @apply row-start-1 px-1;
+}
+
+.team-chat-page .chat-input > .composer-toolbar {
+  @apply contents;
+}
+
+.team-chat-page .composer-toolbar > * {
+  @apply row-start-2;
+}
+
+.team-chat-page .composer-toolbar > .flex-1 {
+  @apply hidden;
+}
+
+.team-chat-page .context-picker-anchor {
+  @apply col-start-1;
+}
+
+.team-chat-page .chat-input textarea {
+  @apply min-h-6 w-full text-[14px] leading-6;
+}
+
+.team-chat-page .composer-mention-trigger {
+  @apply size-8.5 min-h-8.5 rounded-full p-0 text-ink-secondary;
 }
 
 .team-reply-banner strong {
@@ -285,17 +436,25 @@
   @apply bg-background;
 }
 
-.team-member:hover,
-.team-member[aria-expanded="true"] {
+.team-member:hover {
   @apply bg-surface-hover;
 }
 
-.team-member-face .viber-face {
-  @apply size-9;
+.team-member-open {
+  @apply opacity-0;
+}
+
+.team-member:is(:hover, :focus-visible) .team-member-open {
+  @apply opacity-100;
+}
+
+.team-member-face .viber-avatar {
+  @apply size-10;
 }
 
 .team-member-dot {
   @apply bg-ink-disabled;
+  box-shadow: 0 0 0 2px var(--background);
 }
 
 .team-member[data-state="working"] .team-member-dot {
@@ -337,11 +496,15 @@
   @apply bg-surface-selected;
 }
 
-.composer-mention-icon {
-  @apply grid size-6 shrink-0 place-items-center overflow-hidden rounded-md bg-surface-hover;
+.composer-mention strong {
+  color: var(--member-ink, inherit);
 }
 
-.composer-mention-icon .viber-face {
+.composer-mention-icon {
+  @apply grid size-6 shrink-0 place-items-center;
+}
+
+.composer-mention-icon .viber-avatar {
   @apply size-6;
 }
 

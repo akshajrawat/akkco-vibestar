@@ -4,7 +4,7 @@ import { Minus, Square, Copy, X, Monitor } from "lucide-react";
 import type { AgentProfile } from "../../core/vibers/contracts";
 import type { TeamSummary } from "../../core/teams/contracts";
 import { TeamAvatar } from "../features/teams/TeamAvatar";
-import { ViberFace } from "../features/vibers/ViberFace";
+import { ViberProfileAvatar } from "../features/vibers/ViberAvatar";
 
 export const TitleBar = ({
   profile,
@@ -71,7 +71,7 @@ export const TitleBar = ({
   const control = (action: () => Promise<void>) => void action().catch((e) => setError(String(e)));
   return (
     <header
-      className={`titlebar flex items-center select-none ${profile || team ? "titlebar-chat" : "border-b border-b-border"} ${manualDragging ? "titlebar-manual" : ""}`}
+      className={`titlebar flex items-center select-none ${team ? "titlebar-chat titlebar-team" : profile ? "titlebar-chat" : "border-b border-b-border"} ${manualDragging ? "titlebar-manual" : ""}`}
       onPointerDown={(event) => {
         if (
           !manualDragging ||
@@ -117,18 +117,21 @@ export const TitleBar = ({
         {team ? (
           <TeamAvatar team={team} profiles={teamProfiles} className="titlebar-team-avatar" />
         ) : (
-          profile && <ViberFace profile={profile} className="size-12 shrink-0" />
+          profile && <ViberProfileAvatar profile={profile} className="size-12 shrink-0" />
         )}
         <span className="grid min-w-0">
           <strong className="truncate text-[16px] font-bold">
             {team?.name || profile?.name || "Vibestar"}
           </strong>
-          {team && activity && (
-            <span
-              className="titlebar-activity truncate text-[11px] text-ink-secondary"
-              role="status"
-            >
-              {activity}
+          {team && (
+            <span className="titlebar-activity truncate text-[12px] text-ink-secondary">
+              {team.participants.length} {team.participants.length === 1 ? "Viber" : "Vibers"}
+              {activity && (
+                <>
+                  {" · "}
+                  <span role="status">{activity}</span>
+                </>
+              )}
             </span>
           )}
         </span>
