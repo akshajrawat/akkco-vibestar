@@ -152,9 +152,10 @@ flowchart LR
     Build --> Cleanup["Remove superseded unused Shared Computer images"]
     Image -->|Yes| Cleanup
     Cleanup --> Verify{"Healthy guest boot and shared write probe?"}
-    Verify -->|Yes| Desktop["Linux desktop · Chromium, Terminal, Files"]
-    Desktop --> Control["Control desktop · F6 returns focus to Vibestar"]
-    Control -->|Tab, shortcuts, or committed text| Desktop
+    Verify -->|Yes| Desktop["XFCE desktop · Panel, Terminal, Files, Chromium on demand"]
+    Desktop --> View["noVNC live desktop in the Computer panel · Take control or view only, F6 returns focus"]
+    View -->|Mouse, keyboard, or clipboard| Desktop
+    View -->|Release control| Agents["Vibers resume CDP, xdotool, scrot and guest commands"]
     Verify -->|No| Unavailable["Unavailable · startup error"]
     Panel --> Desktop
     Panel --> Pending{"Reset incomplete?"}

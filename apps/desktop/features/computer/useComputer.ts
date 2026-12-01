@@ -10,7 +10,7 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
   const booted = useRef(false);
 
   const control = useCallback(
-    async (action: "start" | "reset") => {
+    async (action: "start" | "stop" | "restart" | "reset") => {
       if (!supported) {
         return;
       }
@@ -18,13 +18,15 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
       const version = ++sequence.current;
       setDidStart(true);
 
-      setStatus((current) => ({
-        status: "starting",
-        error: null,
-        docker: null,
-        has_data: current?.has_data ?? false,
-        reset_pending: current?.reset_pending,
-      }));
+      if (action !== "stop") {
+        setStatus((current) => ({
+          status: "starting",
+          error: null,
+          docker: null,
+          has_data: current?.has_data ?? false,
+          reset_pending: current?.reset_pending,
+        }));
+      }
 
       try {
         const next = await computerRpc(
@@ -37,15 +39,21 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
         }
       } catch (error) {
         if (mounted.current && version === sequence.current) {
-          const message = errorMessage(error);
+          if (action === "start" || action === "reset") {
+            const message = errorMessage(error);
 
-          setStatus((current) => ({
-            ...current,
-            status: "error",
-            docker: current?.docker ?? null,
-            has_data: current?.has_data ?? false,
-            error: message,
-          }));
+            setStatus((current) => ({
+              ...current,
+              status: "error",
+              docker: current?.docker ?? null,
+              has_data: current?.has_data ?? false,
+              error: message,
+            }));
+          }
+        }
+
+        if (action === "stop" || action === "restart") {
+          throw error;
         }
       }
     },
@@ -53,7 +61,16 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
   );
 
   const startComputer = useCallback(() => control("start"), [control]);
+  const stopComputer = useCallback(() => control("stop"), [control]);
+  const restartComputer = useCallback(() => control("restart"), [control]);
   const resetComputer = useCallback(() => control("reset"), [control]);
+
+  const powerComputer = useCallback(
+    async (action: "start" | "stop" | "restart") => {
+      await control(action);
+    },
+    [control],
+  );
 
   const boot = useCallback(async () => {
     if (!supported || !canAutoStart || booted.current) {
@@ -195,6 +212,9 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
     didStart: supported ? didStart : false,
     refreshStatus,
     retry: startComputer,
+    stop: stopComputer,
+    restart: restartComputer,
+    power: powerComputer,
     reset: resetComputer,
   };
 };

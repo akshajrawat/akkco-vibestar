@@ -378,6 +378,7 @@ export const App = () => {
                   <ComputerPanel
                     status={computer.status}
                     supported={computerSupported}
+                    control={computer.power}
                     reset={computer.reset}
                     profileId={chatProfile?.id}
                     revision={revision}

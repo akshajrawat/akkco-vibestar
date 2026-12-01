@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { Play, RotateCw, Square } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import type { ComputerStatus } from "../../../core/computers/contracts";
+import { errorMessage } from "../../lib/api";
 import { ComputerDesktop } from "./ComputerDesktop";
 import { ViberSchedules } from "./ViberSchedules";
 
@@ -21,19 +23,39 @@ const statusColors: Record<ComputerStatus["status"], string> = {
 export const ComputerPanel = ({
   supported,
   status,
+  control,
   reset,
   profileId,
   revision = 0,
 }: {
   supported: boolean;
   status?: ComputerStatus;
+  control?: (action: "start" | "stop" | "restart") => Promise<void>;
   reset?: () => Promise<void>;
   profileId?: string;
   revision?: number;
 }) => {
   const [confirming, setConfirming] = useState(false);
+  const [changing, setChanging] = useState<"start" | "stop" | "restart">();
+  const [actionError, setActionError] = useState("");
   const state = supported ? (status?.status ?? "starting") : "error";
   const label = labels[state];
+
+  const change = async (action: "start" | "stop" | "restart") => {
+    if (!control || changing) {
+      return;
+    }
+
+    setChanging(action);
+    setActionError("");
+    try {
+      await control(action);
+    } catch (reason) {
+      setActionError(errorMessage(reason));
+    } finally {
+      setChanging(undefined);
+    }
+  };
 
   return (
     <aside
@@ -52,6 +74,47 @@ export const ComputerPanel = ({
           {label}
         </div>
       </div>
+
+      {supported && control && state !== "starting" ? (
+        <div className="mb-2.5 flex flex-wrap gap-2">
+          {state === "stopped" || state === "error" ? (
+            <Button
+              size="sm"
+              busy={changing === "start"}
+              disabled={Boolean(changing) || Boolean(status?.reset_pending)}
+              onClick={() => void change("start")}
+            >
+              <Play size={13} /> Start
+            </Button>
+          ) : null}
+          {state === "ready" ? (
+            <Button
+              size="sm"
+              busy={changing === "stop"}
+              disabled={Boolean(changing)}
+              onClick={() => void change("stop")}
+            >
+              <Square size={13} /> Stop
+            </Button>
+          ) : null}
+          {state === "ready" || state === "error" ? (
+            <Button
+              size="sm"
+              busy={changing === "restart"}
+              disabled={Boolean(changing) || Boolean(status?.reset_pending)}
+              onClick={() => void change("restart")}
+            >
+              <RotateCw size={13} /> Restart
+            </Button>
+          ) : null}
+          {actionError ? (
+            <p role="alert" className="basis-full text-xs text-accent-red">
+              {actionError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
       {state === "ready" ? (
         <ComputerDesktop />
       ) : state === "error" && status?.reset_pending && reset ? (
@@ -87,7 +150,7 @@ export const ComputerPanel = ({
           {status.error || status.progress}
         </p>
       ) : (
-        <div className="aspect-[25/16] rounded-xl border border-border-default bg-surface-hover" />
+        <div className="aspect-[8/5] rounded-xl border border-border-default bg-surface-hover" />
       )}
       {profileId && <ViberSchedules key={profileId} profileId={profileId} revision={revision} />}
     </aside>

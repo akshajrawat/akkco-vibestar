@@ -119,6 +119,57 @@ it("labels the computer status outside the interactive desktop", () => {
   expect(screen.getByRole("status", { name: "Computer: Unavailable" })).toBeTruthy();
 });
 
+it("keeps the desktop mounted when a power action is rejected", async () => {
+  const control = vi.fn(async () => {
+    throw new Error("Shared Computer is in use by another execution.");
+  });
+
+  render(<ComputerPanel supported control={control} status={{ ...stopped, status: "ready" }} />);
+
+  fireEvent.click(screen.getByRole("button", { name: /Stop/ }));
+
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Shared Computer is in use by another execution.",
+  );
+
+  expect(screen.getByText("Interactive desktop")).toBeTruthy();
+  expect(screen.getByRole("status", { name: "Computer: Ready" })).toBeTruthy();
+});
+
+it("does not offer power controls when Shared Computer is unsupported", () => {
+  render(<ComputerPanel supported={false} control={vi.fn()} />);
+
+  expect(screen.queryByRole("button", { name: /Start/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Restart/ })).toBeNull();
+});
+
+it("offers start, stop and restart without covering the desktop", async () => {
+  const control = vi.fn(async () => {});
+
+  const view = render(
+    <ComputerPanel supported control={control} status={{ ...stopped, status: "ready" }} />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /Stop/ }));
+  await waitFor(() => expect(control).toHaveBeenLastCalledWith("stop"));
+
+  view.rerender(<ComputerPanel supported control={control} status={stopped} />);
+  fireEvent.click(screen.getByRole("button", { name: /Start/ }));
+  await waitFor(() => expect(control).toHaveBeenLastCalledWith("start"));
+
+  view.rerender(
+    <ComputerPanel
+      supported
+      control={control}
+      status={{ ...stopped, status: "error", error: "Desktop unavailable" }}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /Restart/ }));
+  await waitFor(() => expect(control).toHaveBeenLastCalledWith("restart"));
+});
+
 it("places the Computer icon button beside Minimize in TitleBar and omits it from NavigationSidebar", async () => {
   const toggleComputer = vi.fn();
 

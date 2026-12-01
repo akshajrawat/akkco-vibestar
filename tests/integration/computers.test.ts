@@ -10,7 +10,9 @@ import {
   computerImage,
   desktopImageTag,
   desktopVersion,
+  humanControlFile,
   sharedDirectory,
+  vncPasswordFile,
 } from "../../apps/core/computers/image";
 import { desktopSeccomp } from "../../apps/core/computers/seccomp";
 import { openComputerServices } from "../../apps/core/computers/services";
@@ -59,6 +61,14 @@ it("does not auto-start the browser computer when Stop arrives during boot verif
   ).rejects.toThrow("stopped");
 
   expect(probe).toHaveBeenCalledOnce();
+});
+
+it("blocks agent browser automation while a person controls the desktop", async () => {
+  vi.spyOn(engine.computers.desktop, "takeover").mockReturnValue(true);
+
+  await expect(
+    engine.computers.runBrowser(["open", "", "https://example.org/"], new AbortController().signal),
+  ).rejects.toThrow(/user is controlling/i);
 });
 
 it("does not reserve an execution client for a tab close and wakes the queue on release", async () => {
@@ -571,46 +581,141 @@ it("requires a successful guest write probe for the current boot and shared dire
   expect(turn).toHaveBeenCalledOnce();
 });
 
-it("retries an unconfirmed mouse release before transferring control of the same boot", async () => {
-  const target = { ...daemon, id: "desktop", startedAt: "boot" };
+it("shares one authenticated desktop stream and pauses agent input on takeover", async () => {
+  const target = { ...daemon, id: "desktop", startedAt: "boot", bootToken: "verified" };
   const docker = new ComputerDocker(engine.root);
+  const released = vi.fn();
 
-  const inspect = vi
-    .spyOn(docker, "inspect")
-    .mockResolvedValue({ State: { Running: true, StartedAt: "boot" } });
+  const command = vi.spyOn(docker, "command").mockImplementation(async (_socket, args) => {
+    if (args.includes(vncPasswordFile)) {
+      return "A".repeat(20);
+    }
 
-  const command = vi
-    .spyOn(docker, "command")
-    .mockResolvedValueOnce("")
-    .mockRejectedValueOnce(new Error("exec connection lost"))
-    .mockRejectedValueOnce(new Error("still disconnected"))
-    .mockResolvedValue("");
+    return "";
+  });
+
+  const desktop = new (await import("../../apps/core/computers/desktop")).ComputerDesktop(
+    docker,
+    async () => target,
+    released,
+  );
+
+  const session = await desktop.connect("first");
+  expect(session.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/);
+  expect(session.password).toBe("A".repeat(20));
+
+  await expect(desktop.connect("first")).resolves.toEqual(session);
+  await expect(desktop.connect("second")).rejects.toThrow("Another window");
+
+  await desktop.takeoverSession("first", true);
+  expect(desktop.takeover()).toBe(true);
+
+  expect(
+    command.mock.calls.some(
+      ([, args]) => args.includes("touch") && args.includes(humanControlFile),
+    ),
+  ).toBe(true);
+
+  await desktop.takeoverSession("first", false);
+  expect(desktop.takeover()).toBe(false);
+  expect(released).toHaveBeenCalledOnce();
+
+  expect(
+    command.mock.calls.some(([, args]) => args.includes("rm") && args.includes(humanControlFile)),
+  ).toBe(true);
+
+  await desktop.close("first");
+
+  await expect(desktop.connect("second")).resolves.toMatchObject({
+    password: "A".repeat(20),
+  });
+
+  await desktop.close();
+});
+
+it("keeps human control until the guest releases its input lock", async () => {
+  const target = { ...daemon, id: "desktop", startedAt: "boot", bootToken: "verified" };
+  const docker = new ComputerDocker(engine.root);
+  const released = vi.fn();
+  let failRemove = true;
+
+  vi.spyOn(docker, "command").mockImplementation(async (_socket, args) => {
+    if (args.includes(vncPasswordFile)) {
+      return "A".repeat(20);
+    }
+
+    if (args.includes("rm") && args.includes(humanControlFile) && failRemove) {
+      throw new Error("exec connection lost");
+    }
+
+    return "";
+  });
+
+  const desktop = new (await import("../../apps/core/computers/desktop")).ComputerDesktop(
+    docker,
+    async () => target,
+    released,
+  );
+
+  await desktop.connect("first");
+  await desktop.takeoverSession("first", true);
+  await expect(desktop.takeoverSession("first", false)).rejects.toThrow("exec connection lost");
+  expect(desktop.takeover()).toBe(true);
+  expect(released).not.toHaveBeenCalled();
+
+  failRemove = false;
+  await desktop.takeoverSession("first", false);
+  expect(desktop.takeover()).toBe(false);
+  expect(released).toHaveBeenCalledOnce();
+  await desktop.close();
+});
+
+it("cancels a desktop connection released before it finishes", async () => {
+  const target = { ...daemon, id: "desktop", startedAt: "boot", bootToken: "verified" };
+  const docker = new ComputerDocker(engine.root);
+  let resolvePassword!: (value: string) => void;
+
+  const password = new Promise<string>((resolve) => {
+    resolvePassword = resolve;
+  });
+
+  vi.spyOn(docker, "command").mockImplementation(async (_socket, args) => {
+    if (args.includes(vncPasswordFile)) {
+      return password;
+    }
+
+    return "";
+  });
 
   const desktop = new (await import("../../apps/core/computers/desktop")).ComputerDesktop(
     docker,
     async () => target,
   );
 
-  await desktop.acquire("first");
-  await desktop.input("first", { type: "pointer", phase: "down", x: 10, y: 20, button: 3 });
-  await expect(desktop.close("first")).rejects.toThrow("release the mouse");
-  await expect(desktop.acquire("second")).rejects.toThrow("release the mouse");
-  await expect(desktop.acquire("second")).resolves.toBeUndefined();
+  const connecting = desktop.connect("first");
+  await desktop.close("first");
+  resolvePassword("A".repeat(20));
 
-  expect(command.mock.calls.slice(1).map(([, args]) => args)).toEqual(
-    Array.from({ length: 3 }, () => ["exec", target.id, "xdotool", "mouseup", "3"]),
-  );
+  await expect(connecting).rejects.toThrow("Reconnect");
 
-  expect(inspect).toHaveBeenCalledTimes(3);
+  await expect(desktop.connect("second")).resolves.toMatchObject({
+    password: "A".repeat(20),
+  });
+
   await desktop.close();
 });
 
-it("ships a sandboxed Chromium launcher and guest workspace launchers", () => {
+it("ships an XFCE desktop with authenticated VNC streaming on demand", () => {
   const image = computerImage(1000, 1000);
+  expect(image).toContain("xfce4-session");
+  expect(image).toContain("xfce4-terminal");
+  expect(image).toContain("x11vnc");
+  expect(image).toContain("websockify");
+  expect(image).toContain("x11vnc -storepasswd");
   expect(image).toContain("chromium --disable-dev-shm-usage");
   expect(image).toContain("--remote-debugging-address=127.0.0.1");
   expect(image).not.toContain("--no-sandbox");
-  expect(image).toContain('label="Chromium"');
-  expect(image).toContain(`cd ${sharedDirectory} &amp;&amp; exec xterm`);
-  expect(image).toContain(`thunar ${sharedDirectory}`);
+  expect(image).not.toContain("openbox");
+  expect(image).not.toContain("exec xterm");
+  expect(image).not.toContain("vibestar-browser --foreground &");
 });

@@ -1,110 +1,286 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import RFB from "@novnc/novnc";
 import { ComputerDesktop } from "../../apps/desktop/features/computer/ComputerDesktop";
 
-afterEach(cleanup);
+vi.mock("@novnc/novnc", () => {
+  class Viewer extends EventTarget {
+    static instances: Viewer[] = [];
 
-it("admits a later pointer move when an earlier move found the queue full", async () => {
-  let unblock!: () => void;
+    viewOnly = false;
 
-  const blocked = new Promise<void>((resolve) => {
-    unblock = resolve;
-  });
+    focusOnClick = false;
 
-  const rpc = vi.fn(async (method: string) => {
-    if (method === "computer.desktop.frame") {
-      return "fixture-frame";
+    clipViewport = false;
+
+    scaleViewport = false;
+
+    resizeSession = false;
+
+    background = "";
+
+    disconnect = vi.fn(() => {
+      this.dispatchEvent(new CustomEvent("disconnect", { detail: { clean: true } }));
+    });
+
+    sendCredentials = vi.fn();
+
+    clipboardPasteFrom = vi.fn();
+
+    focus = vi.fn();
+
+    blur = vi.fn();
+
+    constructor(
+      readonly target: HTMLElement,
+      readonly url: string,
+      readonly options: unknown,
+    ) {
+      super();
+      Viewer.instances.push(this);
     }
+  }
 
-    if (method === "computer.desktop.input") {
-      await blocked;
+  return { default: Viewer };
+});
+
+type Viewer = InstanceType<typeof RFB> & {
+  viewOnly: boolean;
+  url: string;
+  options: unknown;
+};
+
+const viewers = () => (RFB as unknown as { instances: Viewer[] }).instances;
+
+const install = (rpc: ReturnType<typeof vi.fn>) => {
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+};
+
+beforeEach(() => {
+  viewers().length = 0;
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+it("streams the desktop, toggles human takeover, and releases the controller", async () => {
+  const rpc = vi.fn(async (method: string) => {
+    if (method === "computer.desktop.connect") {
+      return { url: "ws://127.0.0.1:4000/token", password: "secret" };
     }
 
     return null;
   });
 
-  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
-  render(<ComputerDesktop />);
+  install(rpc);
+  const { unmount } = render(<ComputerDesktop />);
 
-  const control = await screen.findByRole("button", { name: "Control desktop" });
-  fireEvent.click(control);
-  const keyboard = screen.getByRole("textbox", { name: "Shared Computer keyboard input" });
-  const desktop = screen.getByRole("img", { name: "Live Shared Computer desktop" }).parentElement!;
+  await waitFor(() => expect(viewers()).toHaveLength(1));
 
-  vi.spyOn(desktop, "getBoundingClientRect").mockReturnValue({
-    width: 1000,
-    height: 640,
-    left: 0,
-    top: 0,
-    right: 1000,
-    bottom: 640,
-    x: 0,
-    y: 0,
-    toJSON: () => ({}),
+  expect(rpc).toHaveBeenCalledWith("computer.desktop.connect", {
+    controller_id: expect.any(String),
   });
 
-  for (let index = 0; index < 64; index++) {
-    fireEvent.input(keyboard, { target: { value: "a" } });
-  }
+  const viewer = viewers()[0];
+  expect(viewer.url).toBe("ws://127.0.0.1:4000/token");
+  expect(viewer.options).toMatchObject({ credentials: { password: "secret" }, shared: true });
+  expect(viewer.viewOnly).toBe(true);
 
-  fireEvent.pointerMove(desktop, { buttons: 1, clientX: 30, clientY: 20 });
-  await act(async () => unblock());
-  expect(rpc.mock.calls.filter(([method]) => method === "computer.desktop.input")).toHaveLength(64);
+  act(() => {
+    viewer.dispatchEvent(new CustomEvent("connect"));
+    viewer.dispatchEvent(new CustomEvent("clipboard", { detail: { text: "from computer" } }));
+  });
 
-  fireEvent.pointerMove(desktop, { buttons: 1, clientX: 40, clientY: 20 });
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
 
   await waitFor(() =>
-    expect(rpc).toHaveBeenCalledWith("computer.desktop.input", {
+    expect(rpc).toHaveBeenCalledWith("computer.desktop.takeover", {
       controller_id: expect.any(String),
-      input: { type: "pointer", phase: "move", x: 40, y: 20, button: 1 },
+      active: true,
+    }),
+  );
+
+  expect(viewer.viewOnly).toBe(false);
+  expect(screen.getByRole("button", { name: "Release control" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Desktop clipboard" }));
+
+  expect((screen.getByLabelText("Shared Computer clipboard") as HTMLTextAreaElement).value).toBe(
+    "from computer",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Release control" }));
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith("computer.desktop.takeover", {
+      controller_id: expect.any(String),
+      active: false,
+    }),
+  );
+
+  expect(viewer.viewOnly).toBe(true);
+
+  unmount();
+  expect(viewer.disconnect).toHaveBeenCalled();
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith("computer.desktop.release", {
+      controller_id: expect.any(String),
     }),
   );
 });
 
-it("sends native text and committed composition once, and returns focus with F6 while preserving guest keys", async () => {
+it("reconnects after an unexpected stream disconnect", async () => {
+  let connects = 0;
+
+  const rpc = vi.fn(async (method: string) => {
+    if (method === "computer.desktop.connect") {
+      connects++;
+      return { url: `ws://127.0.0.1:400${connects}/token`, password: "secret" };
+    }
+
+    return null;
+  });
+
+  install(rpc);
+  render(<ComputerDesktop />);
+  await waitFor(() => expect(viewers()).toHaveLength(1));
+
+  act(() => {
+    viewers()[0].dispatchEvent(new CustomEvent("disconnect", { detail: { clean: false } }));
+  });
+
+  await waitFor(() => expect(viewers()).toHaveLength(2), { timeout: 2000 });
+  expect(connects).toBe(2);
+  expect(screen.getByRole("status").textContent).toContain("Connecting desktop…");
+});
+
+it("keeps takeover state when the stream drops while the request is pending", async () => {
+  let resolveTakeover!: (value: null) => void;
+
+  const rpc = vi.fn((method: string) => {
+    if (method === "computer.desktop.connect") {
+      return Promise.resolve({ url: "ws://127.0.0.1:4000/token", password: "secret" });
+    }
+
+    if (method === "computer.desktop.takeover") {
+      return new Promise<null>((resolve) => {
+        resolveTakeover = resolve;
+      });
+    }
+
+    return Promise.resolve(null);
+  });
+
+  install(rpc);
+  render(<ComputerDesktop />);
+  await waitFor(() => expect(viewers()).toHaveLength(1));
+
+  act(() => {
+    viewers()[0].dispatchEvent(new CustomEvent("connect"));
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+
+  act(() => {
+    viewers()[0].dispatchEvent(new CustomEvent("disconnect", { detail: { clean: false } }));
+  });
+
+  await act(async () => resolveTakeover(null));
+  expect(screen.queryByText(/Cannot set properties/)).toBeNull();
+
+  await waitFor(() => expect(viewers()).toHaveLength(2), { timeout: 2000 });
+
+  act(() => {
+    viewers()[1].dispatchEvent(new CustomEvent("connect"));
+  });
+
+  expect(viewers()[1].viewOnly).toBe(false);
+  expect(screen.getByRole("button", { name: "Release control" })).toBeTruthy();
+});
+
+it("stops reconnecting when the desktop rejects authentication", async () => {
   const rpc = vi.fn(async (method: string) =>
-    method === "computer.desktop.frame" ? "fixture-frame" : null,
+    method === "computer.desktop.connect"
+      ? { url: "ws://127.0.0.1:4000/token", password: "secret" }
+      : null,
   );
 
-  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  install(rpc);
   render(<ComputerDesktop />);
+  await waitFor(() => expect(viewers()).toHaveLength(1));
 
-  const control = await screen.findByRole("button", { name: "Control desktop" });
-  fireEvent.click(control);
-  const keyboard = screen.getByRole("textbox", { name: "Shared Computer keyboard input" });
-  expect(document.activeElement).toBe(keyboard);
+  act(() => {
+    viewers()[0].dispatchEvent(new CustomEvent("securityfailure"));
+    viewers()[0].dispatchEvent(new CustomEvent("disconnect", { detail: { clean: false } }));
+  });
 
-  for (const text of ["a", "é"]) {
-    fireEvent.keyDown(keyboard, { key: text });
-    fireEvent.input(keyboard, { target: { value: text } });
-  }
+  await new Promise((resolve) => setTimeout(resolve, 700));
 
-  fireEvent.compositionStart(keyboard);
-  fireEvent.input(keyboard, { isComposing: true, target: { value: "ni" } });
-  fireEvent.keyDown(keyboard, { key: "Enter", isComposing: true });
-  fireEvent.input(keyboard, { isComposing: true, target: { value: "你" } });
-  fireEvent.compositionEnd(keyboard, { data: "你" });
-  fireEvent.compositionStart(keyboard);
-  fireEvent.input(keyboard, { isComposing: true, target: { value: "cancelled" } });
-  fireEvent.compositionEnd(keyboard, { data: "" });
+  expect(rpc.mock.calls.filter(([method]) => method === "computer.desktop.connect")).toHaveLength(
+    1,
+  );
 
-  expect(fireEvent.keyDown(keyboard, { key: "Tab" })).toBe(false);
-  expect(fireEvent.keyDown(keyboard, { key: "l", ctrlKey: true })).toBe(false);
-  expect(fireEvent.keyDown(keyboard, { key: "F6" })).toBe(false);
-  expect(document.activeElement).toBe(control);
+  expect(screen.getByRole("alert").textContent).toContain("rejected the connection");
+});
+
+it("releases control and returns focus on F6", async () => {
+  const rpc = vi.fn(async (method: string) =>
+    method === "computer.desktop.connect"
+      ? { url: "ws://127.0.0.1:4000/token", password: "secret" }
+      : null,
+  );
+
+  install(rpc);
+  render(<ComputerDesktop />);
+  await waitFor(() => expect(viewers()).toHaveLength(1));
+
+  act(() => {
+    viewers()[0].dispatchEvent(new CustomEvent("connect"));
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+
+  await waitFor(() => expect(screen.getByRole("button", { name: "Release control" })).toBeTruthy());
+
+  fireEvent.keyDown(screen.getByRole("application"), { key: "F6" });
 
   await waitFor(() =>
-    expect(
-      rpc.mock.calls
-        .filter(([method]) => method === "computer.desktop.input")
-        .map((call) => (call as unknown as [string, { input: unknown }])[1].input),
-    ).toEqual([
-      { type: "text", text: "a" },
-      { type: "text", text: "é" },
-      { type: "text", text: "你" },
-      { type: "key", keys: "Tab" },
-      { type: "key", keys: "ctrl+l" },
-    ]),
+    expect(rpc).toHaveBeenCalledWith("computer.desktop.takeover", {
+      controller_id: expect.any(String),
+      active: false,
+    }),
   );
+
+  expect(viewers()[0].viewOnly).toBe(true);
+  expect(screen.getByRole("button", { name: "Take control" })).toBeTruthy();
+});
+
+it("shows the connection error and reconnects on demand", async () => {
+  let connects = 0;
+
+  const rpc = vi.fn(async (method: string) => {
+    if (method === "computer.desktop.connect" && ++connects === 1) {
+      throw new Error("Shared Computer is unavailable.");
+    }
+
+    if (method === "computer.desktop.connect") {
+      return { url: "ws://127.0.0.1:4000/token", password: "secret" };
+    }
+
+    return null;
+  });
+
+  install(rpc);
+  render(<ComputerDesktop />);
+
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Shared Computer is unavailable.",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Reconnect desktop" }));
+  await waitFor(() => expect(viewers()).toHaveLength(1));
 });

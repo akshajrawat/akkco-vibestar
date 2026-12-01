@@ -1,18 +1,18 @@
 import { z } from "zod";
 import { AdeError } from "../domain";
-import { ComputerActionSchema, DesktopInputSchema } from "../computers/contracts";
+import { ComputerActionSchema } from "../computers/contracts";
 import type { RpcServices } from "./services";
 
 export const computerMethods = [
   "computer.status",
   "computer.control",
-  "computer.desktop.acquire",
-  "computer.desktop.frame",
-  "computer.desktop.input",
+  "computer.desktop.connect",
+  "computer.desktop.takeover",
   "computer.desktop.release",
 ] as const;
 
 const controller = z.object({ controller_id: z.string().uuid() }).strict();
+const takeover = controller.extend({ active: z.boolean() }).strict();
 const empty = z.object({}).strict();
 
 export const callComputers = async (
@@ -27,15 +27,13 @@ export const callComputers = async (
       return computers.status();
     case "computer.control":
       return computers.control(ComputerActionSchema.parse(raw).action);
-    case "computer.desktop.acquire":
+    case "computer.desktop.connect":
       engine.assertAvailable();
-      await computers.desktop.acquire(controller.parse(raw).controller_id);
-      return null;
-    case "computer.desktop.frame":
-      return computers.desktop.frame(controller.parse(raw).controller_id);
-    case "computer.desktop.input": {
-      const { controller_id, input } = controller.extend({ input: DesktopInputSchema }).parse(raw);
-      await computers.desktop.input(controller_id, input);
+      return computers.desktop.connect(controller.parse(raw).controller_id);
+    case "computer.desktop.takeover": {
+      const { controller_id, active } = takeover.parse(raw);
+      engine.assertAvailable();
+      await computers.desktop.takeoverSession(controller_id, active);
       return null;
     }
 

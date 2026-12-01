@@ -85,7 +85,8 @@ export class Computers {
     this.home = `${this.name}-home`;
     this.network = `${this.name}-net`;
     this.filesRoot = join(engine.root, "shared-computer", "files");
-    this.desktop = new ComputerDesktop(this.docker, this.running);
+
+    this.desktop = new ComputerDesktop(this.docker, this.running, () => this.engine.startWaiting());
   }
 
   private binding = () =>
@@ -315,7 +316,7 @@ export class Computers {
 
   reserve = () => {
     this.engine.assertAvailable();
-    if (this.operation || this.clients || this.reservations) {
+    if (this.operation || this.clients || this.reservations || this.desktop.takeover()) {
       throw new AdeError("busy", "Shared Computer is in use by another execution.");
     }
 
@@ -425,7 +426,7 @@ export class Computers {
             "--mount",
             `type=bind,source=${source},target=${sharedDirectory},bind-recursive=disabled`,
             "--health-cmd",
-            "test -f /tmp/vibestar-desktop-ready && xdpyinfo >/dev/null && pgrep -x openbox >/dev/null",
+            "test -f /tmp/vibestar-desktop-ready && test -s /home/viber/.vnc/password && xdpyinfo >/dev/null && pgrep -x xfwm4 >/dev/null && pgrep -x x11vnc >/dev/null && pgrep -f '[w]ebsockify' >/dev/null && bash -c 'exec 3<>/dev/tcp/127.0.0.1/6080'",
             "--health-interval",
             "1s",
             "--health-timeout",
@@ -461,7 +462,7 @@ export class Computers {
         .catch((error: unknown) => {
           throw new AdeError(
             "desktop_unavailable",
-            `Docker could not start Shared Computer with Chromium's sandbox. Check that this Linux or WSL engine permits unprivileged user namespaces. ${error instanceof Error ? error.message : String(error)}`,
+            `Docker could not start Shared Computer. Check that this Linux or WSL engine permits unprivileged user namespaces. ${error instanceof Error ? error.message : String(error)}`,
           );
         });
     }
@@ -533,7 +534,7 @@ export class Computers {
 
     throw new AdeError(
       "desktop_unavailable",
-      "The Linux desktop could not get Chromium ready. Retry Shared Computer from the sidebar.",
+      "The Linux desktop could not start. Retry Shared Computer from the sidebar.",
     );
   };
 
@@ -771,6 +772,13 @@ export class Computers {
       signal.throwIfAborted();
       if (!available()) {
         throw new AdeError("busy", "Shared Computer permission or availability changed.");
+      }
+
+      if (this.desktop.takeover()) {
+        throw new AdeError(
+          "user_control",
+          "The user is controlling Shared Computer. Wait until they release control.",
+        );
       }
     };
 

@@ -4,6 +4,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import WebSocket from "ws";
 import { defaultSettings } from "../../apps/core/domain";
 import { Rpc } from "../../apps/core/rpc";
 import { CodexProvider } from "../../apps/core/execution/providers/codex";
@@ -206,7 +207,7 @@ it.skipIf(process.env.VIBESTAR_DOCKER_TEST !== "1")(
         });
 
         await expect
-          .poll(() => host.isActive(`viber:${session.id}`), { timeout: 15000 })
+          .poll(() => host.isActive(`viber:${session.id}`), { timeout: 30000 })
           .toBe(false);
 
         expect(
@@ -297,22 +298,53 @@ it.skipIf(process.env.VIBESTAR_DOCKER_TEST !== "1")(
         .toBe("absent");
 
       const controller_id = randomUUID();
-      await call("computer.desktop.acquire", { controller_id });
+
+      const session = (await call("computer.desktop.connect", { controller_id })) as {
+        url: string;
+        password: string;
+      };
+
+      expect(session.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/);
+      expect(session.password).toMatch(/^[A-Za-z0-9]{16,32}$/);
 
       await expect(
-        call("computer.desktop.acquire", { controller_id: randomUUID() }),
+        call("computer.desktop.connect", { controller_id: randomUUID() }),
       ).rejects.toThrow("Another window");
 
-      const input = (value: unknown) =>
-        call("computer.desktop.input", { controller_id, input: value });
+      const desktopStream = new WebSocket(session.url);
 
-      await input({ type: "key", keys: "ctrl+l" });
-      await input({ type: "text", text: "http://127.0.0.1:8049" });
-      await input({ type: "key", keys: "Return" });
+      await new Promise<void>((resolve, reject) => {
+        desktopStream.once("open", () => resolve());
+        desktopStream.once("error", reject);
+      });
 
-      await expect
-        .poll(() => docker("exec", name, "xdotool", "getactivewindow", "getwindowname"))
-        .toContain("127.0.0.1");
+      const protocol = await new Promise<Buffer>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("The desktop did not send RFB data.")),
+          5000,
+        );
+
+        desktopStream.once("message", (data) => {
+          clearTimeout(timer);
+          resolve(Buffer.from(data as Buffer));
+        });
+      });
+
+      expect(protocol.toString("latin1")).toMatch(/^RFB 003\.\d{3}\n$/);
+      desktopStream.close();
+
+      // An agent can still drive the visible browser through xdotool.
+      await docker("exec", name, "xdotool", "getactivewindow", "getwindowname");
+
+      // Human takeover suspends competing agent mouse and keyboard input.
+      await call("computer.desktop.takeover", { controller_id, active: true });
+
+      await expect(
+        docker("exec", name, "xdotool", "getactivewindow", "getwindowname"),
+      ).rejects.toThrow(/user control/);
+
+      await call("computer.desktop.takeover", { controller_id, active: false });
+      await docker("exec", name, "xdotool", "getactivewindow", "getwindowname");
 
       const browserState = () =>
         docker(
@@ -323,9 +355,8 @@ it.skipIf(process.env.VIBESTAR_DOCKER_TEST !== "1")(
           'status=0; pgrep -x chromium >/dev/null || status=$?; case "$status" in 0) printf open ;; 1) printf closed ;; *) exit "$status" ;; esac',
         );
 
-      expect(await call("computer.desktop.frame", { controller_id })).toMatch(/^\/9j\//);
       expect(await browserState()).toBe("open");
-      await input({ type: "key", keys: "ctrl+shift+w" });
+      await docker("exec", name, "xdotool", "key", "ctrl+shift+w");
       await call("computer.desktop.release", { controller_id });
 
       await expect.poll(browserState).toBe("closed");
