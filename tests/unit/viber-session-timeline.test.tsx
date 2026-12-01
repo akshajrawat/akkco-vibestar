@@ -141,3 +141,51 @@ it("keeps the streamed reply outside a collapsed Work Log when an empty thought 
   expect(workLog.open).toBe(false);
   expect(screen.getByText("Streamed reply").closest(".work-log")).toBeNull();
 });
+
+it("shows a typing bubble that opens and closes while working, then leaves only the reply", () => {
+  const view = render(<AgentTimeline typing runs={[run]} events={[event]} />);
+  const toggle = screen.getByRole("button", { name: "Show activity" });
+  const activity = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+  expect(view.container.querySelector(".work-log")).toBeNull();
+  expect(activity.hasAttribute("inert")).toBe(true);
+
+  fireEvent.click(toggle);
+  expect(activity.hasAttribute("inert")).toBe(false);
+
+  fireEvent.pointerDown(activity);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.pointerDown(document.body);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(activity.hasAttribute("inert")).toBe(true);
+
+  const finished = { ...run, status: "completed", ended_at: run.started_at };
+
+  view.rerender(
+    <AgentTimeline
+      typing
+      runs={[{ ...finished, output: '{"summary":"Finished"}' }]}
+      events={[event]}
+    />,
+  );
+
+  expect(screen.getByText("Finished")).toBeTruthy();
+  expect(screen.queryByText("npm test")).toBeNull();
+  expect(screen.queryByRole("button", { name: /activity/ })).toBeNull();
+});
+
+it("keeps partial reply text visible when a typing turn stops during a tool call", () => {
+  const reply = { ...event, kind: "message", data: JSON.stringify({ text: "Partial answer" }) };
+
+  render(
+    <AgentTimeline
+      typing
+      runs={[{ ...run, status: "cancelled" }]}
+      events={[reply, { ...event, id: 2 }]}
+    />,
+  );
+
+  expect(screen.getByText("Partial answer")).toBeTruthy();
+  expect(screen.queryByText("npm test")).toBeNull();
+});

@@ -1,5 +1,12 @@
-import { isValidElement, useEffect, useState, type ComponentProps, type ReactNode } from "react";
-import Markdown from "react-markdown";
+import {
+  isValidElement,
+  useEffect,
+  useState,
+  type ComponentProps,
+  type ComponentType,
+  type ReactNode,
+} from "react";
+import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Copy, Check } from "lucide-react";
 
@@ -78,8 +85,26 @@ const CodeBlock = ({ children }: ComponentProps<"pre">) => {
   );
 };
 
-export const MarkdownContent = ({ text }: { text: string }) => (
-  <Markdown remarkPlugins={[remarkGfm]} components={{ pre: CodeBlock }}>
+export const MarkdownContent = ({
+  text,
+  MentionLink,
+}: {
+  text: string;
+  /** Renders every link and enables mention URLs. Keep its identity stable across renders. */
+  MentionLink?: ComponentType<ComponentProps<"a">>;
+}) => (
+  <Markdown
+    remarkPlugins={[remarkGfm]}
+    components={MentionLink ? { pre: CodeBlock, a: MentionLink } : { pre: CodeBlock }}
+    urlTransform={
+      MentionLink
+        ? (url, key) =>
+            key === "href" && /^mention:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(url)
+              ? url
+              : defaultUrlTransform(url)
+        : undefined
+    }
+  >
     {text}
   </Markdown>
 );

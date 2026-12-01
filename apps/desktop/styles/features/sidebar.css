@@ -97,7 +97,7 @@
   @apply bg-surface-selected;
 }
 
-.sidebar-viber > .viber-face {
+.sidebar-viber > .viber-avatar {
   @apply size-12 shrink-0;
 }
 
@@ -109,7 +109,7 @@
   @apply min-h-11 justify-center gap-0 p-0;
 }
 
-.sidebar-collapsed .sidebar-viber > .viber-face {
+.sidebar-collapsed .sidebar-viber > .viber-avatar {
   @apply size-8;
 }
 
@@ -203,11 +203,11 @@
 }
 
 .sidebar-pinned {
-  @apply mb-1 flex flex-wrap justify-center gap-2 py-1;
+  @apply mb-1 flex justify-center gap-2 py-1;
 }
 
 .sidebar-pinned .sidebar-pinned-viber {
-  @apply flex-col justify-center gap-0.5 px-1.5 py-2 text-center text-xs;
+  @apply min-w-0 flex-col justify-center gap-0.5 px-1.5 py-2 text-center text-xs;
   flex: 0 0 calc((100% - 16px) / 3);
 }
 
@@ -215,16 +215,12 @@
   flex-basis: calc((100% - 8px) / 2);
 }
 
-.sidebar-collapsed .sidebar-pinned .sidebar-pinned-viber {
-  flex-basis: 100%;
-}
-
 .sidebar-viber-menu {
-  @apply absolute z-10 grid w-44 gap-0.5 rounded-xl border border-border-default bg-surface-elevated p-1.5 text-sm shadow-xl shadow-black/40;
+  @apply absolute z-10 grid w-48 gap-1 rounded-xl border border-border-default bg-surface-elevated p-2 text-sm shadow-xl shadow-black/40;
 }
 
 .sidebar-viber-menu button {
-  @apply flex items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left;
+  @apply flex items-center gap-2.5 rounded-lg border-0 bg-transparent px-3 py-2 text-left;
 }
 
 .sidebar-viber-menu button:is(:hover, :focus-visible) {

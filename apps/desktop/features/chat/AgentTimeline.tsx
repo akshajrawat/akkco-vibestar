@@ -6,6 +6,7 @@ import { AgentResponse } from "./AgentResponse";
 import { RunError } from "./RunError";
 import { Button } from "../../components/ui/button";
 import { responseSummary } from "./output/response";
+import { TypingBubble } from "./TypingBubble";
 import { WorkLog } from "./WorkLog";
 import { UserMessageBody } from "./UserMessageBody";
 
@@ -17,11 +18,14 @@ export const AgentTimeline = ({
   runs,
   messages = [],
   pendingLabel,
+  typing = false,
 }: {
   events: AgentEvent[];
   runs: Run[];
   messages?: Message[];
   pendingLabel?: string;
+  /** Live turns show a typing bubble. Finished turns keep only their reply. */
+  typing?: boolean;
 }) => {
   const entries = useMemo(
     () =>
@@ -308,7 +312,11 @@ export const AgentTimeline = ({
         key: `work:${message.id}`,
         content: (
           <section className="agent-turn m-[12px_0_24px]">
-            <WorkLog pendingLabel={pendingLabel} />
+            {typing ? (
+              <TypingBubble key="typing" label={pendingLabel} />
+            ) : (
+              <WorkLog pendingLabel={pendingLabel} />
+            )}
           </section>
         ),
       });
@@ -351,7 +359,9 @@ export const AgentTimeline = ({
         })
       : latest?.event.kind === "message" && latest.data.phase !== "commentary"
         ? latest
-        : undefined;
+        : typing && run.status !== "running"
+          ? local.filter((row) => row.event.kind === "message").at(-1)
+          : undefined;
 
     const activity = local.filter((row) => {
       if (row === finalMessage) {
@@ -366,21 +376,37 @@ export const AgentTimeline = ({
     });
 
     const linkedMessage = pendingLabel && runMessages.get(run.id);
+    const reply = finalMessage && renderTool(finalMessage, run.output || undefined);
+
+    const output = run.output && !finalMessage && <AgentResponse text={run.output} inline />;
+
+    if (typing && run.id && run.status !== "running" && !reply && !output && !run.error) {
+      continue;
+    }
 
     blocks.push({
       time: linkedMessage ? linkedMessage.created_at : run.started_at,
       key: linkedMessage ? `work:${linkedMessage.id}` : run.id || "ungrouped",
       content: (
         <section className="agent-turn m-[12px_0_24px]">
-          {run.id ? (
+          {typing && run.id ? null : run.id ? (
             <WorkLog run={run} hasActivity={activity.length > 0} autoExpand={!pendingLabel}>
               {activity.map((row) => renderTool(row))}
             </WorkLog>
           ) : (
             activity.map((row) => renderTool(row))
           )}
-          {finalMessage && renderTool(finalMessage, run.output || undefined)}
-          {run.output && !finalMessage && <AgentResponse text={run.output} inline />}
+          {reply}
+          {output}
+          {typing && run.id && run.status === "running" && (
+            <TypingBubble
+              key="typing"
+              label={pendingLabel ?? "Working…"}
+              hasActivity={activity.length > 0}
+            >
+              {activity.map((row) => renderTool(row))}
+            </TypingBubble>
+          )}
           {run.error && <RunError error={run.error} run={run} />}
         </section>
       ),

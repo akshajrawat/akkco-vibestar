@@ -32,6 +32,7 @@ export const callProfiles = async (
       }
 
       await engine.withProfileStorageMaintenance(input.profile_id, async () => {
+        await engine.teams.removeWorkspaces(undefined, input.profile_id);
         for (const session of engine.viberSessions.store.list(input.profile_id)) {
           const row = engine.db.all<{ workspace: string | null }>(
             "SELECT workspace FROM viber_sessions WHERE id=?",
@@ -67,6 +68,7 @@ export const callProfiles = async (
             input.profile_id,
           );
 
+          engine.teams.store.retire(input.profile_id);
           engine.db.run("DELETE FROM viber_memory_facts WHERE profile_id=?", input.profile_id);
 
           engine.db.run(

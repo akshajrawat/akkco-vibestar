@@ -6,9 +6,17 @@ interface ContextAttachment {
   text: string;
 }
 
+export interface TaskMention {
+  id: string;
+  label: string;
+  start: number;
+  end: number;
+}
+
 interface TaskView {
   draft: string;
   draftContext: ContextAttachment[];
+  draftMentions: TaskMention[];
   messageRequest: { id: string; signature: string } | null;
   chatScroll: number;
   chatFollow: boolean;
@@ -60,6 +68,25 @@ const savedLayout = (id: string): Partial<TaskView> => {
             )
             .slice(0, 6)
         : [],
+      draftMentions: Array.isArray(saved.draftMentions)
+        ? saved.draftMentions
+            .filter(
+              (entry): entry is TaskMention =>
+                !!entry &&
+                typeof entry === "object" &&
+                typeof entry.id === "string" &&
+                entry.id.length > 0 &&
+                entry.id.length <= 100 &&
+                typeof entry.label === "string" &&
+                entry.label.length > 0 &&
+                entry.label.length <= 100 &&
+                Number.isInteger(entry.start) &&
+                Number.isInteger(entry.end) &&
+                (entry.start as number) >= 0 &&
+                (entry.end as number) > (entry.start as number),
+            )
+            .slice(0, 160)
+        : [],
       messageRequest:
         saved.messageRequest &&
         typeof saved.messageRequest === "object" &&
@@ -88,6 +115,7 @@ const state = (id: string): TaskView => {
     value = {
       draft: read(`vibestar.draft.${id}`) || "",
       draftContext: [],
+      draftMentions: [],
       messageRequest: null,
       chatScroll: 0,
       chatFollow: true,

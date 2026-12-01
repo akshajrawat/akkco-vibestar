@@ -87,9 +87,9 @@ export const ComputerPanel = ({
           {status.error || status.progress}
         </p>
       ) : (
-        <div className="aspect-[25/16] rounded-xl border border-border-default bg-surface-hover" />
+        <div className="aspect-25/16 rounded-xl border border-border-default bg-surface-hover" />
       )}
-      {profileId && <ViberSchedules key={profileId} profileId={profileId} revision={revision} />}
+      {profileId && <ViberSchedules key={profileId} profileIds={[profileId]} revision={revision} />}
     </aside>
   );
 };

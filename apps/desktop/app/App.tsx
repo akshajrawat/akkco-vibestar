@@ -7,6 +7,10 @@ import { CreateViberDialog } from "../features/vibers/CreateViberDialog";
 import type { WorkspaceTool } from "../lib/types";
 import { useProfiles } from "../features/vibers/useProfiles";
 import { ViberWelcome } from "../features/vibers/ViberWelcome";
+import { TeamChat } from "../features/teams/TeamChat";
+import { CreateTeamForm } from "../features/teams/CreateTeamForm";
+import { useTeams } from "../features/teams/useTeams";
+import type { TeamSummary } from "../../core/teams/contracts";
 import { CommandPalette } from "./CommandPalette";
 import { ResizeHandle } from "../components/shared/ResizeHandle";
 import { collapsedSidebarWidth, NavigationSidebar } from "./NavigationSidebar";
@@ -56,9 +60,18 @@ export const App = () => {
     refresh: refreshProfiles,
   } = useProfiles(revision);
 
+  const { teams, error: teamsError, refresh: refreshTeams } = useTeams(revision);
+
   const [selectedViber, setSelectedViber] = useState<string>(
     () => localStorage.getItem("vibestar.activeViber") || "",
   );
+
+  const [selectedTeam, setSelectedTeam] = useState<string>(
+    () => localStorage.getItem("vibestar.activeTeam") || "",
+  );
+
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [teamActivity, setTeamActivity] = useState<string>();
 
   const [computerOpen, setComputerOpen] = useState(false);
   const [runtimePhase, setRuntimePhase] = useState<string>();
@@ -106,6 +119,7 @@ export const App = () => {
         await window.vibestar.retryRuntime();
         await refresh();
         refreshProfiles();
+        refreshTeams();
       } else if (computerAvailable) {
         if (
           !computer.status?.reset_pending &&
@@ -126,16 +140,20 @@ export const App = () => {
   };
 
   const [newProfile, setNewProfile] = useState<AgentProfile>();
-  const [renameOnly, setRenameOnly] = useState(false);
+  const [editingTeam, setEditingTeam] = useState<TeamSummary>();
+  const [teamFormBusy, setTeamFormBusy] = useState(false);
   const [deleteProfile, setDeleteProfile] = useState<AgentProfile>();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [deleteTeam, setDeleteTeam] = useState<TeamSummary>();
+  const [deletingTeam, setDeletingTeam] = useState(false);
+  const [deleteTeamError, setDeleteTeamError] = useState("");
 
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => {
     try {
       const stored: unknown = JSON.parse(localStorage.getItem("vibestar.pinnedVibers") || "[]");
       return Array.isArray(stored)
-        ? [...new Set(stored.filter((id): id is string => typeof id === "string"))]
+        ? [...new Set(stored.filter((id): id is string => typeof id === "string"))].slice(0, 3)
         : [];
     } catch {
       return [];
@@ -143,8 +161,26 @@ export const App = () => {
   });
 
   const savePins = (next: string[]) => {
-    setPinnedIds(next);
-    localStorage.setItem("vibestar.pinnedVibers", JSON.stringify(next));
+    const unique = [...new Set(next)].slice(0, 3);
+    setPinnedIds(unique);
+    localStorage.setItem("vibestar.pinnedVibers", JSON.stringify(unique));
+  };
+
+  const [pinnedTeamIds, setPinnedTeamIds] = useState<string[]>(() => {
+    try {
+      const stored: unknown = JSON.parse(localStorage.getItem("vibestar.pinnedTeams") || "[]");
+      return Array.isArray(stored)
+        ? [...new Set(stored.filter((id): id is string => typeof id === "string"))].slice(0, 3)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const saveTeamPins = (next: string[]) => {
+    const unique = [...new Set(next)].slice(0, 3);
+    setPinnedTeamIds(unique);
+    localStorage.setItem("vibestar.pinnedTeams", JSON.stringify(unique));
   };
 
   const confirmDelete = async (profile: AgentProfile) => {
@@ -154,6 +190,7 @@ export const App = () => {
       await rpc("profile.delete", { profile_id: profile.id, confirmed: true });
       savePins(pinnedIds.filter((id) => id !== profile.id));
       refreshProfiles();
+      refreshTeams();
       setDeleteProfile(undefined);
     } catch (reason) {
       setDeleteError(errorMessage(reason));
@@ -162,12 +199,31 @@ export const App = () => {
     }
   };
 
+  const confirmDeleteTeam = async (team: TeamSummary) => {
+    setDeletingTeam(true);
+    setDeleteTeamError("");
+    try {
+      await rpc("viber.team.delete", { team_id: team.id });
+      saveTeamPins(pinnedTeamIds.filter((id) => id !== team.id));
+      if (selectedTeam === team.id) {
+        setSelectedTeam("");
+        localStorage.removeItem("vibestar.activeTeam");
+        setMembersOpen(false);
+      }
+
+      refreshTeams();
+      setDeleteTeam(undefined);
+    } catch (reason) {
+      setDeleteTeamError(errorMessage(reason));
+    } finally {
+      setDeletingTeam(false);
+    }
+  };
+
   const createViber = () => {
     if (!snapshot) {
       return;
     }
-
-    setRenameOnly(false);
 
     setNewProfile({
       id: crypto.randomUUID(),
@@ -256,8 +312,19 @@ export const App = () => {
   const openViber = useCallback((profile: AgentProfile) => {
     setSelectedViber(profile.id);
     localStorage.setItem("vibestar.activeViber", profile.id);
+    setSelectedTeam("");
+    localStorage.removeItem("vibestar.activeTeam");
+    setMembersOpen(false);
   }, []);
 
+  const openTeam = useCallback((team: TeamSummary) => {
+    setSelectedTeam(team.id);
+    localStorage.setItem("vibestar.activeTeam", team.id);
+    setTeamActivity(undefined);
+    setComputerOpen(false);
+  }, []);
+
+  const activeTeam = teams.find((team) => team.id === selectedTeam);
   const chatProfile = profiles.find((p) => p.id === selectedViber) || profiles[0];
 
   const availableSidebarWidth = Math.max(
@@ -270,6 +337,7 @@ export const App = () => {
     : collapsedSidebarWidth;
 
   const maxComputerWidth = Math.max(340, Math.min(680, windowWidth - visibleSidebarWidth - 320));
+  const maxTeamMembersWidth = Math.max(320, Math.min(720, windowWidth - visibleSidebarWidth - 300));
 
   const visibleComputerWidth = Math.min(computerWidth, maxComputerWidth);
 
@@ -289,10 +357,20 @@ export const App = () => {
           profilesError={profilesError}
           createViber={createViber}
           selectViber={openViber}
-          selectedViber={chatProfile?.id}
+          selectedViber={activeTeam ? undefined : chatProfile?.id}
+          teams={teams}
+          teamsError={teamsError}
+          selectedTeam={activeTeam?.id}
+          selectTeam={openTeam}
           pinnedIds={pinnedIds}
+          pinnedTeamIds={pinnedTeamIds}
           onViberAction={(action, profile) => {
             if (action === "pin") {
+              if (!pinnedIds.includes(profile.id) && pinnedIds.length >= 3) {
+                notify.error("You can pin up to three Vibers.", { id: "pinned-vibers" });
+                return;
+              }
+
               savePins(
                 pinnedIds.includes(profile.id)
                   ? pinnedIds.filter((id) => id !== profile.id)
@@ -302,8 +380,26 @@ export const App = () => {
               setDeleteError("");
               setDeleteProfile(profile);
             } else {
-              setRenameOnly(action === "rename");
               setNewProfile(profile);
+            }
+          }}
+          onTeamAction={(action, team) => {
+            if (action === "pin") {
+              if (!pinnedTeamIds.includes(team.id) && pinnedTeamIds.length >= 3) {
+                notify.error("You can pin up to three Teams.", { id: "pinned-teams" });
+                return;
+              }
+
+              saveTeamPins(
+                pinnedTeamIds.includes(team.id)
+                  ? pinnedTeamIds.filter((id) => id !== team.id)
+                  : [...pinnedTeamIds, team.id],
+              );
+            } else if (action === "delete") {
+              setDeleteTeamError("");
+              setDeleteTeam(team);
+            } else {
+              setEditingTeam(team);
             }
           }}
           openTool={openTool}
@@ -328,9 +424,20 @@ export const App = () => {
             computer={computerBoot}
           />
           <TitleBar
-            profile={chatProfile}
-            computerOpen={computerOpen}
-            onToggleComputer={() => setComputerOpen((open) => !open)}
+            profile={activeTeam ? undefined : chatProfile}
+            team={activeTeam}
+            teamProfiles={profiles}
+            activity={activeTeam ? teamActivity : undefined}
+            computerOpen={activeTeam ? membersOpen : computerOpen}
+            onToggleComputer={() => {
+              if (activeTeam) {
+                setMembersOpen((open) => !open);
+                setComputerOpen(false);
+              } else {
+                setComputerOpen((open) => !open);
+                setMembersOpen(false);
+              }
+            }}
           />
           <div className="flex flex-1 min-h-0 overflow-hidden">
             <main className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
@@ -343,7 +450,20 @@ export const App = () => {
                 </p>
               )}
 
-              {chatProfile ? (
+              {activeTeam ? (
+                <TeamChat
+                  key={activeTeam.id}
+                  team={activeTeam}
+                  profiles={profiles}
+                  revision={revision}
+                  membersOpen={membersOpen}
+                  membersMaxWidth={maxTeamMembersWidth}
+                  onActivity={setTeamActivity}
+                  computerSupported={computerSupported}
+                  computerStatus={computer.status}
+                  computerReset={computer.reset}
+                />
+              ) : chatProfile ? (
                 <ViberChat
                   key={chatProfile.id}
                   profile={chatProfile}
@@ -361,7 +481,7 @@ export const App = () => {
               )}
             </main>
 
-            {computerOpen && (
+            {computerOpen && !activeTeam && (
               <>
                 <ResizeHandle
                   label="Resize computer panel"
@@ -403,7 +523,7 @@ export const App = () => {
           <CreateViberDialog
             key={newProfile.id}
             profile={newProfile}
-            renameOnly={renameOnly}
+            profiles={profiles}
             close={() => {
               setNewProfile(undefined);
             }}
@@ -413,7 +533,53 @@ export const App = () => {
                 openViber(created);
               }
             }}
+            teamSaved={(team) => {
+              refreshTeams();
+              openTeam(team);
+            }}
           />
+        )}
+
+        {editingTeam && (
+          <WorkspaceOverlay
+            label="Edit Team"
+            className="viber-editor-overlay viber-create-overlay"
+            onClose={() => {
+              if (!teamFormBusy) {
+                setEditingTeam(undefined);
+              }
+            }}
+            dismissOnBackdrop
+          >
+            <header className="viber-editor-heading flex min-h-13 items-center shrink-0 gap-3">
+              <h2 className="text-[17px] tracking-[-0.02em]">Edit Team</h2>
+              <Button
+                className="ml-auto"
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={teamFormBusy}
+                onClick={() => setEditingTeam(undefined)}
+              >
+                Close
+              </Button>
+            </header>
+            <CreateTeamForm
+              key={editingTeam.id}
+              team={editingTeam}
+              profiles={profiles}
+              onPendingChange={setTeamFormBusy}
+              close={() => {
+                if (!teamFormBusy) {
+                  setEditingTeam(undefined);
+                }
+              }}
+              saved={() => {
+                refreshTeams();
+                setEditingTeam(undefined);
+              }}
+            />
+          </WorkspaceOverlay>
         )}
 
         {deleteProfile && (
@@ -450,6 +616,40 @@ export const App = () => {
           </WorkspaceOverlay>
         )}
 
+        {deleteTeam && (
+          <WorkspaceOverlay
+            label="Delete Team"
+            className="viber-delete-overlay"
+            onClose={() => {
+              if (!deletingTeam) {
+                setDeleteTeam(undefined);
+              }
+            }}
+          >
+            <h2>Delete {deleteTeam.name}?</h2>
+            <p className="mt-2 text-ink-secondary">
+              This removes the team, its shared conversation, and its team workspace.
+            </p>
+            {deleteTeamError && (
+              <p className="error" role="alert">
+                {deleteTeamError}
+              </p>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <Button disabled={deletingTeam} onClick={() => setDeleteTeam(undefined)}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                busy={deletingTeam}
+                onClick={() => void confirmDeleteTeam(deleteTeam)}
+              >
+                Delete Team
+              </Button>
+            </div>
+          </WorkspaceOverlay>
+        )}
+
         {palette && (
           <CommandPalette
             close={() => setPalette(false)}
@@ -468,9 +668,16 @@ export const App = () => {
               })),
               {
                 id: "computer",
-                label: "Computer",
-                detail: "Shared workspace desktop",
-                run: () => setComputerOpen(true),
+                label: activeTeam ? "Team members" : "Computer",
+                detail: activeTeam ? "Show members of the active team" : "Shared workspace desktop",
+                run: () => {
+                  if (activeTeam) {
+                    setComputerOpen(false);
+                    setMembersOpen(true);
+                  } else {
+                    setComputerOpen(true);
+                  }
+                },
               },
               {
                 id: "repositories",
@@ -489,6 +696,12 @@ export const App = () => {
                 label: "AI Usage",
                 detail: "Token and runtime metrics",
                 run: () => openTool("Usage"),
+              },
+              {
+                id: "avatar-system",
+                label: "Avatar System",
+                detail: "Viber mascots and design system",
+                run: () => openTool("Avatar System"),
               },
               {
                 id: "settings",

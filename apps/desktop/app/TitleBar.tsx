@@ -2,14 +2,22 @@ import { useEffect, useState, useRef } from "react";
 import { Minus, Square, Copy, X, Monitor } from "lucide-react";
 
 import type { AgentProfile } from "../../core/vibers/contracts";
-import { ViberFace } from "../features/vibers/ViberFace";
+import type { TeamSummary } from "../../core/teams/contracts";
+import { TeamAvatar } from "../features/teams/TeamAvatar";
+import { ViberProfileAvatar } from "../features/vibers/ViberAvatar";
 
 export const TitleBar = ({
   profile,
+  team,
+  teamProfiles = [],
+  activity,
   computerOpen = false,
   onToggleComputer,
 }: {
   profile?: AgentProfile;
+  team?: Pick<TeamSummary, "name" | "logo" | "participants">;
+  teamProfiles?: AgentProfile[];
+  activity?: string;
   computerOpen?: boolean;
   onToggleComputer?: () => void;
 } = {}) => {
@@ -63,7 +71,7 @@ export const TitleBar = ({
   const control = (action: () => Promise<void>) => void action().catch((e) => setError(String(e)));
   return (
     <header
-      className={`titlebar flex items-center select-none ${profile ? "titlebar-chat" : "border-b border-b-border"} ${manualDragging ? "titlebar-manual" : ""}`}
+      className={`titlebar flex items-center select-none ${team ? "titlebar-chat titlebar-team" : profile ? "titlebar-chat" : "border-b border-b-border"} ${manualDragging ? "titlebar-manual" : ""}`}
       onPointerDown={(event) => {
         if (
           !manualDragging ||
@@ -106,8 +114,27 @@ export const TitleBar = ({
       }}
     >
       <div className="titlebar-identity flex flex-1 min-w-0 items-center gap-1.5 px-3">
-        {profile && <ViberFace profile={profile} className="size-12 shrink-0" />}
-        <strong className="truncate text-[16px] font-bold">{profile?.name || "Vibestar"}</strong>
+        {team ? (
+          <TeamAvatar team={team} profiles={teamProfiles} className="titlebar-team-avatar" />
+        ) : (
+          profile && <ViberProfileAvatar profile={profile} className="size-12 shrink-0" />
+        )}
+        <span className="grid min-w-0">
+          <strong className="truncate text-[16px] font-bold">
+            {team?.name || profile?.name || "Vibestar"}
+          </strong>
+          {team && (
+            <span className="titlebar-activity truncate text-[12px] text-ink-secondary">
+              {team.participants.length} {team.participants.length === 1 ? "Viber" : "Vibers"}
+              {activity && (
+                <>
+                  {" · "}
+                  <span role="status">{activity}</span>
+                </>
+              )}
+            </span>
+          )}
+        </span>
       </div>
 
       {error && (
@@ -120,10 +147,12 @@ export const TitleBar = ({
         <button
           type="button"
           className={`titlebar-computer w-12 h-full grid place-items-center shrink-0 ml-auto p-0 [border:0] [border-radius:0] cursor-pointer ${computerOpen ? "bg-surface-hover text-foreground" : "bg-transparent text-ink-secondary"}`}
-          aria-label="Computer"
+          aria-label={team ? "Team members" : "Computer"}
           aria-expanded={computerOpen}
-          aria-controls={computerOpen ? "computer-panel" : undefined}
-          title="Computer"
+          aria-controls={
+            computerOpen ? (team ? "team-members-panel" : "computer-panel") : undefined
+          }
+          title={team ? "Team members" : "Computer"}
           onClick={onToggleComputer}
         >
           <Monitor size={16} aria-hidden="true" />
