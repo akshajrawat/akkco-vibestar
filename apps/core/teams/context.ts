@@ -58,7 +58,10 @@ export const teamHandles = (
  * An assignment is a line that opens with a member's handle. Handles elsewhere in the text,
  * including inside code blocks, only refer to the member.
  */
-export const teamAssignments = (content: string, roster: TeamRosterMember[]): TeamMention[] => {
+export const teamAssignments = (
+  content: string,
+  roster: Pick<TeamRosterMember, "id" | "handle">[],
+): TeamMention[] => {
   const members = [...roster].sort((left, right) => right.handle.length - left.handle.length);
   const mentions: TeamMention[] = [];
   let offset = 0;

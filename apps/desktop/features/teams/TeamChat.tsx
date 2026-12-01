@@ -11,6 +11,7 @@ import { ArrowLeft, Check, CircleUserRound, Copy, CornerUpLeft, Square, X } from
 import type { ComputerStatus } from "../../../core/computers/contracts";
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import {
+  teamMessageLimit,
   teamMessagePageSize,
   type TeamDetail,
   type TeamMessage,
@@ -496,12 +497,16 @@ export const TeamChat = ({
                 <TeamWelcome team={teamSummary} profiles={profiles} />
               ) : (
                 <>
-                  {detail.has_more && (
+                  {detail.has_more && messageLimit < teamMessageLimit && (
                     <Button
                       className="self-center"
                       variant="ghost"
                       size="sm"
-                      onClick={() => setMessageLimit((limit) => limit + teamMessagePageSize)}
+                      onClick={() =>
+                        setMessageLimit((limit) =>
+                          Math.min(limit + teamMessagePageSize, teamMessageLimit),
+                        )
+                      }
                     >
                       Load earlier messages
                     </Button>

@@ -270,6 +270,7 @@ flowchart LR
     Context --> Runner
     Runner <--> Threads[("Provider threads per team and Viber")]
     Runner --> Response["Streamed response · reply to triggering message"]
+    Response -- "recovered after restart" --> Interrupted["Assigned replies shown as interrupted · not started"]
     Response --> History
     Runner --> Activity["Header activity and member status"]
     Team --> Panel["Member panel · resizable · member opens Shared Computer"]

@@ -372,6 +372,21 @@ it("loads earlier messages when the feed is bounded", async () => {
   );
 });
 
+it("stops loading earlier messages at the request limit", async () => {
+  rpc.mockResolvedValue({ ...detail, has_more: true });
+  renderChat();
+
+  for (let limit = 200; limit <= 10_000; limit += 100) {
+    fireEvent.click(await screen.findByRole("button", { name: "Load earlier messages" }));
+
+    await waitFor(() =>
+      expect(rpc).toHaveBeenCalledWith("viber.team.get", { team_id: teamId, limit }),
+    );
+  }
+
+  expect(screen.queryByRole("button", { name: "Load earlier messages" })).toBeNull();
+});
+
 it("hides schedules from a previous roster until the new roster loads", async () => {
   rpc.mockImplementation((_method: string, { profile_id }: { profile_id: string }) =>
     profile_id === planner.id
@@ -484,6 +499,8 @@ it("marks the Chief of Staff and saves a member's model from the panel", async (
 
   const chief = screen.getByText("Chief of Staff").closest("li")!;
   expect(chief.textContent).toContain("Reviewer");
+  within(chief).getByRole("button", { name: "Open Reviewer computer, Chief of Staff" });
+  screen.getByRole("button", { name: "Open Implementer computer" });
 
   const model = within(screen.getByRole("group", { name: "Implementer model" }));
   fireEvent.click(model.getByRole("combobox", { name: /Model/ }));

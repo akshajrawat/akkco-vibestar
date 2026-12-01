@@ -6,11 +6,12 @@ import {
   viberSchedulesSchema,
 } from "./schema";
 import BetterSqlite3 from "better-sqlite3";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, open, rename, rm } from "node:fs/promises";
 import { exists } from "../workspace/paths";
 import { ConversationOutputSchema } from "../execution/contracts";
 import { redact } from "../execution/runtime/process";
+import { teamAssignments } from "../teams/context";
 import { teamSchema } from "../teams/schema";
 import { PersistedRecords } from "./records";
 import { RepositoryRecordSchema, sqliteFilePaths } from "./contracts";
@@ -557,9 +558,11 @@ export class Database {
         provider: string;
         conversation_id: string | null;
         output: string;
+        roster: string;
         source_order: number | null;
       }>(
         `SELECT m.id,m.team_id,m.profile_id,r.provider,r.conversation_id,r.output,
+           COALESCE(json_extract(r.execution,'$.team_roster'),'[]') AS roster,
            s.published_order AS source_order
          FROM viber_team_messages m
          JOIN utility_runs r ON r.id=m.run_id
@@ -580,10 +583,28 @@ export class Database {
           continue;
         }
 
+        const roster = JSON.parse(message.roster) as { id: string; handle: string }[];
+
+        const active = new Set(
+          this.all<{ profile_id: string }>(
+            `SELECT profile_id FROM viber_team_participants WHERE team_id=?
+               AND profile_id NOT IN (SELECT profile_id FROM retired_viber_profiles)`,
+            message.team_id,
+          ).map(({ profile_id }) => profile_id),
+        );
+
+        const content = redact(summary);
+
+        const mentions = teamAssignments(
+          content,
+          roster.filter(({ id }) => active.has(id)),
+        );
+
         const updated = this.run(
-          `UPDATE viber_team_messages SET status='completed',content=?,error=NULL,
+          `UPDATE viber_team_messages SET status='completed',content=?,mentions=?,error=NULL,
              published_order=?,created_at=? WHERE team_id=? AND id=? AND status IN ('queued','running')`,
-          redact(summary),
+          content,
+          JSON.stringify(mentions),
           nextPublication,
           timestamp,
           message.team_id,
@@ -596,6 +617,22 @@ export class Database {
 
         nextPublication += 1;
         this.run("UPDATE viber_teams SET updated_at=? WHERE id=?", timestamp, message.team_id);
+
+        // Assigned work is never started here. The sweep below interrupts it with the other queued replies.
+        for (const profileId of new Set(mentions.map(({ profile_id }) => profile_id))) {
+          this.run(
+            `INSERT INTO viber_team_messages(id,team_id,profile_id,sender_name,content,reply_to_id,status,created_at)
+             SELECT ?,?,p.id,json_extract(r.data,'$.name'),'',?,'queued',?
+             FROM agent_profiles p
+             JOIN agent_profile_revisions r ON r.profile_id=p.id AND r.revision=p.current_revision
+             WHERE p.id=?`,
+            randomUUID(),
+            message.team_id,
+            message.id,
+            timestamp,
+            profileId,
+          );
+        }
 
         if (message.source_order !== null) {
           this.run(

@@ -508,13 +508,15 @@ export class TeamStore {
 
   finishRemoval = (id: string) => this.db.run("DELETE FROM viber_team_removals WHERE id=?", id);
 
-  markInvocation = (teamId: string, messageId: string) => {
+  /** Recovery reads the roster back to record the assignments of a reply it publishes. */
+  markInvocation = (teamId: string, messageId: string, roster: TeamRosterMember[]) => {
     const result = this.db.run(
       `UPDATE utility_runs SET execution=json_set(COALESCE(execution,'{}'),'$.invocation_started',1,
          '$.workspace_id',(SELECT json_extract(p.workspace,'$.id') FROM viber_team_participants p
            JOIN viber_team_messages m ON m.team_id=p.team_id AND m.profile_id=p.profile_id
-           WHERE m.run_id=utility_runs.id))
+           WHERE m.run_id=utility_runs.id),'$.team_roster',json(?))
        WHERE id=(SELECT run_id FROM viber_team_messages WHERE team_id=? AND id=? AND status='running')`,
+      JSON.stringify(roster.map(({ id, handle }) => ({ id, handle }))),
       teamId,
       messageId,
     );

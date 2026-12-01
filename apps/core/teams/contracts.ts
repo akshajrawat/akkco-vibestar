@@ -16,8 +16,10 @@ export const TeamScopeSchema = z.object({ team_id: identity }).strict();
 
 export const teamMessagePageSize = 100;
 
+export const teamMessageLimit = 10_000;
+
 export const TeamDetailSchema = TeamScopeSchema.extend({
-  limit: z.number().int().min(1).max(10_000).default(teamMessagePageSize),
+  limit: z.number().int().min(1).max(teamMessageLimit).default(teamMessagePageSize),
 });
 
 export const TeamSaveSchema = z

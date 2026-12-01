@@ -262,7 +262,7 @@ export class TeamExecution {
         protocol: thread?.protocol ?? undefined,
         bindRun: (runId) => this.store.bindRun(teamId, messageId, runId),
         markInvocation: () => {
-          this.store.markInvocation(teamId, messageId);
+          this.store.markInvocation(teamId, messageId, roster);
           if (thread) {
             this.engine.db.run(
               "UPDATE viber_team_threads SET status='uncertain' WHERE team_id=? AND profile_id=? AND provider=? AND thread_id=?",

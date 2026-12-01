@@ -621,6 +621,66 @@ it("publishes a completed provider reply during recovery exactly once", async ()
   expect(await teamDetail(rpc, team.id)).toEqual(snapshot);
 });
 
+it("records the assignments of a recovered Chief of Staff reply without starting them", async () => {
+  const team = await saveTeam(rpc, {
+    participant_ids: [implementer, reviewer, planner],
+    chief_id: planner,
+  });
+
+  provider.replies.push("Nothing to assign.");
+  await sendTeamMessage(rpc, team.id, { content: "Ship the release" });
+  const reply = responses(await waitForResponses(rpc, team.id, 1))[0];
+
+  engine.db.run(
+    "UPDATE viber_team_messages SET status='running',content='',published_order=NULL WHERE id=?",
+    reply.id,
+  );
+
+  engine.db.run(
+    "UPDATE utility_runs SET output=? WHERE id=?",
+    JSON.stringify({
+      summary: "On it.\n@Reviewer check the release.\n@Implementer fix it.\n@Reviewer recheck.",
+    }),
+    reply.run_id,
+  );
+
+  // Former members are not assigned, even when the prompt listed them.
+  engine.db.run(
+    "DELETE FROM viber_team_participants WHERE team_id=? AND profile_id=?",
+    team.id,
+    implementer,
+  );
+
+  const restart = async () => {
+    await rpc.close();
+    await engine.close();
+    provider = new TeamTestProvider();
+    engine = await createFixtureEngine(join(dir, "data"), () => provider);
+    rpc = new Rpc(engine);
+    return teamDetail(rpc, team.id);
+  };
+
+  const recovered = await restart();
+  const [chief, ...assigned] = responses(recovered);
+
+  expect(chief).toMatchObject({ id: reply.id, status: "completed" });
+  expect(chief.mentions.map(({ profile_id }) => profile_id)).toEqual([reviewer, reviewer]);
+  expect(chief.mentions[0]).toEqual({ profile_id: reviewer, start: 7, end: 16 });
+
+  expect(assigned).toEqual([
+    expect.objectContaining({
+      profile_id: reviewer,
+      sender_name: "Reviewer",
+      reply_to_id: chief.id,
+      status: "interrupted",
+      error: "Execution core stopped. Send a new message to continue.",
+    }),
+  ]);
+
+  expect(provider.requests).toHaveLength(0);
+  expect(await restart()).toEqual(recovered);
+});
+
 const mentionReviewer = (content: string) => ({
   content,
   mentions: [mention(content, "Reviewer", reviewer)],

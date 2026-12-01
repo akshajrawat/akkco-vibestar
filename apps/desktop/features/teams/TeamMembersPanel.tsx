@@ -86,7 +86,7 @@ export const TeamMembersPanel = ({
                     type="button"
                     className="team-member flex min-w-0 w-full items-center gap-3 rounded-xl border-0 bg-transparent px-2 py-2 text-left"
                     data-state={state}
-                    aria-label={`Open ${member.name} computer`}
+                    aria-label={`Open ${member.name} computer${member.profile_id === chiefId ? ", Chief of Staff" : ""}`}
                     title={`Open ${member.name} computer`}
                     onClick={() => onOpenMember?.(member)}
                   >
