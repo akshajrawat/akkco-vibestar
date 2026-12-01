@@ -18,7 +18,7 @@ import type { Database } from "../../storage/database";
 import type { GitWorkspace } from "../../workspace/git";
 import { execute, redact, type ProcessRequest } from "../runtime/process";
 import { BoundedWriter } from "../output/bounded-output";
-import { AgentExecutionSchema, type AgentExecution } from "../contracts";
+import { AgentExecutionSchema, type AgentExecution, type AgentProviderName } from "../contracts";
 import { executionSchema } from "./execution-output";
 import { ViberSessionStore } from "../../vibers/store";
 import type { ViberMemory } from "../../vibers/memory";
@@ -75,10 +75,7 @@ export class AgentRunner {
     private readonly db: Database,
     private readonly git: GitWorkspace,
     private readonly emit: (e: CoreEvent) => void,
-    private readonly providers: (
-      stage: number,
-      provider?: "codex" | "antigravity",
-    ) => AgentProvider,
+    private readonly providers: (stage: number, provider?: AgentProviderName) => AgentProvider,
   ) {}
 
   clearProviderDetection = () => this.detections.clear();
@@ -94,7 +91,7 @@ export class AgentRunner {
     signal.throwIfAborted();
     // Cache successful official discovery briefly, never authentication failures or fixture capabilities.
     if (
-      ["codex", "antigravity"].includes(value.provider) &&
+      ["codex", "antigravity", "claude"].includes(value.provider) &&
       value.installed &&
       value.connected &&
       value.capabilities.length
@@ -145,7 +142,7 @@ export class AgentRunner {
       throw new AdeError("isolation", "Viber workspace does not match its saved session.");
     }
 
-    const direct = provider.invocation({
+    const direct = await provider.invocation({
       runId: randomUUID(),
       cwd,
       stage: 0,
@@ -416,20 +413,21 @@ export class AgentRunner {
       if (!detection.installed || !detection.capabilities.length) {
         throw new AdeError(
           "provider_unavailable",
-          detection.error || `${provider.name} CLI is unavailable`,
+          detection.error || `${provider.name} is unavailable`,
         );
       }
 
       if (!detection.connected) {
         throw new AdeError(
           "authentication",
-          `Connect ${provider.name} on the Providers page using the official CLI.`,
+          detection.error ||
+            `Connect ${provider.name} on the Providers page using the official CLI.`,
         );
       }
 
       if (
         sessionId &&
-        ["codex", "antigravity"].includes(detection.provider) &&
+        ["codex", "antigravity", "claude"].includes(detection.provider) &&
         !detection.capabilities.includes("native-conversations")
       ) {
         throw new AdeError(
@@ -549,7 +547,7 @@ export class AgentRunner {
 
       let awaitingContext = false;
 
-      const prepareInvocation = (
+      const prepareInvocation = async (
         text: string,
         thread: AgentRunRequest["conversation"],
         preload?: AgentRunRequest["preload"],
@@ -558,7 +556,7 @@ export class AgentRunner {
         awaitingContext = !!preload?.context;
         unsavedShares = [];
 
-        const directInvocation = provider.invocation({
+        const request: AgentRunRequest = {
           runId: id,
           cwd: providerCwd,
           stage: 0,
@@ -581,7 +579,7 @@ export class AgentRunner {
           conversation: thread,
           signal: runSignal,
           viberMemory:
-            memory && ["codex", "antigravity"].includes(detection.provider)
+            memory && ["codex", "antigravity", "claude"].includes(detection.provider)
               ? {
                   recall: memory.recall
                     ? (threadId) => {
@@ -621,7 +619,9 @@ export class AgentRunner {
                 },
               }
             : preload,
-        });
+        };
+
+        const directInvocation = await provider.invocation(request);
 
         return sandboxInvocation(
           this.root,

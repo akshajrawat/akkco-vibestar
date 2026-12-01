@@ -1,3 +1,4 @@
+import type { AgentProviderName } from "../execution/contracts";
 import type { Settings } from "../domain";
 import type { Database } from "../storage/database";
 import { memoryTextKey } from "./memory-evidence";
@@ -8,7 +9,7 @@ export interface MemoryTurnScope {
   sessionId: string;
   messageId: string;
   repositoryId: string | null;
-  provider: "codex" | "antigravity";
+  provider: AgentProviderName;
 }
 
 export interface MemoryMatch {

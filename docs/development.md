@@ -21,6 +21,17 @@ Install official provider CLIs separately and authenticate through their support
 login flows. Discoverable models/efforts come from those CLIs, not hardcoded tier claims.
 Unit/integration/security fixtures do not require logged-in providers.
 
+For Claude Code, save a Claude Console workspace API key as the only line in
+`~/.config/akkco-vibestar/claude-api-key` with permissions `0600` under the Linux or
+WSL account running Vibestar Core. Refresh **Providers** and choose a Claude model
+in chat. This opts into Claude Console API billing. The Agent SDK backend supports
+workspace reads and edits under the Viber's access setting and the existing
+Vibestar tools. Shell commands are unavailable in Claude turns.
+
+Run `npm run build` followed by `npm run test:claude:live` inside that same
+environment to check model discovery, streaming, workspace editing and native
+session resume. The smoke check uses two billed turns and a disposable workspace.
+
 ## Run the checkout
 
 ```bash

@@ -27,7 +27,7 @@ it("/clear clears both native contexts only when the target Viber is idle", asyn
   const hold = "Hold this fake turn open";
 
   const engine = await createFixtureEngine(join(directory, "data"), (_stage, name = "codex") => ({
-    ...adapters[name],
+    ...(name === "antigravity" ? adapters.antigravity : adapters.codex),
     detect: async () => ({ ...(await detectFixtureProvider()), provider: name }),
     invocation: (request) => {
       requests.push(request);

@@ -1,4 +1,4 @@
-import { Plug } from "lucide-react";
+import { Code2, Plug } from "lucide-react";
 
 import openai from "../../assets/brands/openai.svg";
 import antigravity from "../../assets/brands/antigravity.svg";
@@ -27,6 +27,10 @@ export const ProviderIcon = ({
           : provider === "github"
             ? { source: github, name: "github" }
             : null;
+
+  if (provider === "claude") {
+    return <Code2 className="inline-block flex-none align-middle" size={size} aria-hidden="true" />;
+  }
 
   return brand ? (
     <img

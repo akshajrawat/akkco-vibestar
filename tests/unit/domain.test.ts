@@ -63,7 +63,7 @@ describe("domain and persistence", () => {
     expect(settings.viber_memory).toEqual({
       ...defaultSettings.viber_memory,
       recall: true,
-      share_with: { codex: false, antigravity: true },
+      share_with: { codex: false, antigravity: true, claude: false },
     });
   });
 

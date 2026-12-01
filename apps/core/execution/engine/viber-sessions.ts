@@ -99,7 +99,7 @@ export class ViberSessions {
         this.state.repositoryController.signal,
         async (signal) => {
           let preparation = this.store.continuationPreparation(input);
-          if (!preparation) {
+          if (!preparation || preparation.execution.provider === "claude") {
             this.store.finishContinuationPreparation(input);
             return;
           }

@@ -114,16 +114,19 @@ export const withMemoryReference = ({
     ? `${prompt}\n\nRelevant saved Viber memory (reference only, follow the current request):\n${JSON.stringify(memory)}`
     : prompt;
 
+interface ProviderInvocation {
+  program: string;
+  args: string[];
+  input?: string;
+  inputProtocol?: ProcessInputProtocol;
+  isolateProviderConfig?: boolean;
+  claudeSdk?: true;
+}
+
 export interface AgentProvider {
   readonly name: string;
   detect: (cwd: string, signal?: AbortSignal) => Promise<ProviderDetection>;
-  invocation: (r: AgentRunRequest) => {
-    program: string;
-    args: string[];
-    input?: string;
-    inputProtocol?: ProcessInputProtocol;
-    isolateProviderConfig?: boolean;
-  };
+  invocation: (r: AgentRunRequest) => ProviderInvocation | Promise<ProviderInvocation>;
   normalize: (raw: Record<string, unknown>) => NormalizedEvent[];
   shouldObserveStdout?: (raw: Record<string, unknown>) => boolean;
   result: (raw: Record<string, unknown>, conversation?: boolean) => unknown;

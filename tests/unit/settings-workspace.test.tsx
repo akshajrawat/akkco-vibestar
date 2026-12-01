@@ -205,7 +205,9 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces with indep
   expect(rpc).toHaveBeenLastCalledWith(
     "settings.save",
     expect.objectContaining({
-      viber_memory: expect.objectContaining({ share_with: { codex: true, antigravity: false } }),
+      viber_memory: expect.objectContaining({
+        share_with: { codex: true, antigravity: false, claude: false },
+      }),
     }),
   );
 

@@ -24,7 +24,7 @@ export const ProvidersPage = ({
     <div className="page px-[clamp(20px,_3vw,_48px)] py-7.5 flex-1 min-h-0 providers-page">
       <PageHeader
         title="Providers"
-        description="Connect your developer tools through their official command-line sign-in."
+        description="Connect developer tools in the Vibestar Core environment."
         actions={
           <button
             type="button"
@@ -34,7 +34,7 @@ export const ProvidersPage = ({
             aria-label="Refresh providers"
           >
             <RefreshCw size={13} className={loading ? "spinning" : ""} aria-hidden="true" />
-            <span>{loading ? "Detecting installed CLIs…" : "Refresh"}</span>
+            <span>{loading ? "Detecting providers…" : "Refresh"}</span>
           </button>
         }
       />
@@ -51,12 +51,16 @@ export const ProvidersPage = ({
               ? "GitHub"
               : p.provider === "codex"
                 ? "OpenAI Codex"
-                : "Google Antigravity";
+                : p.provider === "claude"
+                  ? "Claude Code"
+                  : "Google Antigravity";
 
           const connected = p.connected;
 
           const provider =
-            p.provider === "codex" || p.provider === "antigravity" ? p.provider : null;
+            p.provider === "codex" || p.provider === "antigravity" || p.provider === "claude"
+              ? p.provider
+              : null;
 
           return (
             <section
@@ -71,15 +75,27 @@ export const ProvidersPage = ({
                 <h2>{name}</h2>
                 <p className={connected ? "success" : "subtle"}>
                   {connected && <CheckCircle2 size={12} />}{" "}
-                  {connected ? "Connected" : p.installed ? "Not connected" : "CLI not installed"}
+                  {connected
+                    ? "Connected"
+                    : p.installed
+                      ? "Not connected"
+                      : "Provider runtime unavailable"}
                 </p>
-                {p.accountLabel && <p className="subtle">{p.accountLabel}</p>}
+                {p.provider === "claude" && (
+                  <p className="subtle">
+                    Claude Console API billing. Configure your API key in the Linux or WSL account
+                    running Vibestar Core, then refresh.
+                  </p>
+                )}
+                {p.accountLabel && p.provider !== "claude" && (
+                  <p className="subtle">{p.accountLabel}</p>
+                )}
                 {p.error && <p className="warning">{p.error}</p>}
                 <details>
                   <summary>
                     {p.models.length ? `${p.models.length} available models` : "Model availability"}
                   </summary>
-                  <p className="subtle">{p.version || "CLI not installed"}</p>
+                  <p className="subtle">{p.version || "Provider runtime unavailable"}</p>
                   <p className="subtle">
                     {p.capabilities.join(" · ") || "Capabilities unavailable"}
                   </p>
@@ -91,7 +107,9 @@ export const ProvidersPage = ({
                         .join("\n")}
                     </pre>
                   )}
-                  {!p.models.length && <p className="subtle">No models reported by this CLI.</p>}
+                  {!p.models.length && (
+                    <p className="subtle">No models reported by this provider.</p>
+                  )}
                 </details>
                 {provider && memorySharing && (
                   <label className="mt-3 flex w-fit items-center gap-2 text-xs text-ink-secondary">
@@ -107,7 +125,7 @@ export const ProvidersPage = ({
                 )}
               </div>
 
-              {connected ? (
+              {p.provider === "claude" ? null : connected ? (
                 <button
                   type="button"
                   className="ghost-action-button inline-flex items-center gap-1.5 [border:0] px-2.5 py-1.5 text-[12px] font-medium [transition:background_var(--motion-fast),_color_var(--motion-fast)] disabled:opacity-50 focus-visible:[outline:1px_solid_var(--focus-ring)] focus-visible:outline-offset-[2px]"
@@ -128,8 +146,7 @@ export const ProvidersPage = ({
       </div>
 
       <p className="provider-footnote text-ink-muted text-[11px]">
-        Subscriptions and authentication are managed by the official CLIs in your execution
-        environment.
+        Codex and Antigravity subscriptions are managed by their official CLIs.
       </p>
 
       {login && (

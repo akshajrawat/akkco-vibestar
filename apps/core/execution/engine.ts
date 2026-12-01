@@ -17,6 +17,8 @@ import { EngineScheduling } from "./engine/scheduling";
 import { ExecutionState } from "./engine/state";
 import { processIdentity, terminateGroup } from "./runtime/process";
 import { AntigravityProvider } from "./providers/antigravity";
+import type { AgentProviderName } from "./contracts";
+import { ClaudeProvider } from "./providers/claude";
 import { CodexProvider } from "./providers/codex";
 import type { AgentProvider } from "./providers/contracts";
 import { ViberSessions } from "./engine/viber-sessions";
@@ -103,7 +105,7 @@ export class Engine extends EventEmitter {
     readonly root: string,
     private readonly release: () => Promise<void>,
     database: Database,
-    providers?: (stage: number, provider?: "codex" | "antigravity") => AgentProvider,
+    providers?: (stage: number, provider?: AgentProviderName) => AgentProvider,
     gitTransport?: (url: string) => string,
   ) {
     super();
@@ -130,8 +132,16 @@ export class Engine extends EventEmitter {
       this.git,
       this.publish,
       providers ??
-        ((_stage, provider) =>
-          provider === "antigravity" ? new AntigravityProvider() : new CodexProvider()),
+        ((_stage, provider) => {
+          switch (provider) {
+            case "antigravity":
+              return new AntigravityProvider();
+            case "claude":
+              return new ClaudeProvider();
+            default:
+              return new CodexProvider();
+          }
+        }),
     );
 
     this.repositories = new RepositoryOperations(
@@ -171,7 +181,7 @@ export class Engine extends EventEmitter {
 
   static create = async (
     root: string,
-    providers?: (stage: number, provider?: "codex" | "antigravity") => AgentProvider,
+    providers?: (stage: number, provider?: AgentProviderName) => AgentProvider,
     gitTransport?: (url: string) => string,
   ) => {
     root = await createLayout(root);
@@ -317,6 +327,7 @@ export class Engine extends EventEmitter {
     return Promise.all([
       new AntigravityProvider().detect(this.root),
       new CodexProvider().detect(this.root),
+      new ClaudeProvider().detect(this.root),
     ]);
   };
 }

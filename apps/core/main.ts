@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 
 import { Engine } from "./execution/engine";
+import { runClaudeWorker } from "./execution/providers/claude-worker";
 import { Rpc } from "./rpc";
 import { AdeError, defaultSettings } from "./domain";
 import { dataRootChoice, chooseDataRoot } from "./storage/bootstrap";
@@ -141,7 +142,14 @@ const main = async () => {
   lines.on("close", () => void stop());
 };
 
-void main().catch((e) => {
-  process.stderr.write(`${redact(String(e))}\n`);
+const claudeWorker = process.argv[2] === "--claude-agent";
+
+void (claudeWorker ? runClaudeWorker() : main()).catch((e) => {
+  process.stderr.write(
+    claudeWorker
+      ? "Claude Agent SDK failed. Check the configured API key and runtime.\n"
+      : `${redact(String(e))}\n`,
+  );
+
   process.exit(1);
 });

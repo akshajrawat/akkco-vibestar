@@ -17,7 +17,7 @@ await build({
   platform: "node",
   target: "node22",
   format: "cjs",
-  external: ["better-sqlite3", "node-pty"],
+  external: ["better-sqlite3", "node-pty", "@anthropic-ai/claude-agent-sdk"],
   sourcemap: true,
 });
 
@@ -72,7 +72,22 @@ if (process.platform !== "win32") {
           continue;
         }
 
-        await cp(p, join("out/core", p), { recursive: true });
+        const source = join("apps/core", p);
+
+        const fallback = await stat(source).then(
+          () => source,
+          () => p,
+        );
+
+        if (
+          !lockData.packages[p].optional ||
+          (await stat(fallback).then(
+            () => true,
+            () => false,
+          ))
+        ) {
+          await cp(fallback, join("out/core", p), { recursive: true });
+        }
       }
     }
 

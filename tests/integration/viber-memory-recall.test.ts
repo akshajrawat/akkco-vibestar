@@ -85,7 +85,7 @@ const facts = () =>
   );
 
 const vectorCount = () => engine.db.all("SELECT 1 FROM viber_memory_vectors").length;
-const codexSharing = { codex: true, antigravity: false } as const;
+const codexSharing = { codex: true, antigravity: false, claude: false } as const;
 
 const send = async (
   session: ViberSession,
@@ -195,7 +195,7 @@ it("gates lookup locally, ranks within the Viber and repo or topic, and rechecks
   expect(pick("native-thread")).toEqual(matches);
   engine.db.run("DELETE FROM viber_memory_facts WHERE profile_id=? AND id=?", profileId, first);
   expect(pick().map(({ id }) => id)).not.toContain(first);
-  await configure({ share_with: { codex: false, antigravity: false } });
+  await configure({ share_with: { codex: false, antigravity: false, claude: false } });
   expect(pick()).toEqual([]);
 
   await configure({ embedding_model: "fixture-v2", share_with: codexSharing });
@@ -817,7 +817,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 
   await configure({
     recall: true,
-    share_with: { codex: false, antigravity: true },
+    share_with: { codex: false, antigravity: true, claude: false },
     embedding_model: "fixture",
   });
 

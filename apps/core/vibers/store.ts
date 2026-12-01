@@ -667,7 +667,9 @@ export class ViberSessionStore {
       originalPrompt: snapshot?.originalPrompt ?? snapshot?.request.content ?? previous.content,
       provider:
         snapshot?.execution.provider ??
-        (previous.run_provider === "codex" || previous.run_provider === "antigravity"
+        (previous.run_provider === "codex" ||
+        previous.run_provider === "antigravity" ||
+        previous.run_provider === "claude"
           ? previous.run_provider
           : (session.thread?.provider ?? session.selection.provider)),
       threadId: previous.conversation_id,
@@ -833,7 +835,11 @@ export class ViberSessionStore {
         (interrupted.provider !== targetProvider ||
           candidateThread?.prepared_for === input.continue_message_id);
 
-      if (changedProvider && candidateThread?.prepared_for !== input.continue_message_id) {
+      if (
+        changedProvider &&
+        targetProvider !== "claude" &&
+        candidateThread?.prepared_for !== input.continue_message_id
+      ) {
         throw new AdeError("context", "Prepare the selected provider's thread before continuing.");
       }
 
@@ -846,16 +852,27 @@ export class ViberSessionStore {
 
       const referenceOnly = changedProvider || interrupted?.referenceOnly;
       const minRowid = this.lastClearRowid(session.id);
-      const recoveryHistory = interrupted && !thread ? this.history(session.id, minRowid) : [];
+      const claudeHandoff = changedProvider && targetProvider === "claude";
 
-      const conversation = thread
+      const recoveryHistory =
+        interrupted && (!thread || claudeHandoff)
+          ? this.history(session.id, minRowid, claudeHandoff ? thread : undefined)
+          : [];
+
+      const conversation = claudeHandoff
         ? {
-            threadId: thread.thread_id,
-            ...(thread.prepared_for ? { instructions: profile.instructions } : {}),
+            ...(thread ? { threadId: thread.thread_id } : {}),
+            instructions: profile.instructions,
+            context: referenceContext(recoveryHistory),
           }
-        : referenceOnly
-          ? { instructions: profile.instructions, context: referenceContext(recoveryHistory) }
-          : {};
+        : thread
+          ? {
+              threadId: thread.thread_id,
+              ...(thread.prepared_for ? { instructions: profile.instructions } : {}),
+            }
+          : referenceOnly
+            ? { instructions: profile.instructions, context: referenceContext(recoveryHistory) }
+            : {};
 
       const isProviderSwitch =
         (session.thread?.provider ?? session.selection.provider) !== targetProvider;
@@ -945,7 +962,7 @@ export class ViberSessionStore {
         conversation,
         originalPrompt,
         referenceOnly: referenceOnly ? true : undefined,
-        historyRowid: (thread ? missedMessages : interrupted ? recoveryHistory : history).at(-1)
+        historyRowid: (interrupted ? recoveryHistory : thread ? missedMessages : history).at(-1)
           ?.rowid,
       });
 

@@ -1,0 +1,141 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+
+import { ClaudeProvider } from "../../apps/core/execution/providers/claude";
+import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
+import { Rpc } from "../../apps/core/rpc";
+import {
+  continueLabel,
+  type ViberSession,
+  type ViberSessionDetail,
+} from "../../apps/core/vibers/contracts";
+import { createFixtureEngine, detectFixtureProvider } from "../helpers/fixtures";
+import { testProfileIds } from "../helpers/viber-fixtures";
+
+it("uses Vibestar handoff and resumes the same Claude session after switching and stopping", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vibestar-claude-handoff-"));
+  const requests: AgentRunRequest[] = [];
+  const adapter = new ClaudeProvider();
+
+  const engine = await createFixtureEngine(root, (_stage, provider = "codex") => ({
+    name: provider,
+    detect: async () => ({ ...(await detectFixtureProvider()), provider }),
+    invocation: (request) => {
+      requests.push(request);
+      const session_id = request.conversation?.threadId ?? request.runId;
+      const frames = [{ type: "session", session_id, model: "next-model" }];
+      const hold = request.prompt.endsWith("hold this turn");
+
+      const code = `
+        for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame));
+        if (${hold}) {
+          setInterval(() => {}, 1000);
+        } else {
+          console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
+          console.log(JSON.stringify({ type: "complete", summary: "Acknowledged" }));
+        }
+      `;
+
+      return {
+        program: process.execPath,
+        args: ["-e", code],
+        ...(provider === "claude" && request.preload?.onInjected
+          ? {
+              inputProtocol: {
+                start: (_send: (value: unknown) => void, end: () => void) => end(),
+                receive: (line: string) => {
+                  const frame = JSON.parse(line);
+                  if (frame.type === "accepted") {
+                    request.preload?.onInjected?.(frame.session_id);
+                  }
+                },
+              },
+            }
+          : {}),
+      };
+    },
+    normalize: adapter.normalize,
+    result: adapter.result,
+    conversationId: adapter.conversationId,
+  }));
+
+  const rpc = new Rpc(engine);
+  try {
+    const codex = { provider: "codex", model: "next-model", effort: "high" };
+    const claude = { ...codex, provider: "claude" };
+    const profile_id = testProfileIds.implementer;
+
+    const session = (await rpc.call("viber.session.create", {
+      profile_id,
+      request_id: randomUUID(),
+      selection: codex,
+    })) as ViberSession;
+
+    const scope = { profile_id, session_id: session.id };
+    const detail = () => rpc.call("viber.session.detail", scope) as Promise<ViberSessionDetail>;
+
+    const send = async (content: string, selection?: typeof claude, previous?: string) => {
+      const request_id = randomUUID();
+
+      await rpc.call("viber.session.send", {
+        ...scope,
+        request_id,
+        content,
+        history_ids: [],
+        selection,
+        ...(previous ? { continue_message_id: previous, acknowledge_uncertain: true } : {}),
+      });
+
+      return request_id;
+    };
+
+    const status = (id: string) =>
+      expect.poll(
+        async () => (await detail()).messages.find(({ id: messageId }) => messageId === id)?.status,
+        { timeout: 5000 },
+      );
+
+    const completed = async (id: string) => {
+      await status(id).toBe("completed");
+      await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
+    };
+
+    await completed(await send("Initial Codex handoff"));
+    await completed(await send("Claude takes over", claude));
+    expect(requests.at(-1)?.prompt).toContain("Initial Codex handoff");
+    const native = (await detail()).session.threads.claude.thread_id;
+
+    await completed(await send("New Codex context", codex));
+    const stopped = await send("hold this turn");
+    await expect.poll(async () => (await detail()).session.thread?.status).toBe("uncertain");
+    await rpc.call("viber.session.cancel", scope);
+    await status(stopped).toBe("cancelled");
+
+    await rpc.call("viber.session.prepareContinuation", {
+      ...scope,
+      continue_message_id: stopped,
+      selection: claude,
+    });
+
+    await completed(await send(continueLabel, undefined, stopped));
+    expect(requests.at(-1)?.conversation?.threadId).toBe(native);
+    expect(requests.at(-1)?.preload?.context).toContain("New Codex context");
+    expect(requests.at(-1)?.preload?.context).not.toContain("Claude takes over");
+    expect((await detail()).session.threads.claude.thread_id).toBe(native);
+
+    const stoppedClaude = await send("hold this turn");
+    await expect.poll(async () => (await detail()).session.thread?.status).toBe("uncertain");
+    await rpc.call("viber.session.cancel", scope);
+    await status(stoppedClaude).toBe("cancelled");
+    await completed(await send(continueLabel, undefined, stoppedClaude));
+    expect(requests.at(-1)?.conversation?.threadId).toBe(native);
+    expect((await detail()).session.threads.claude.thread_id).toBe(native);
+  } finally {
+    await rpc.close();
+    await engine.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

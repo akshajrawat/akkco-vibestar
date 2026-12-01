@@ -47,8 +47,8 @@ it.each(["codex", "antigravity"] as const)(
     let answerText = "Native agent verified the edit.";
     const events: string[] = [];
 
-    const providers = (_stage: number, name: "codex" | "antigravity" = providerName) => {
-      const adapter = adapters[name];
+    const providers = (_stage: number, name: "codex" | "antigravity" | "claude" = providerName) => {
+      const adapter = name === "antigravity" ? adapters.antigravity : adapters.codex;
       return {
         ...adapter,
         detect: async () => {
