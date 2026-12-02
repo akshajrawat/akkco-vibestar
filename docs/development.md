@@ -22,7 +22,8 @@ login flows. Discoverable models/efforts come from those CLIs, not hardcoded tie
 Unit/integration/security fixtures do not require logged-in providers.
 
 For OpenCode, install the official CLI (v2 or newer) so `opencode acp` is available,
-then run `opencode auth login` and select the OpenCode Go account. Vibestar detects the
+then run `opencode auth login` and select the OpenCode Go account. OpenCode also needs
+Bubblewrap with overlay support (`--overlay` and `--tmp-overlay`). Vibestar detects the
 binary, reads the exact model and effort controls from the ACP session, and never
 substitutes another model. OpenCode V2 keeps credentials and conversation history in
 one provider store, so detached instruction schedules are intentionally unavailable for

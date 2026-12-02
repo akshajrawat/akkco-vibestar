@@ -1,6 +1,8 @@
 import { execute, checked, capture } from "../runtime/process";
 import { object, parseLine, providerCapability, type ProviderDetection } from "./contracts";
 
+import { openCodeProbeInvocation } from "../runtime/sandbox";
+
 type Model = ProviderDetection["models"][number];
 
 interface Discovery {
@@ -126,7 +128,7 @@ export const discoverOpenCodeModels = async (
             jsonrpc: "2.0",
             id: 2,
             method: "session/new",
-            params: { cwd, mcpServers: [] },
+            params: { cwd: "/tmp", mcpServers: [] },
           });
 
           return;
@@ -237,8 +239,7 @@ export const discoverOpenCodeModels = async (
   };
 
   const output = await execute({
-    program: "opencode",
-    args: ["acp", "--log-level", "error"],
+    ...(await openCodeProbeInvocation(cwd, ["acp", "--log-level", "error"])),
     cwd,
     signal,
     timeoutMs: 20000,
@@ -295,12 +296,12 @@ export const detectOpenCode = async (
       return detection;
     }
 
-    const auth = await capture(
-      "opencode",
-      ["auth", "list", "--standalone", "--format", "json"],
+    const auth = await execute({
+      ...(await openCodeProbeInvocation(cwd, ["auth", "list", "--standalone", "--format", "json"])),
       cwd,
       signal,
-    );
+      timeoutMs: 20000,
+    });
 
     if (auth.code !== 0) {
       detection.error = `OpenCode authentication could not be read: ${auth.stderr.trim().slice(-1000)}`;

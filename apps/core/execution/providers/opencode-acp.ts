@@ -118,7 +118,6 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
   let cancelled = false;
   let supportsAdditionalDirectories = false;
   let modeValues: string[] = [];
-
   const tools = new Map<unknown, { name: unknown; kind: unknown }>();
 
   const isSessionReply = (raw: Record<string, unknown>) =>
@@ -162,19 +161,8 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
   const shouldObserveStdout = (raw: Record<string, unknown>) =>
     raw.method !== "session/update" || (phase === "turn_active" && matchesActiveSession(raw));
 
-  const nativeTool = (name: unknown) => {
-    if (typeof name !== "string") {
-      return false;
-    }
-
-    return (request.nativeToolNames ?? []).some(
-      (tool) =>
-        name === tool ||
-        name === `vibestar_${tool}` ||
-        name === `mcp_vibestar_${tool}` ||
-        (name.startsWith("vibestar") && name.endsWith(`_${tool}`)),
-    );
-  };
+  const nativeTool = (name: unknown) =>
+    request.nativeTools && request.nativeToolNames?.some((tool) => name === `vibestar_${tool}`);
 
   const setConfig = (id: number, configId: string, value: string) => {
     send({
@@ -264,18 +252,19 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
       }
 
       if (
-        response.id != null &&
-        response.method === "session/request_permission" &&
-        matchesActiveSession(response)
+        (typeof response.id === "number" || typeof response.id === "string") &&
+        response.jsonrpc === "2.0" &&
+        response.method === "session/request_permission"
       ) {
         const params = object(response.params);
         const call = object(params.toolCall);
-        const name = call.name ?? call.title ?? tools.get(call.toolCallId)?.name;
+        const name = call.name ?? call.title;
         const options = Array.isArray(params.options) ? params.options.map(object) : [];
 
-        const allowed = nativeTool(name)
-          ? options.find(({ kind }) => kind === "allow_once")?.optionId
-          : undefined;
+        const allowed =
+          phase === "turn_active" && threadId && matchesActiveSession(response) && nativeTool(name)
+            ? options.find(({ kind }) => kind === "allow_once")?.optionId
+            : undefined;
 
         send({
           jsonrpc: "2.0",

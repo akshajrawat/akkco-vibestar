@@ -6,6 +6,10 @@ import {
   discoverOpenCodeModels,
 } from "../../apps/core/execution/providers/opencode-models";
 
+vi.mock("../../apps/core/execution/runtime/sandbox", () => ({
+  openCodeProbeInvocation: async (_cwd: string, args: string[]) => ({ program: "bwrap", args }),
+}));
+
 vi.mock("../../apps/core/execution/runtime/process", () => ({
   execute: vi.fn(),
   checked: vi.fn(),
@@ -17,6 +21,12 @@ const acpDiscovery = (
   deletion: Record<string, unknown> | null = { result: {} },
 ) => {
   vi.mocked(execute).mockImplementation(async (request) => {
+    if (request.args[0] === "auth") {
+      return { code: 0, stdout: accountOutput, stderr: "", duration_ms: 1 };
+    }
+
+    expect(request.program).toBe("bwrap");
+
     const send = (message: unknown) => {
       const value = message as {
         id?: number;
@@ -33,6 +43,8 @@ const acpDiscovery = (
           }),
         );
       } else if (value.method === "session/new") {
+        expect(value.params).toEqual({ cwd: "/tmp", mcpServers: [] });
+
         request.inputProtocol?.receive(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -88,6 +100,8 @@ const acpDiscovery = (
         request.inputProtocol?.receive(
           JSON.stringify({ jsonrpc: "2.0", id: value.id, ...deletion }),
         );
+      } else {
+        expect(value.method).not.toBe("session/prompt");
       }
     };
 
@@ -101,24 +115,25 @@ const acpDiscovery = (
   });
 };
 
+let accountOutput: string;
+
 beforeEach(() => {
+  accountOutput = JSON.stringify([
+    {
+      id: "opencode",
+      name: "OpenCode",
+      connections: [{ label: "Personal", method: "oauth" }],
+    },
+  ]);
+
   vi.mocked(checked).mockResolvedValue("opencode v2.4.3");
 
-  vi.mocked(capture).mockImplementation(async (_program, args) => ({
+  vi.mocked(capture).mockResolvedValue({
     code: 0,
-    stdout:
-      args[0] === "auth"
-        ? JSON.stringify([
-            {
-              id: "opencode",
-              name: "OpenCode",
-              connections: [{ label: "Personal", method: "oauth" }],
-            },
-          ])
-        : "DESCRIPTION\n  OpenCode command line interface\nSUBCOMMANDS\n  acp  Start an Agent Client Protocol server",
+    stdout: "SUBCOMMANDS\n  acp  Start an Agent Client Protocol server",
     stderr: "",
     duration_ms: 1,
-  }));
+  });
 
   acpDiscovery();
 });
@@ -221,15 +236,7 @@ describe("OpenCode discovery", () => {
   });
 
   it("distinguishes sign-in required from a model or provider error", async () => {
-    vi.mocked(capture).mockImplementation(async (_program, args) => ({
-      code: 0,
-      stdout:
-        args[0] === "auth"
-          ? "[]"
-          : "DESCRIPTION\n  OpenCode command line interface\nSUBCOMMANDS\n  acp  Start an Agent Client Protocol server",
-      stderr: "",
-      duration_ms: 1,
-    }));
+    accountOutput = "[]";
 
     const detection = await detectOpenCode("/tmp");
     expect(detection).toMatchObject({ installed: true, connected: false, models: [] });
@@ -238,6 +245,10 @@ describe("OpenCode discovery", () => {
 
   it("reports an ACP protocol error distinctly", async () => {
     vi.mocked(execute).mockImplementation(async (request) => {
+      if (request.args[0] === "auth") {
+        return { code: 0, stdout: accountOutput, stderr: "", duration_ms: 1 };
+      }
+
       request.inputProtocol?.start(
         () =>
           request.inputProtocol?.receive(

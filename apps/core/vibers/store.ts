@@ -116,6 +116,8 @@ export const threadConfiguration = (
     )
     .digest("hex");
 
+const rollbackSelection = { provider: "codex", model: "", effort: "high" } as const;
+
 /** Viber profiles and appearances store. */
 export class ViberStore {
   constructor(private readonly db: Database) {}
@@ -138,13 +140,28 @@ export class ViberStore {
         timestamp,
       );
 
+      const openCode = profile.execution.provider === "opencode";
+
       this.db.run(
         "INSERT INTO agent_profile_revisions VALUES(?,?,?,?)",
         profile.id,
         profile.revision,
-        JSON.stringify(profile),
+        JSON.stringify(
+          openCode
+            ? { ...profile, execution: { ...profile.execution, ...rollbackSelection } }
+            : profile,
+        ),
         timestamp,
       );
+
+      if (openCode) {
+        this.db.run(
+          "INSERT INTO viber_opencode_profiles VALUES(?,?,?)",
+          profile.id,
+          profile.revision,
+          JSON.stringify(profile.execution),
+        );
+      }
 
       return profile;
     });
@@ -154,7 +171,11 @@ export class ViberStore {
     identity.parse(id);
 
     const row = this.db.all<{ revision: number; data: string }>(
-      "SELECT r.revision,r.data FROM agent_profile_revisions r JOIN agent_profiles p ON p.id=r.profile_id WHERE p.id=? AND r.revision=COALESCE(?,p.current_revision)",
+      `SELECT r.revision, CASE WHEN o.execution IS NULL THEN r.data
+          ELSE json_set(r.data,'$.execution',json(o.execution)) END AS data
+        FROM agent_profile_revisions r JOIN agent_profiles p ON p.id=r.profile_id
+        LEFT JOIN viber_opencode_profiles o ON o.profile_id=r.profile_id AND o.revision=r.revision
+        WHERE p.id=? AND r.revision=COALESCE(?,p.current_revision)`,
       id,
       revision ?? null,
     )[0];
@@ -308,7 +329,7 @@ export class ViberSessionStore {
         input.request_id,
         profile.id,
         "New chat",
-        JSON.stringify(selection),
+        JSON.stringify(selection.provider === "opencode" ? rollbackSelection : selection),
         JSON.stringify(input),
         timestamp,
         timestamp,
@@ -316,18 +337,59 @@ export class ViberSessionStore {
         JSON.stringify(workspace),
       );
 
+      this.saveSelection(input.request_id, selection);
       return this.session(input.request_id, profile.id);
     });
+  };
+
+  private saveSelection = (
+    sessionId: string,
+    selection: z.infer<typeof ConversationSelectionSchema>,
+  ) => {
+    if (selection.provider === "opencode") {
+      this.db.run(
+        "UPDATE viber_sessions SET opencode_selection=? WHERE id=?",
+        JSON.stringify(selection),
+        sessionId,
+      );
+    } else {
+      this.db.run(
+        "UPDATE viber_sessions SET selection=? WHERE id=?",
+        JSON.stringify(selection),
+        sessionId,
+      );
+    }
+  };
+
+  private saveThreads = (
+    sessionId: string,
+    active: z.infer<typeof ViberThreadSchema> | null,
+    threads: Record<string, z.infer<typeof ViberThreadSchema>>,
+  ) => {
+    const { opencode, ...legacyThreads } = threads;
+    const openCodeActive = active?.provider === "opencode";
+
+    this.db.run(
+      "UPDATE viber_sessions SET thread=?,threads=?,opencode_thread=?,opencode_active_thread=? WHERE id=?",
+      active && !openCodeActive ? JSON.stringify(active) : null,
+      JSON.stringify(legacyThreads),
+      opencode ? JSON.stringify(opencode) : null,
+      openCodeActive ? JSON.stringify(active) : null,
+      sessionId,
+    );
   };
 
   session = (sessionId: string, profileId: string) => {
     ViberSessionScopeSchema.parse({ session_id: sessionId, profile_id: profileId });
 
-    const row = this.db.all<{ selection: string; thread: string | null; threads?: string | null }>(
-      "SELECT * FROM viber_sessions WHERE id=? AND profile_id=?",
-      sessionId,
-      profileId,
-    )[0];
+    const row = this.db.all<{
+      selection: string;
+      thread: string | null;
+      threads: string | null;
+      opencode_selection: string | null;
+      opencode_thread: string | null;
+      opencode_active_thread: string | null;
+    }>("SELECT * FROM viber_sessions WHERE id=? AND profile_id=?", sessionId, profileId)[0];
 
     if (!row) {
       throw new AdeError("not_found", "Viber session not found for this profile.");
@@ -345,10 +407,15 @@ export class ViberSessionStore {
       threads[legacyThread.provider] = legacyThread;
     }
 
+    const openCodeThread = row.opencode_thread ? JSON.parse(row.opencode_thread) : null;
+    if (openCodeThread) {
+      threads.opencode = openCodeThread;
+    }
+
     return ViberSessionSchema.parse({
       ...row,
-      selection: JSON.parse(row.selection),
-      thread: legacyThread,
+      selection: JSON.parse(row.opencode_selection ?? row.selection),
+      thread: row.opencode_active_thread ? JSON.parse(row.opencode_active_thread) : legacyThread,
       threads,
     });
   };
@@ -555,7 +622,7 @@ export class ViberSessionStore {
       const timestamp = now();
 
       this.db.run(
-        "UPDATE viber_sessions SET thread=NULL,threads=NULL,updated_at=? WHERE id=?",
+        "UPDATE viber_sessions SET thread=NULL,threads=NULL,opencode_thread=NULL,opencode_active_thread=NULL,updated_at=? WHERE id=?",
         timestamp,
         sessionId,
       );
@@ -748,13 +815,9 @@ export class ViberSessionStore {
         ? { ...session.threads, [prepared.provider]: prepared }
         : session.threads;
 
-      this.db.run(
-        "UPDATE viber_sessions SET selection=?,threads=?,updated_at=? WHERE id=?",
-        JSON.stringify(input.selection),
-        JSON.stringify(threads),
-        now(),
-        session.id,
-      );
+      this.saveSelection(session.id, input.selection);
+      this.saveThreads(session.id, session.thread, threads);
+      this.db.run("UPDATE viber_sessions SET updated_at=? WHERE id=?", now(), session.id);
     });
 
   assertUnsharedThread = (
@@ -767,11 +830,20 @@ export class ViberSessionStore {
         `SELECT 1 FROM viber_sessions s, json_each(s.threads) t
         WHERE s.id<>? AND t.key=? AND json_extract(t.value,'$.thread_id')=?
         UNION ALL
+        SELECT 1 FROM viber_sessions WHERE id<>?
+          AND ?='opencode' AND ? IN (
+            json_extract(opencode_thread,'$.thread_id'),
+            json_extract(opencode_active_thread,'$.thread_id')
+          )
+        UNION ALL
         SELECT 1 FROM viber_team_threads WHERE provider=? AND thread_id=?
         UNION ALL
         SELECT 1 FROM utility_runs
         WHERE viber_session_id IS NOT ? AND json_extract(execution,'$.configuration.provider')=? AND conversation_id=?
         LIMIT 1`,
+        sessionId,
+        provider,
+        threadId,
         sessionId,
         provider,
         threadId,
@@ -958,9 +1030,10 @@ export class ViberSessionStore {
         now(),
       );
 
+      this.saveSelection(session.id, selection);
+
       this.db.run(
-        "UPDATE viber_sessions SET selection=?,title=CASE WHEN NOT EXISTS(SELECT 1 FROM viber_messages WHERE session_id=? AND id<>?) THEN ? ELSE title END,updated_at=? WHERE id=?",
-        JSON.stringify(selection),
+        "UPDATE viber_sessions SET title=CASE WHEN NOT EXISTS(SELECT 1 FROM viber_messages WHERE session_id=? AND id<>?) THEN ? ELSE title END,updated_at=? WHERE id=?",
         session.id,
         input.request_id,
         redact(input.content).slice(0, 90),
@@ -975,12 +1048,7 @@ export class ViberSessionStore {
         delete updatedThreads[targetProvider];
       }
 
-      this.db.run(
-        "UPDATE viber_sessions SET thread=?, threads=? WHERE id=?",
-        thread ? JSON.stringify(thread) : null,
-        JSON.stringify(updatedThreads),
-        session.id,
-      );
+      this.saveThreads(session.id, thread, updatedThreads);
 
       return snapshot;
     });
@@ -1057,11 +1125,7 @@ export class ViberSessionStore {
         row.run_id,
       );
 
-      this.db.run(
-        "UPDATE viber_sessions SET thread=NULL,threads=? WHERE id=?",
-        JSON.stringify(threads),
-        sessionId,
-      );
+      this.saveThreads(sessionId, null, threads);
 
       return {
         prompt,
@@ -1074,7 +1138,7 @@ export class ViberSessionStore {
 
   assertThread = (sessionId: string, provider: AgentExecution["provider"], threadId: string) => {
     const row = this.db.all<{ thread: string | null }>(
-      "SELECT thread FROM viber_sessions WHERE id=?",
+      "SELECT COALESCE(opencode_active_thread,thread) AS thread FROM viber_sessions WHERE id=?",
       sessionId,
     )[0];
 
@@ -1163,12 +1227,7 @@ export class ViberSessionStore {
       [snapshot.execution.provider]: thread,
     };
 
-    this.db.run(
-      "UPDATE viber_sessions SET thread=?, threads=? WHERE id=?",
-      JSON.stringify(thread),
-      JSON.stringify(threads),
-      sessionId,
-    );
+    this.saveThreads(sessionId, thread, threads);
   };
 
   finish = (
@@ -1210,37 +1269,23 @@ export class ViberSessionStore {
       if (status === "completed" || row.effects !== "none") {
         const nextStatus = status === "completed" ? "ready" : "uncertain";
 
-        const sessionRow = this.db.all<{ thread: string | null; threads: string | null }>(
-          "SELECT thread, threads FROM viber_sessions WHERE id=?",
+        const owner = this.db.all<{ profile_id: string }>(
+          "SELECT profile_id FROM viber_sessions WHERE id=?",
           row.session_id,
-        )[0];
+        )[0]!;
 
-        let threads: Record<string, z.infer<typeof ViberThreadSchema>> = {};
-        if (sessionRow?.threads) {
-          try {
-            threads = JSON.parse(sessionRow.threads);
-          } catch {
-            threads = {};
-          }
-        }
+        const session = this.session(row.session_id, owner.profile_id);
+        if (session.thread) {
+          const activeThread = { ...session.thread, status: nextStatus } as const;
 
-        const activeThread = sessionRow?.thread ? JSON.parse(sessionRow.thread) : null;
-        if (activeThread) {
-          activeThread.status = nextStatus;
-          if (activeThread.provider) {
-            threads[activeThread.provider] = {
-              ...(threads[activeThread.provider] || activeThread),
+          this.saveThreads(row.session_id, activeThread, {
+            ...session.threads,
+            [activeThread.provider]: {
+              ...(session.threads[activeThread.provider] || activeThread),
               status: nextStatus,
-            };
-          }
+            },
+          });
         }
-
-        this.db.run(
-          "UPDATE viber_sessions SET thread=?, threads=? WHERE id=?",
-          activeThread ? JSON.stringify(activeThread) : null,
-          JSON.stringify(threads),
-          row.session_id,
-        );
       }
     });
 }

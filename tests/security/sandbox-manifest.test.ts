@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 
-import { sandboxInvocation } from "../../apps/core/execution/runtime/sandbox";
+import {
+  openCodeProbeInvocation,
+  sandboxInvocation,
+} from "../../apps/core/execution/runtime/sandbox";
 import { execute } from "../../apps/core/execution/runtime/process";
 import { viberSnapshotKeyPath } from "../../apps/core/storage/viber-snapshots";
 import { openNativeTools } from "../../apps/core/tools/transport";
@@ -311,7 +314,7 @@ it("isolates scheduled Antigravity history while retaining authentication", asyn
   }
 }, 15000);
 
-it("mounts only OpenCode provider state for OpenCode executions", async () => {
+it("persists sandbox OpenCode sessions without changing live provider files", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-sandbox-"));
   fixture.home = join(dir, "home");
   const data = join(fixture.home, ".local", "share", "opencode");
@@ -335,7 +338,18 @@ it("mounts only OpenCode provider state for OpenCode executions", async () => {
       engine.root,
       engine.db,
       task,
-      { program: "cat", args: [join(data, "fixture")] },
+      {
+        program: "sh",
+        args: [
+          "-ec",
+          'cat "$1"; printf "%s" "resumable session" > "$1"; for dir in "$2" "$3" "$4"; do touch "$dir/probe"; done',
+          "fixture",
+          join(data, "fixture"),
+          config,
+          cache,
+          state,
+        ],
+      },
       true,
       undefined,
       "opencode",
@@ -352,6 +366,24 @@ it("mounts only OpenCode provider state for OpenCode executions", async () => {
     const output = await execute({ ...invocation, cwd: task.worktree_path });
     expect(output.code, output.stderr).toBe(0);
     expect(output.stdout).toBe("opencode-owned state");
+    expect(await readFile(join(data, "fixture"), "utf8")).toBe("opencode-owned state");
+    for (const path of [config, cache, state]) {
+      await expect(readFile(join(path, "probe"))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+
+    const resumed = await sandboxInvocation(
+      engine.root,
+      engine.db,
+      task,
+      { program: "cat", args: [join(data, "fixture")] },
+      true,
+      undefined,
+      "opencode",
+    );
+
+    const second = await execute({ ...resumed, cwd: task.worktree_path });
+    expect(second.code, second.stderr).toBe(0);
+    expect(second.stdout).toBe("resumable session");
 
     await rm(state, { recursive: true });
     await symlink(join(engine.root, "logs"), state);
@@ -381,6 +413,64 @@ it("mounts only OpenCode provider state for OpenCode executions", async () => {
     await expect(createLayout(freshRoot)).rejects.toMatchObject(overlap);
   } finally {
     await engine.close();
+    fixture.home = "";
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("discards discovery provider writes after process failure and cancellation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-probe-"));
+  fixture.home = join(dir, "home");
+  const binary = join(fixture.home, ".local", "bin", "opencode");
+  const data = join(fixture.home, ".local", "share", "opencode");
+  const cwd = join(dir, "protected");
+
+  try {
+    await mkdir(join(fixture.home, ".local", "bin"), { recursive: true });
+    await mkdir(data, { recursive: true });
+    await mkdir(cwd);
+    await writeFile(join(data, "catalog"), "signed-in-model");
+
+    await writeFile(
+      binary,
+      `#!/bin/sh
+set -eu
+[ "$PWD" = /tmp ]
+cat "$HOME/.local/share/opencode/catalog"
+echo pending > "$HOME/.local/share/opencode/session"
+echo started
+if [ "$1" = abort ]; then
+  sleep 30
+fi
+exit 7
+`,
+      { mode: 0o700 },
+    );
+
+    const failed = await execute({ ...(await openCodeProbeInvocation(cwd, ["fail"])), cwd });
+    expect(failed.code, failed.stderr).toBe(7);
+    expect(failed.stdout).toContain("signed-in-model");
+    await expect(readFile(join(data, "session"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const controller = new AbortController();
+    const interrupted = await openCodeProbeInvocation(cwd, ["abort"]);
+
+    await expect(
+      execute({
+        ...interrupted,
+        cwd,
+        signal: controller.signal,
+        timeoutMs: 5000,
+        onLine: (stream, line) => {
+          if (stream === "stdout" && line.includes("started")) {
+            controller.abort();
+          }
+        },
+      }),
+    ).rejects.toMatchObject({ kind: "cancelled" });
+
+    await expect(readFile(join(data, "session"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
     fixture.home = "";
     await rm(dir, { recursive: true, force: true });
   }

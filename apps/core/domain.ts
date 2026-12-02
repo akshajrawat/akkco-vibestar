@@ -43,7 +43,7 @@ export const StageConfigSchema = z.object({
 });
 
 const PipelineStageConfigSchema = StageConfigSchema.extend({
-  provider: z.enum(providerIds).optional(),
+  provider: z.enum(["codex", "antigravity"]).optional(),
 });
 
 // Persisted settings keys retain compatibility with existing data.

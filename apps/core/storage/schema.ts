@@ -277,3 +277,51 @@ CREATE TABLE viber_memory_private_runs(
 ${sharedComputerSchema}
 ${viberSchedulesSchema}
 `;
+
+// These extensions retain the schema-0 representation consumed by older binaries.
+export const openCodeCompatibilitySchema = `
+CREATE TABLE IF NOT EXISTS viber_opencode_profiles(
+  profile_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  execution TEXT NOT NULL CHECK(json_valid(execution)),
+  PRIMARY KEY(profile_id, revision),
+  FOREIGN KEY(profile_id, revision) REFERENCES agent_profile_revisions(profile_id, revision) ON DELETE CASCADE
+);
+`;
+
+export const openCodeSessionMigration = `
+ALTER TABLE viber_sessions ADD COLUMN opencode_selection TEXT CHECK(json_valid(opencode_selection));
+ALTER TABLE viber_sessions ADD COLUMN opencode_thread TEXT CHECK(json_valid(opencode_thread));
+ALTER TABLE viber_sessions ADD COLUMN opencode_active_thread TEXT CHECK(json_valid(opencode_active_thread));
+CREATE UNIQUE INDEX viber_opencode_thread ON viber_sessions(json_extract(opencode_thread, '$.thread_id'))
+  WHERE opencode_thread IS NOT NULL;
+
+INSERT INTO viber_opencode_profiles(profile_id,revision,execution)
+SELECT profile_id,revision,json_extract(data,'$.execution') FROM agent_profile_revisions
+WHERE json_extract(data,'$.execution.provider')='opencode';
+UPDATE agent_profile_revisions
+SET data=json_set(data,'$.execution.provider','codex','$.execution.model','','$.execution.effort','high')
+WHERE json_extract(data,'$.execution.provider')='opencode';
+
+UPDATE viber_sessions SET
+  opencode_selection=CASE WHEN json_extract(selection,'$.provider')='opencode' THEN selection END,
+  opencode_thread=COALESCE(json_extract(threads,'$.opencode'),
+    CASE WHEN json_extract(thread,'$.provider')='opencode' THEN thread END),
+  opencode_active_thread=CASE WHEN json_extract(thread,'$.provider')='opencode' THEN thread END,
+  selection=CASE WHEN json_extract(selection,'$.provider')='opencode'
+    THEN '{"provider":"codex","model":"","effort":"high"}' ELSE selection END,
+  thread=CASE WHEN json_extract(thread,'$.provider')='opencode' THEN NULL ELSE thread END,
+  threads=json_remove(threads,'$.opencode')
+WHERE json_extract(selection,'$.provider')='opencode' OR
+  json_extract(thread,'$.provider')='opencode' OR json_type(threads,'$.opencode') IS NOT NULL;
+
+CREATE TRIGGER viber_legacy_selection AFTER UPDATE OF selection ON viber_sessions
+BEGIN
+  UPDATE viber_sessions SET opencode_selection=NULL, opencode_active_thread=NULL WHERE id=NEW.id;
+END;
+CREATE TRIGGER viber_opencode_clear AFTER INSERT ON viber_messages
+WHEN NEW.role='user' AND NEW.content='/clear' AND NEW.configuration IS NULL AND NEW.status='completed'
+BEGIN
+  UPDATE viber_sessions SET opencode_thread=NULL, opencode_active_thread=NULL WHERE id=NEW.session_id;
+END;
+`;

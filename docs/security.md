@@ -39,16 +39,19 @@ that boundary. Vibestar does not read, deserialize or copy OAuth credentials, an
 not claim complete credential isolation from a malicious provider executable. Provider
 sandboxes and official account restrictions remain separate requirements.
 
-OpenCode V2 stores its credentials and conversation transcripts in the same SQLite
-provider database. Foreground OpenCode sessions have writable access to that shared
-provider store, including when the assigned workspace is read-only. Vibestar never
-parses the store. OpenCode provider mounts must stay outside Vibestar’s managed data
-root after resolving symlinks.
-Because a detached scheduled instruction could read foreground OpenCode history,
-OpenCode instruction schedules are rejected with an explicit limitation. ACP is a
-transport, not a sandbox: Vibestar applies the selected model and effort from the ACP
-session, auto-approves only registered Vibestar native tools, rejects unknown host
-requests, and relies on the outer sandbox for filesystem and process isolation.
+OpenCode V2 stores its credentials and conversation transcripts together. Vibestar
+uses read-only lower layers for the live provider directories and keeps conversation
+writes in a private copy-on-write layer under its data root. This lets foreground
+conversations resume with either workspace access mode. Configuration, cache and
+runtime state writes are discarded when the sandbox exits. Discovery uses only
+temporary in-memory write layers and sends no prompts. Live provider directories
+must resolve outside Vibestar’s managed data root.
+
+OpenCode supports plain reminders. Detached instruction schedules are blocked
+because the foreground store contains credentials and chat history. ACP allows a
+one-time permission only for an attached, registered Vibestar tool during the active
+prompt for the confirmed session. Bubblewrap enforces filesystem and process
+isolation.
 
 ## Filesystem and saved authority
 

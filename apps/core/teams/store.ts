@@ -601,6 +601,12 @@ export class TeamStore {
        SELECT 1 FROM viber_sessions
        WHERE json_extract(thread,'$.provider')=? AND json_extract(thread,'$.thread_id')=?
        UNION ALL
+       SELECT 1 FROM viber_sessions
+       WHERE ?='opencode' AND ? IN (
+         json_extract(opencode_thread,'$.thread_id'),
+         json_extract(opencode_active_thread,'$.thread_id')
+       )
+       UNION ALL
        SELECT 1 FROM viber_team_threads
        WHERE provider=? AND thread_id=? AND (team_id<>? OR profile_id<>? OR ? IS NULL)
        UNION ALL
@@ -608,6 +614,8 @@ export class TeamStore {
        WHERE json_extract(r.execution,'$.configuration.provider')=? AND r.conversation_id=?
          AND r.id<>? AND (? IS NULL OR m.team_id IS NOT ? OR m.profile_id IS NOT ?)
        LIMIT 1`,
+      provider,
+      threadId,
       provider,
       threadId,
       provider,

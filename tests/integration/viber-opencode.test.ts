@@ -120,3 +120,108 @@ it("persists an OpenCode selection and gates detached instruction schedules", as
     await engine.close();
   }
 });
+
+it("keeps the legacy session and profile records readable alongside OpenCode state", async () => {
+  root = await mkdtemp(join(tmpdir(), "vibestar-opencode-rollback-"));
+  const engine = await createFixtureEngine(join(root, "data"));
+  try {
+    const store = engine.viberSessions.store;
+    const previous = store.profiles.profile(testProfileIds.implementer);
+
+    const profile = store.profiles.saveProfile(
+      {
+        ...previous,
+        revision: previous.revision + 1,
+        execution: { ...previous.execution, provider: "opencode", model: "opencode-go/test" },
+      },
+      previous.revision,
+    );
+
+    expect(store.profiles.profile(profile.id)).toEqual(profile);
+
+    const session = store.create({ request_id: randomUUID(), profile_id: profile.id });
+
+    const captured = store.capture({
+      session_id: session.id,
+      profile_id: profile.id,
+      request_id: randomUUID(),
+      content: "Keep this message readable after rollback.",
+      history_ids: [],
+    });
+
+    const thread = {
+      thread_id: "open-code-native-id",
+      provider: "opencode",
+      model: profile.execution.model,
+      configuration: "fixture",
+      status: "ready",
+      protocol: "acp",
+    };
+
+    const codexThread = { ...thread, thread_id: "codex-native-id", provider: "codex" };
+
+    const antigravityThread = {
+      ...thread,
+      thread_id: "antigravity-native-id",
+      provider: "antigravity",
+    };
+
+    engine.db.run(
+      "UPDATE viber_sessions SET threads=?,opencode_thread=?,opencode_active_thread=? WHERE id=?",
+      JSON.stringify({ codex: codexThread, antigravity: antigravityThread }),
+      JSON.stringify(thread),
+      JSON.stringify(thread),
+      session.id,
+    );
+
+    engine.db.run(
+      "UPDATE viber_messages SET effects='possible' WHERE id=?",
+      captured.request.request_id,
+    );
+
+    engine.db.recover();
+
+    expect(store.session(session.id, profile.id)).toMatchObject({
+      selection: { provider: "opencode" },
+      thread: { ...thread, status: "uncertain" },
+      threads: {
+        codex: codexThread,
+        antigravity: antigravityThread,
+        opencode: { ...thread, status: "uncertain" },
+      },
+    });
+
+    const [legacy] = engine.db.all<{ selection: string; thread: string | null; threads: string }>(
+      "SELECT selection,thread,threads FROM viber_sessions WHERE id=?",
+      session.id,
+    );
+
+    expect(JSON.parse(legacy!.selection)).toEqual({ provider: "codex", model: "", effort: "high" });
+    expect(legacy!.thread).toBeNull();
+
+    expect(JSON.parse(legacy!.threads)).toEqual({
+      codex: codexThread,
+      antigravity: antigravityThread,
+    });
+
+    expect(engine.db.all("PRAGMA foreign_key_check")).toEqual([]);
+
+    // The prior core writes only the legacy selection on a new turn.
+    engine.db.run(
+      "UPDATE viber_sessions SET selection=? WHERE id=?",
+      legacy!.selection,
+      session.id,
+    );
+
+    expect(store.session(session.id, profile.id)).toMatchObject({
+      selection: { provider: "codex" },
+      thread: null,
+      threads: { opencode: { ...thread, status: "uncertain" } },
+    });
+
+    store.clearContext(session.id, profile.id, randomUUID());
+    expect(store.session(session.id, profile.id).threads).toEqual({});
+  } finally {
+    await engine.close();
+  }
+});

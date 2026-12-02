@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   baselineSchema,
+  openCodeCompatibilitySchema,
+  openCodeSessionMigration,
   schemaVersion,
   sharedComputerSchema,
   viberSchedulesSchema,
@@ -448,6 +450,17 @@ export class Database {
         }
       });
 
+      this.transaction(() => {
+        this.connection.exec(openCodeCompatibilitySchema);
+        if (
+          !this.all(
+            "SELECT 1 FROM pragma_table_info('viber_sessions') WHERE name='opencode_selection'",
+          ).length
+        ) {
+          this.connection.exec(openCodeSessionMigration);
+        }
+      });
+
       this.records.initialize();
     } catch (error) {
       this.connection.close();
@@ -683,6 +696,16 @@ export class Database {
 
       this.run(
         "UPDATE viber_sessions SET thread=json_set(thread,'$.status','uncertain') WHERE thread IS NOT NULL AND id IN (SELECT session_id FROM viber_messages WHERE status='pending' AND effects<>'none')",
+      );
+
+      this.run(
+        `UPDATE viber_sessions
+         SET opencode_active_thread=json_set(opencode_active_thread,'$.status','uncertain'),
+             opencode_thread=CASE
+               WHEN json_extract(opencode_thread,'$.thread_id')=json_extract(opencode_active_thread,'$.thread_id')
+               THEN json_set(opencode_thread,'$.status','uncertain') ELSE opencode_thread END
+         WHERE opencode_active_thread IS NOT NULL AND id IN
+           (SELECT session_id FROM viber_messages WHERE status='pending' AND effects<>'none')`,
       );
 
       this.run(

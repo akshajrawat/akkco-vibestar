@@ -267,7 +267,13 @@ describe("openCodeAcpConversation", () => {
       });
 
       expect(invocation.shouldObserveStdout(activity)).toBe(true);
-      receive(activity);
+      if (method === "load") {
+        expect(accepted).toEqual([]);
+        receive({ jsonrpc: "2.0", id: 6, result: { stopReason: "end_turn" } });
+      } else {
+        receive(activity);
+      }
+
       expect(accepted).toEqual(["saved-session"]);
     },
   );
@@ -368,8 +374,31 @@ describe("openCodeAcpConversation", () => {
 
     const receive = (message: unknown) => invocation.inputProtocol.receive(JSON.stringify(message));
 
+    const permission = (id: number, sessionId: string, name: string) => ({
+      jsonrpc: "2.0",
+      id,
+      method: "session/request_permission",
+      params: {
+        sessionId,
+        toolCall: { toolCallId: "call-1", name },
+        options: [{ optionId: "allow", kind: "allow_once" }],
+      },
+    });
+
+    const expectDenied = (id: number, sessionId: string, name: string) => {
+      receive(permission(id, sessionId, name));
+
+      expect(sent.at(-1)).toEqual({
+        jsonrpc: "2.0",
+        id,
+        result: { outcome: { outcome: "cancelled" } },
+      });
+    };
+
+    expectDenied(90, "sess-1", "vibestar_save_scheduled_result");
     receive(initialize());
     receive(session());
+    expectDenied(91, "sess-1", "vibestar_save_scheduled_result");
     receive(modelReply("opencode-go/deepseek-v4.1-flash", "high"));
 
     receive({
@@ -380,16 +409,10 @@ describe("openCodeAcpConversation", () => {
 
     receive(modeReply("build"));
 
-    receive({
-      jsonrpc: "2.0",
-      id: 99,
-      method: "session/request_permission",
-      params: {
-        sessionId: "sess-1",
-        toolCall: { toolCallId: "call-1", name: "vibestar_save_scheduled_result" },
-        options: [{ optionId: "allow", kind: "allow_once" }],
-      },
-    });
+    expectDenied(92, "different-session", "vibestar_save_scheduled_result");
+    expectDenied(93, "sess-1", "vibestar_other_save_scheduled_result");
+    expectDenied(94, "sess-1", "save_scheduled_result");
+    receive(permission(99, "sess-1", "vibestar_save_scheduled_result"));
 
     expect(sent.at(-1)).toMatchObject({
       id: 99,
