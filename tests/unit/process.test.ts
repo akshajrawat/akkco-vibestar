@@ -55,6 +55,53 @@ it("streams stdout and stderr independently with exit status", async () => {
   expect(lines).toContain("stderr:err");
 });
 
+it.each(["another private value", "\\u0061nother private value"])(
+  "preserves JSON worker frames while masking quoted credentials (%s)",
+  async (encodedValue) => {
+    const frame = {
+      type: "tool",
+      input: {
+        command: String.raw`echo "C:\\workspace"; api_key = "sample\"private\\value"; echo done`,
+        api_key: "another private value",
+        ghp_abcdefghijklmnopqrstuvwxyz123456: "secret in a key",
+      },
+      count: 2,
+    };
+
+    const wire = JSON.stringify(frame).replace("another private value", encodedValue);
+
+    const expected = {
+      ...frame,
+      input: {
+        command: String.raw`echo "C:\\workspace"; api_key = "[REDACTED]"; echo done`,
+        api_key: "[REDACTED]",
+        "[REDACTED]": "secret in a key",
+      },
+    };
+
+    const validate = vi.fn((line: string) => {
+      expect(JSON.parse(line)).toEqual(expected);
+    });
+
+    const receive = vi.fn();
+    const onLine = vi.fn();
+
+    const output = await execute({
+      program: process.execPath,
+      args: ["-e", "process.stdout.write(process.argv[1])", wire + "\n"],
+      cwd: tmpdir(),
+      inputProtocol: { stdoutFormat: "jsonl", start: () => {}, validate, receive },
+      onLine,
+    });
+
+    const safe = JSON.stringify(expected);
+    expect(validate).toHaveBeenCalledExactlyOnceWith(safe);
+    expect(receive).toHaveBeenCalledExactlyOnceWith(safe);
+    expect(onLine).toHaveBeenCalledExactlyOnceWith("stdout", safe);
+    expect(output.stdout).toBe(safe + "\n");
+  },
+);
+
 it("cancels process groups without waiting for full timeout", async () => {
   const controller = new AbortController();
 

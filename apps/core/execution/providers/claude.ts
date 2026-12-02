@@ -177,6 +177,7 @@ export class ClaudeProvider implements AgentProvider {
       ...worker,
       claudeSdk: true as const,
       inputProtocol: {
+        stdoutFormat: "jsonl" as const,
         start: (send: (message: ClaudeTurn) => void) => {
           const memory = request.viberMemory?.recall?.(threadId);
 

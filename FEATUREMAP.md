@@ -295,6 +295,7 @@ sequenceDiagram
     Core->>SDK: Check memory consent at dispatch and start or resume
     SDK->>Console: Request a turn using the configured API key
     SDK-->>Core: Native session ID, text deltas and scoped tool events
+    Core->>Core: Mask credentials in worker frames while preserving JSON
     Core-->>Chat: Persist session ID and stream activity
     User->>Chat: Stop response
     Core->>SDK: Cancel the active query

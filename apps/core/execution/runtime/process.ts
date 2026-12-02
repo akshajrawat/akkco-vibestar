@@ -8,6 +8,7 @@ import { StreamRedactor } from "../output/stream-redactor";
 import { OutputBudget } from "../output/bounded-output";
 
 export interface ProcessInputProtocol {
+  stdoutFormat?: "jsonl";
   start: (send: (message: unknown) => void, end: () => void) => void;
   validate?: (line: string) => void;
   receive: (line: string) => void;
@@ -43,16 +44,59 @@ interface ProcessOutput {
   stderr_truncated?: boolean;
 }
 
+const credentialField =
+  "(?:(?:proxy-)?authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|oauth[_-]?token|cookie|set-cookie)";
+
+const credentialKey = new RegExp(`^${credentialField}$`, "i");
+
+const quotedCredential = new RegExp(
+  String.raw`(\b${credentialField}["']?\s*[:=]\s*)("(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*')`,
+  "gi",
+);
+
+const credentials = new RegExp(
+  String.raw`(\b${credentialField}[\\\s"':=]+(?:(?:bearer|basic|token|digest)[\\\s]+)?)[^\s"',;}]+|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9_.-]+)`,
+  "gi",
+);
+
 export const redact = (text: string) => {
   if (text.includes("\x1b") || /\\u[\da-f]{4}/i.test(text)) {
     const redactor = new StreamRedactor();
     return redactor.push(text) + redactor.finish(true);
   }
 
-  return text.replace(
-    /(\b(?:(?:proxy-)?authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|oauth[_-]?token|cookie|set-cookie)[\\\s"':=]+(?:(?:bearer|basic|token|digest)[\\\s]+)?)[^\s"',;}]+|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9_.-]+)/gi,
-    "$1[REDACTED]",
-  );
+  return text.replace(credentials, "$1[REDACTED]");
+};
+
+const redactJsonLine = (line: string) => {
+  let frame: unknown;
+  try {
+    frame = JSON.parse(line);
+  } catch {
+    throw new AdeError("provider_output", "Provider emitted an invalid JSON frame.");
+  }
+
+  return JSON.stringify(frame, (_key, value: unknown) => {
+    if (typeof value === "string") {
+      return redact(
+        value.replace(quotedCredential, (_match, prefix: string, quoted: string) => {
+          const quote = quoted[0];
+          return `${prefix}${quote}[REDACTED]${quote}`;
+        }),
+      );
+    }
+
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => [
+          redact(key),
+          credentialKey.test(key) ? "[REDACTED]" : entry,
+        ]),
+      );
+    }
+
+    return value;
+  });
 };
 
 export const cleanEnvironment = () => {
@@ -182,10 +226,11 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
     const awaitingCancellation = () => graceTimer !== undefined && killTimer === undefined;
 
     const send = (message: unknown) => child.stdin.write(JSON.stringify(message) + "\n");
+    const jsonStdout = r.inputProtocol?.stdoutFormat === "jsonl";
 
     const line = (stream: "stdout" | "stderr", value: string) => {
       try {
-        const safe = redact(value);
+        const safe = stream === "stdout" && jsonStdout ? redactJsonLine(value) : redact(value);
         if (!aborted) {
           if (stream === "stdout") {
             r.inputProtocol?.validate?.(safe);
@@ -457,16 +502,20 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
         return;
       }
 
-      const output = {
-        code: code ?? -1,
-        stdout: r.rawStdoutForIntegrity ? stdout : redact(stdout),
-        stderr: redact(stderr),
-        duration_ms: Date.now() - start,
-        ...(truncated.stdout ? { stdout_truncated: true } : {}),
-        ...(truncated.stderr ? { stderr_truncated: true } : {}),
-      };
-
       try {
+        const output = {
+          code: code ?? -1,
+          stdout: r.rawStdoutForIntegrity
+            ? stdout
+            : jsonStdout
+              ? stdout.replace(/[^\r\n]+/g, redactJsonLine)
+              : redact(stdout),
+          stderr: redact(stderr),
+          duration_ms: Date.now() - start,
+          ...(truncated.stdout ? { stdout_truncated: true } : {}),
+          ...(truncated.stderr ? { stderr_truncated: true } : {}),
+        };
+
         r.inputProtocol?.validateExit?.(output);
         resolve(output);
       } catch (error) {
