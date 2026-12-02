@@ -25,6 +25,8 @@ const close = vi.fn();
 const closeWindow = vi.fn();
 
 beforeEach(() => {
+  // Toast removal timers outlive an unmounted Toaster and would remove a later test's toast.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   mockDialog();
 
   vi.mocked(useProviders).mockReturnValue({
@@ -74,6 +76,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   toast.remove();
+  vi.clearAllTimers();
+  vi.useRealTimers();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
