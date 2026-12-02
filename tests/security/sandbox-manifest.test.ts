@@ -130,6 +130,48 @@ const fs=require('node:fs/promises');const net=require('node:net');
     expect(linked.code, linked.stderr).toBe(0);
     expect(linked.stdout).toContain("TOOLCHAIN_OK");
 
+    // A relative link inside a symlinked bin directory resolves from the physical directory.
+    const physicalBin = join(fixture.home, ".npm-global", "physical", "bin");
+    await mkdir(physicalBin, { recursive: true });
+
+    await symlink(
+      join(
+        "..",
+        "..",
+        "..",
+        ".local",
+        "share",
+        "node_modules",
+        "fixture-cli",
+        "bin",
+        "fixture.cjs",
+      ),
+      join(physicalBin, "vibestar-dir-cli"),
+    );
+
+    await symlink(physicalBin, join(fixture.home, ".linked-bin"));
+
+    await symlink(
+      join(fixture.home, ".linked-bin", "vibestar-dir-cli"),
+      join(localBin, "vibestar-dir-cli"),
+    );
+
+    const throughDirectory = await execute({
+      ...(await sandboxInvocation(
+        engine.root,
+        engine.db,
+        task,
+        { program: "vibestar-dir-cli", args: [] },
+        true,
+        undefined,
+        "codex",
+      )),
+      cwd: task.worktree_path,
+    });
+
+    expect(throughDirectory.code, throughDirectory.stderr).toBe(0);
+    expect(throughDirectory.stdout).toContain("TOOLCHAIN_OK");
+
     for (const program of [activeDatabase, snapshotKey]) {
       await expect(
         sandboxInvocation(engine.root, engine.db, task, { program, args: [] }, true),

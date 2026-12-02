@@ -149,14 +149,15 @@ const sandboxBase = async (cwd: string, home: string, workspaceMounted = false) 
 
     // A directory mounted later, such as ~/.local/bin, keeps the host symlink in place of the
     // binding above, so the rest of its link chain is recreated to reach the executable.
+    // Targets resolve against the physical parent, which may itself be a symlinked directory.
     let link = resolved;
     while ((await lstat(link)).isSymbolicLink()) {
-      const target = await readlink(link);
+      const next = resolve(await realpath(dirname(link)), await readlink(link));
       if (link !== resolved && !inside(installation, link)) {
-        args.push("--symlink", target, link);
+        args.push("--symlink", next, link);
       }
 
-      link = resolve(dirname(link), target);
+      link = next;
     }
 
     return resolved;
