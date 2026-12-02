@@ -733,7 +733,7 @@ exec "$@"`,
 
   if (openCodeStorage) {
     const session = invocation.nativeSession ?? "";
-    if (session && !/^ses_[A-Za-z0-9_-]+$/.test(session)) {
+    if (session && !openCodeSessionId.test(session)) {
       throw new AdeError("isolation", "The saved OpenCode session ID is invalid.");
     }
 
@@ -748,10 +748,25 @@ exec "$@"`,
       : args,
     input: invocation.input,
     inputProtocol: invocation.inputProtocol,
+    ...(openCodeStorage
+      ? {
+          // The wrapper lists and exports the session after OpenCode exits, including on Stop.
+          shutdownGraceMs: 30000,
+          nativeSessionStore: join(openCodeStorage, "session"),
+        }
+      : {}),
   };
 };
 
 const openCodeSessionMount = "/mnt/vibestar-opencode-session";
+
+const openCodeSessionId = /^ses_[A-Za-z0-9_-]+$/;
+
+/** Whether the sandbox saved an export for the session OpenCode reported over ACP. */
+export const openCodeSessionSaved = (store: string, sessionId: string) =>
+  openCodeSessionId.test(sessionId)
+    ? exists(join(store, `${sessionId}.json`))
+    : Promise.resolve(false);
 
 /**
  * Restores and saves one conversation through OpenCode's session import/export
@@ -783,9 +798,10 @@ if [ -n "$resume" ] && [ -s "$store/$resume.json" ] &&
   mv -f "$store/$resume.json" "$store/$resume.json.rejected"
 fi
 sessions >/tmp/vibestar-sessions-before
-trap : HUP INT TERM
+trap : HUP TERM
 status=0
-"$opencode" "$@" || status=$?
+# Stop interrupts only OpenCode; the wrapper keeps SIGINT ignored so it can still save the session.
+env --default-signal=INT "$opencode" "$@" || status=$?
 sessions >/tmp/vibestar-sessions-after
 created=$(grep -vxFf /tmp/vibestar-sessions-before /tmp/vibestar-sessions-after || true)
 if [ "$(printf '%s' "$created" | grep -c .)" -gt 1 ]; then
@@ -833,7 +849,9 @@ if ! flock --nonblock 8; then
 fi
 exec 9<"$storage/session"
 flock 9
-trap : HUP INT TERM
+trap : HUP TERM
+# Bubblewrap exits on SIGINT and takes the sandbox with it, so it inherits SIGINT ignored.
+trap '' INT
 status=0
 bwrap --sync-fd 9 "$@" 8<&- || status=$?
 exec 9<&-

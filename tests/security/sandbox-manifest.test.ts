@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 
 import {
   openCodeProbeInvocation,
+  openCodeSessionSaved,
   sandboxInvocation,
 } from "../../apps/core/execution/runtime/sandbox";
 import { execute } from "../../apps/core/execution/runtime/process";
@@ -384,6 +385,9 @@ if (command === "session") {
     write(session);
     console.log("Imported session: " + session.info.id);
   } else if (action === "export") {
+    if (fs.existsSync(path.join(data, "slow-export"))) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
+    }
     process.stdout.write(JSON.stringify(read(target), null, 2));
   }
 } else if (command === "turn") {
@@ -396,6 +400,11 @@ if (command === "session") {
   session.messages.push(text);
   if (text !== "no session") {
     write(session);
+  }
+  if (text === "wait for stop") {
+    console.error("fixture ready");
+    setInterval(() => {}, 1000);
+    return;
   }
   for (const state of [".config/opencode", ".cache/opencode", ".local/state/opencode"]) {
     fs.writeFileSync(path.join(process.env.HOME, state, "probe"), "provider write");
@@ -758,6 +767,39 @@ it("keeps a saved OpenCode session when its import fails for another reason", as
     expect(empty.stderr).toContain("OpenCode finished without a session to save");
     expect(await readdir(saved)).toEqual(["ses_first.json"]);
     expect(await readFile(join(saved, "ses_first.json"), "utf8")).toBe(kept);
+
+    // Stop interrupts OpenCode, and a slow export still finishes before the sandbox is killed.
+    await writeFile(join(data, "slow-export"), "");
+    const controller = new AbortController();
+
+    const stopped = await sandboxInvocation(
+      engine.root,
+      engine.db,
+      task,
+      {
+        program: binary,
+        args: ["turn", "ses_first", "wait for stop", "resume"],
+        nativeSession: "ses_first",
+      },
+      true,
+      undefined,
+      "opencode",
+    );
+
+    await execute({
+      ...stopped,
+      cwd: task.worktree_path,
+      signal: controller.signal,
+      onLine: (stream, line) => {
+        if (stream === "stderr" && line === "fixture ready") {
+          controller.abort();
+        }
+      },
+    }).catch(() => undefined);
+
+    expect(JSON.parse(await readFile(join(saved, "ses_first.json"), "utf8"))).toMatchObject({
+      messages: ["first", "again", "wait for stop"],
+    });
   } finally {
     await engine.close();
     fixture.home = "";
@@ -923,7 +965,13 @@ it("overlaps OpenCode Viber and team sandboxes and resumes each private native s
         // Observe rejections at once; assertions below still await the original promise.
         done.catch(() => {});
         active.push(done);
-        return { ready: ready.promise, done, confirmed, nativeId };
+        return {
+          ready: ready.promise,
+          done,
+          confirmed,
+          nativeId,
+          store: invocation.nativeSessionStore!,
+        };
       };
 
       return (threadId?: string) => {
@@ -974,6 +1022,15 @@ it("overlaps OpenCode Viber and team sandboxes and resumes each private native s
       expect(result.code, result.stderr).toBe(0);
       expect(run.confirmed).toEqual([run.nativeId]);
     }
+
+    // The runner accepts a turn only when the session ACP reported is the one that was saved.
+    for (const [index, run] of resumed.entries()) {
+      expect(await openCodeSessionSaved(run.store, run.nativeId)).toBe(true);
+      const other = resumed[(index + 1) % resumed.length].nativeId;
+      expect(await openCodeSessionSaved(run.store, other)).toBe(false);
+    }
+
+    expect(await openCodeSessionSaved(resumed[0].store, "../ses_escape")).toBe(false);
 
     expect(await readFile(join(data, "host-session"), "utf8")).toBe("host state");
     await expect(readdir(join(data, "sessions"))).rejects.toMatchObject({ code: "ENOENT" });

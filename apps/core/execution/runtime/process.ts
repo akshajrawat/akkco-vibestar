@@ -26,6 +26,8 @@ export interface ProcessRequest {
   inputProtocol?: ProcessInputProtocol;
   timeoutMs?: number;
   deadline?: number;
+  /** How long an interrupted process group may finish its own shutdown before SIGKILL. */
+  shutdownGraceMs?: number;
   progressLines?: boolean;
   wslInterop?: boolean;
   signal?: AbortSignal;
@@ -303,7 +305,7 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
           if (child.pid) {
             terminateGroup(child.pid, "SIGKILL");
           }
-        }, 3000);
+        }, r.shutdownGraceMs ?? 3000);
 
         killTimer.unref();
       }
