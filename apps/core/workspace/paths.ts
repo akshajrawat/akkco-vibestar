@@ -191,6 +191,21 @@ export const taskRoot = async (
   return path;
 };
 
+export const openCodeDataPath = (home: string) => join(home, ".local", "share", "opencode");
+
+export const openCodeStatePaths = (home: string) => [
+  openCodeDataPath(home),
+  join(home, ".config", "opencode"),
+  join(home, ".cache", "opencode"),
+  join(home, ".local", "state", "opencode"),
+];
+
+export const assertOpenCodeStateOutsideRoot = (root: string, state: string) => {
+  if (root === state || inside(root, state) || inside(state, root)) {
+    throw new AdeError("isolation", "OpenCode state overlaps the Vibestar data directory.");
+  }
+};
+
 export const createLayout = async (root: string) => {
   const protectedRoot = (candidate: string) =>
     candidate === homedir() ||
@@ -210,8 +225,8 @@ export const createLayout = async (root: string) => {
       "/var",
       "/mnt",
     ].includes(candidate) ||
-    [".codex", ".gemini"].some(
-      (name) => candidate === join(homedir(), name) || inside(join(homedir(), name), candidate),
+    [join(homedir(), ".codex"), join(homedir(), ".gemini"), ...openCodeStatePaths(homedir())].some(
+      (state) => candidate === state || inside(state, candidate),
     );
 
   if (!isAbsolute(root) || protectedRoot(resolve(root))) {
@@ -226,6 +241,24 @@ export const createLayout = async (root: string) => {
   if (protectedRoot(root)) {
     throw new AdeError("invalid_input", "Data directory resolves to a protected root");
   }
+
+  const assertProviderStateIsSeparate = async () => {
+    for (const state of openCodeStatePaths(homedir())) {
+      const canonicalState = await realpath(state).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+          return null;
+        }
+
+        throw error;
+      });
+
+      if (canonicalState) {
+        assertOpenCodeStateOutsideRoot(root, canonicalState);
+      }
+    }
+  };
+
+  await assertProviderStateIsSeparate();
 
   for (const d of [
     "repos",
@@ -242,6 +275,9 @@ export const createLayout = async (root: string) => {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await managedPath(root, d);
   }
+
+  // Creating managed directories can make previously dangling state aliases resolvable.
+  await assertProviderStateIsSeparate();
 
   return root;
 };

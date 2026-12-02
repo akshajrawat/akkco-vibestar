@@ -1,12 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   baselineSchema,
+  openCodeCompatibilitySchema,
+  openCodeRollbackRepair,
+  openCodeSessionMigration,
+  openCodeThreadReconciliation,
   schemaVersion,
   sharedComputerSchema,
   viberSchedulesSchema,
 } from "./schema";
 import BetterSqlite3 from "better-sqlite3";
-import { z } from "zod";
 import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, open, rename, rm } from "node:fs/promises";
 import { exists } from "../workspace/paths";
@@ -26,8 +29,20 @@ import {
   type Settings,
 } from "../domain";
 
-const claudeMemorySharingKey = "viber_memory_share_with_claude";
-const booleanSetting = z.boolean();
+/** Records saved before memory recall was removed still carry its settings. */
+const withoutRecallSettings = (value: unknown) => {
+  const memory = (value as { viber_memory?: unknown } | null)?.viber_memory;
+  if (!memory || typeof memory !== "object") {
+    return value;
+  }
+
+  const current = { ...(memory as Record<string, unknown>) };
+  for (const key of ["recall", "share_with", "embedding_model"]) {
+    delete current[key];
+  }
+
+  return { ...(value as object), viber_memory: current };
+};
 
 export class Database {
   private readonly connection: BetterSqlite3.Database;
@@ -452,6 +467,21 @@ export class Database {
         }
       });
 
+      this.transaction(() => {
+        this.connection.exec(openCodeCompatibilitySchema);
+        if (
+          !this.all(
+            "SELECT 1 FROM pragma_table_info('viber_sessions') WHERE name='opencode_selection'",
+          ).length
+        ) {
+          this.connection.exec(openCodeSessionMigration);
+        } else {
+          this.connection.exec(openCodeRollbackRepair);
+        }
+
+        this.connection.exec(openCodeThreadReconciliation);
+      });
+
       this.records.initialize();
     } catch (error) {
       this.connection.close();
@@ -519,34 +549,21 @@ export class Database {
   };
 
   settings = () => {
-    const rows = this.all<{ key: string; value: string }>(
-      "SELECT key,value FROM settings WHERE key IN ('pipeline',?)",
-      claudeMemorySharingKey,
-    );
+    const row = this.all<{ value: string }>("SELECT value FROM settings WHERE key='pipeline'")[0];
 
-    const row = rows.find(({ key }) => key === "pipeline");
-
-    const settings = row
-      ? this.records.decode(
-          {
-            table: "settings",
-            id: "pipeline",
-            column: "value",
-            source: row.value,
-          },
-          SettingsSchema.parse,
-        )
-      : structuredClone(defaultSettings);
-
-    const consent = rows.find(({ key }) => key === claudeMemorySharingKey);
-    if (consent) {
-      settings.viber_memory.share_with.claude = this.records.decode(
-        { table: "settings", id: consent.key, column: "value", source: consent.value },
-        booleanSetting.parse,
-      );
+    if (!row) {
+      return structuredClone(defaultSettings);
     }
 
-    return settings;
+    return this.records.decode(
+      {
+        table: "settings",
+        id: "pipeline",
+        column: "value",
+        source: row.value,
+      },
+      (value) => SettingsSchema.parse(withoutRecallSettings(value)),
+    );
   };
 
   displaySettings = () => {
@@ -561,28 +578,11 @@ export class Database {
     }
   };
 
-  saveSettings = (s: Settings) => {
-    const settings = SettingsSchema.parse(s);
-    const { claude, ...shareWith } = settings.viber_memory.share_with;
-
-    // Older versions validate the pipeline row against a strict two-provider schema.
-    return this.transaction(() => {
-      const upsert =
-        "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value";
-
-      const result = this.run(
-        upsert,
-        "pipeline",
-        JSON.stringify({
-          ...settings,
-          viber_memory: { ...settings.viber_memory, share_with: shareWith },
-        }),
-      );
-
-      this.run(upsert, claudeMemorySharingKey, JSON.stringify(claude));
-      return result;
-    });
-  };
+  saveSettings = (s: Settings) =>
+    this.run(
+      "INSERT INTO settings VALUES('pipeline',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      JSON.stringify(SettingsSchema.parse(s)),
+    );
 
   recover = () => {
     this.connection.transaction(() => {
@@ -692,6 +692,16 @@ export class Database {
 
       this.run(
         "UPDATE viber_sessions SET thread=json_set(thread,'$.status','uncertain') WHERE thread IS NOT NULL AND id IN (SELECT session_id FROM viber_messages WHERE status='pending' AND effects<>'none')",
+      );
+
+      this.run(
+        `UPDATE viber_sessions
+         SET opencode_active_thread=json_set(opencode_active_thread,'$.status','uncertain'),
+             opencode_thread=CASE
+               WHEN json_extract(opencode_thread,'$.thread_id')=json_extract(opencode_active_thread,'$.thread_id')
+               THEN json_set(opencode_thread,'$.status','uncertain') ELSE opencode_thread END
+         WHERE opencode_active_thread IS NOT NULL AND id IN
+           (SELECT session_id FROM viber_messages WHERE status='pending' AND effects<>'none')`,
       );
 
       this.run(

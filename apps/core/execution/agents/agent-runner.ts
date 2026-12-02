@@ -2,7 +2,7 @@ import { sharedFilesMount } from "../../computers/contracts";
 import { sharedComputerInstructions } from "../../tools/computer/instructions";
 import { z } from "zod";
 import { Usage } from "../output/usage";
-import { discoverCodexModels } from "../providers/codex-models";
+import { discoverCodexModels } from "../providers/codex/codex-models";
 import { sandboxInvocation } from "../runtime/sandbox";
 import { mkdir, open, readdir, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,20 +12,22 @@ import {
   now,
   type CoreEvent,
   type NormalizedEvent,
+  type ProviderId,
   type WorkspaceAssignment,
 } from "../../domain";
 import type { Database } from "../../storage/database";
 import type { GitWorkspace } from "../../workspace/git";
 import { execute, redact, type ProcessRequest } from "../runtime/process";
 import { BoundedWriter } from "../output/bounded-output";
-import { AgentExecutionSchema, type AgentExecution, type AgentProviderName } from "../contracts";
+import { AgentExecutionSchema, type AgentExecution } from "../contracts";
 import { executionSchema } from "./execution-output";
 import { ViberSessionStore } from "../../vibers/store";
 import type { ViberMemory } from "../../vibers/memory";
-import type { MemoryMatch, MemoryTurnScope } from "../../vibers/memory-index";
-import { codexMemoryEvent } from "../providers/codex-conversation";
+import type { MemoryTurnScope } from "../../vibers/memory";
+import { codexMemoryEvent } from "../providers/codex/codex-conversation";
 import {
   object,
+  providerCapability,
   type AgentProvider,
   type AgentRunRequest,
   configurationError,
@@ -62,7 +64,6 @@ interface AgentRunOptions {
   memory?: {
     service: ViberMemory;
     scope: MemoryTurnScope;
-    recall?: (threadId?: string) => MemoryMatch[];
     suggest?: (value: unknown) => void;
   };
 }
@@ -77,7 +78,7 @@ export class AgentRunner {
     private readonly db: Database,
     private readonly git: GitWorkspace,
     private readonly emit: (e: CoreEvent) => void,
-    private readonly providers: (stage: number, provider?: AgentProviderName) => AgentProvider,
+    private readonly providers: (stage: number, provider?: ProviderId) => AgentProvider,
   ) {}
 
   clearProviderDetection = () => {
@@ -97,10 +98,9 @@ export class AgentRunner {
     signal.throwIfAborted();
     // Cache successful official discovery briefly, never authentication failures or fixture capabilities.
     if (
-      ["codex", "antigravity", "claude"].includes(value.provider) &&
+      value.capabilities.includes(providerCapability.officialCli) &&
       value.installed &&
       value.connected &&
-      value.capabilities.length &&
       generation === this.detectionGeneration
     ) {
       this.detections.set(provider.name, { at: Date.now(), value });
@@ -127,7 +127,10 @@ export class AgentRunner {
     const detection = await this.detect(provider, signal);
     const invalid = configurationError(detection, execution);
     const model = execution.model || detection.models.find((entry) => entry.isDefault)?.id;
-    if (!detection.connected || !detection.capabilities.includes("native-conversations")) {
+    if (
+      !detection.connected ||
+      !detection.capabilities.includes(providerCapability.nativeConversations)
+    ) {
       throw new AdeError(
         "context",
         "Connect Codex with native conversation support to preload history.",
@@ -286,6 +289,13 @@ export class AgentRunner {
     const provider = this.providers(0, execution.provider);
     const config = execution;
 
+    if (options.background && !provider.traits.schedules) {
+      throw new AdeError(
+        "provider_unavailable",
+        `${provider.label} detached runs are blocked until its provider state can be isolated from foreground conversations.`,
+      );
+    }
+
     const id = randomUUID();
     const started = Date.now();
     const prompt = options.prompt;
@@ -382,13 +392,7 @@ export class AgentRunner {
     let completedTurn = false;
     let nativeThreadId: string | null = null;
     let privateContext = false;
-    let unsavedShares: MemoryMatch[] = [];
     const memory = options.memory;
-
-    const markPrivate = () => {
-      memory?.service.markPrivateRun(id);
-      privateContext = true;
-    };
 
     const schemaPath = join(this.root, "artifacts", `${id}-schema.json`);
     try {
@@ -397,14 +401,19 @@ export class AgentRunner {
         resumeThreadId &&
         memory.service.wasPrivateThread(memory.scope, resumeThreadId)
       ) {
-        markPrivate();
+        // Threads that previously received recalled memory keep their output private.
+        memory.service.markPrivateRun(id);
+        privateContext = true;
       }
 
       cwd = assignment ? await this.git.assertOwnedTask(assignment) : options.workspace!;
 
       const sharedComputer = options.sharedComputer && {
         ...options.sharedComputer,
-        useAsCwd: viberWorkspace?.workspace_kind === "managed" && (await readdir(cwd)).length === 0,
+        useAsCwd:
+          !provider.traits.fixedSessionDirectory &&
+          viberWorkspace?.workspace_kind === "managed" &&
+          (await readdir(cwd)).length === 0,
       };
 
       const providerCwd = sharedComputer?.useAsCwd ? sharedFilesMount : cwd;
@@ -433,13 +442,12 @@ export class AgentRunner {
       }
 
       if (
-        sessionId &&
-        ["codex", "antigravity", "claude"].includes(detection.provider) &&
-        !detection.capabilities.includes("native-conversations")
+        (options.viberSession || team) &&
+        !detection.capabilities.includes(providerCapability.nativeConversations)
       ) {
         throw new AdeError(
           "provider_unavailable",
-          "Update the official provider CLI before using persistent native Viber conversations.",
+          `Update the official ${provider.label} CLI before using persistent native Viber conversations.`,
         );
       }
 
@@ -469,16 +477,14 @@ export class AgentRunner {
             )
           : undefined;
 
-      const antigravityConversation = conversation && detection.provider === "antigravity";
-      const supportsAcp = detection.capabilities.includes("acp");
+      const acpProvider = conversation && provider.traits.acp;
+      const supportsAcp = detection.capabilities.includes(providerCapability.acp);
       const savedProtocol = savedThread?.protocol ?? team?.protocol;
-      if (
-        options.background &&
-        antigravityConversation &&
-        !supportsAcp &&
-        provider.name === "antigravity"
-      ) {
-        throw new AdeError("provider_unavailable", "Background Antigravity runs require ACP.");
+      if (options.background && acpProvider && !supportsAcp) {
+        throw new AdeError(
+          "provider_unavailable",
+          `Background ${provider.label} runs require ACP.`,
+        );
       }
 
       const hasSystemInstructions = (threadId: string) =>
@@ -489,15 +495,28 @@ export class AgentRunner {
           detection.provider,
         ).length > 0;
 
-      if (savedProtocol === "acp" && antigravityConversation && !supportsAcp) {
+      if (savedProtocol === "acp" && acpProvider && !supportsAcp) {
         throw new AdeError(
           "provider_unavailable",
-          "The saved Antigravity thread requires an ACP-capable CLI.",
+          `The saved ${provider.label} thread requires an ACP-capable CLI.`,
         );
       }
 
       const acpConversation =
-        antigravityConversation && supportsAcp && (!resumeThreadId || savedProtocol === "acp");
+        acpProvider && supportsAcp && (!resumeThreadId || savedProtocol === "acp");
+
+      if (acpProvider && !provider.traits.printConversations && !acpConversation) {
+        throw new AdeError(
+          "provider_unavailable",
+          `${provider.label} could not start ACP. Update the CLI and try again.`,
+        );
+      }
+
+      const conversationProtocol = acpConversation
+        ? ("acp" as const)
+        : provider.traits.acp
+          ? ("print" as const)
+          : undefined;
 
       if (selectedConfig.model && !config.model) {
         this.db.run(`UPDATE ${table} SET model=? WHERE id=?`, selectedConfig.model, id);
@@ -532,7 +551,7 @@ export class AgentRunner {
             conversationId,
             selectedConfig.model,
             injectedThrough,
-            antigravityConversation ? (acpConversation ? "acp" : "print") : undefined,
+            conversationProtocol,
           );
         }
 
@@ -541,10 +560,7 @@ export class AgentRunner {
             throw new AdeError("isolation", "The provider changed the active team thread.");
           }
 
-          team.recordThread(
-            conversationId,
-            antigravityConversation ? (acpConversation ? "acp" : "print") : undefined,
-          );
+          team.recordThread(conversationId, conversationProtocol);
         }
 
         nativeThreadId = conversationId;
@@ -560,8 +576,7 @@ export class AgentRunner {
         preload?: AgentRunRequest["preload"],
         historyRowid?: number,
       ) => {
-        awaitingContext = !!preload?.context;
-        unsavedShares = [];
+        awaitingContext = !!preload?.context || (conversation && provider.name === "claude");
 
         const request: AgentRunRequest = {
           runId: id,
@@ -574,7 +589,7 @@ export class AgentRunner {
           schemaPath,
           schema: outputSchema,
           systemInstructions:
-            detection.provider === "antigravity" &&
+            provider.traits.systemInstructionsOnce &&
             thread?.threadId &&
             hasSystemInstructions(thread.threadId)
               ? undefined
@@ -586,39 +601,18 @@ export class AgentRunner {
           conversation: thread,
           signal: runSignal,
           viberMemory:
-            memory && ["codex", "antigravity", "claude"].includes(detection.provider)
+            memory && provider.traits.memory
               ? {
-                  recall: memory.recall
-                    ? (threadId) => {
-                        if (runSignal.aborted) {
-                          return [];
-                        }
-
-                        try {
-                          const facts = memory.recall?.(threadId) ?? [];
-                          if (facts.length) {
-                            markPrivate();
-                            unsavedShares = facts;
-                          }
-
-                          return facts.map(({ text }) => text);
-                        } catch {
-                          return [];
-                        }
-                      }
-                    : undefined,
-                  onInputAccepted: (threadId) => {
-                    memory.service.recordShares(memory.scope, threadId, unsavedShares);
-                    unsavedShares = [];
-                  },
-                  suggest: detection.capabilities.includes("native-memory-suggestions")
+                  suggest: detection.capabilities.includes(
+                    providerCapability.nativeMemorySuggestions,
+                  )
                     ? memory.suggest
                     : undefined,
-                  compact: (threadId) => memory.service.compact(memory.scope, threadId),
                 }
               : undefined,
-          preload: preload?.context
+          preload: awaitingContext
             ? {
+                instructions: "",
                 ...preload,
                 onInjected: (threadId) => {
                   recordConversation(threadId, historyRowid);
@@ -637,10 +631,7 @@ export class AgentRunner {
           directInvocation,
           execution.access === "read-only",
           conversation ? undefined : schemaPath,
-          (detection.provider === "codex" && directInvocation.program === "codex") ||
-            (detection.provider === "antigravity" && directInvocation.program === "agy")
-            ? detection.provider
-            : undefined,
+          provider.name,
           options.workspace,
           contextPaths,
           workspaceSessionId,
@@ -827,11 +818,12 @@ export class AgentRunner {
       try {
         output = await run(invocation);
       } catch (error) {
+        // ACP and Claude can confirm a missing session before dispatch.
         if (
-          !confirmResume ||
+          resumeThreadId === null ||
+          (!confirmResume && !acpConversation && detection.provider !== "claude") ||
           (!options.viberSession && !team) ||
-          detection.provider === "claude" ||
-          (!team && antigravityConversation && !acpConversation) ||
+          (!team && provider.traits.acp && !acpConversation) ||
           !(error instanceof AdeError) ||
           error.kind !== "thread_resume_rejected"
         ) {
@@ -957,7 +949,7 @@ export class AgentRunner {
             signal.aborted
               ? "Run cancelled"
               : privateStopReason
-                ? `Antigravity stopped the turn (${privateStopReason}).`
+                ? `${provider.label} stopped the turn (${privateStopReason}).`
                 : "The provider did not complete the Viber turn.",
           )
         : outputFailure || error;

@@ -20,6 +20,10 @@ export class AdeError extends Error {
   }
 }
 
+export const providerIds = ["codex", "antigravity", "opencode", "claude"] as const;
+
+export type ProviderId = (typeof providerIds)[number];
+
 const modelEffortError = (provider: string, model: string, effort: string) => {
   const suffix =
     provider === "antigravity" ? model.match(/-(low|medium|high|xhigh|max)$/)?.[1] : null;

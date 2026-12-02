@@ -4,6 +4,7 @@ sequenceDiagram
     participant Chat as Viber chat
     participant Codex as Codex thread
     participant AGY as Antigravity ACP thread
+    participant OC as OpenCode ACP thread
     participant Print as Antigravity print mode
 
     participant Provider as Turn provider
@@ -19,11 +20,36 @@ sequenceDiagram
     User->>Chat: Switch to Antigravity and send
     Chat->>AGY: Negotiate ACP v1 initialize and create session
     AGY-->>Chat: Return session ID, set scoped mode and config
-    Chat->>AGY: Dispatch prompt with gated recalled facts
+    Chat->>AGY: Dispatch prompt
     AGY-->>Chat: Stream message and tool call updates
+    User->>Chat: Switch to OpenCode and send
+    Chat->>OC: Negotiate ACP v1 initialize and create session
+    OC-->>Chat: Return session ID and model, effort and mode controls
+    Chat->>OC: Select the exact opencode-go model, effort and plan/build mode
+    OC-->>Chat: Confirm the reported configuration values
+    Chat->>OC: Dispatch prompt with scoped MCP tools
+    Note over Chat,OC: Only attached Vibestar tools can be approved during this prompt
+    OC-->>Chat: Stream message, thought and tool updates
+    Note over OC: OpenCode writes to its native store during the turn<br/>Stop preserves the transcript in that store<br/>Continue uses the same native session ID<br/>/clear drops the saved session reference
+    Note over Chat,OC: The session stays in the private workspace<br/>Shared Computer files are attached only when shared
+    Note over Chat,OC: Creating or converting a schedule to an OpenCode instruction is blocked
     User->>Chat: Switch back to Codex and send
     Chat->>Codex: Resume thread with Antigravity exchange and new message
     Codex-->>Chat: Reply
+    User->>Chat: Continue an OpenCode thread after restart
+    alt OpenCode supports session resume
+        Chat->>OC: Resume the saved OpenCode session ID
+    else OpenCode supports session load
+        Chat->>OC: Load the saved OpenCode session ID
+        OC-->>Chat: Replay saved messages during setup
+        Note over Chat: Keep replay out of the new turn and its logs
+    end
+    alt OpenCode confirms the session
+        OC-->>Chat: Confirm the session and reported configuration
+        Chat->>OC: Dispatch only the new instruction
+    else The native session is missing
+        Chat->>OC: Start a fresh session with Viber instructions, saved history and the new instruction
+    end
     User->>Chat: Switch to Antigravity and resume
     alt Saved thread was confirmed through ACP
         Chat->>AGY: Resume saved ACP session ID
@@ -64,6 +90,16 @@ sequenceDiagram
         Chat->>Codex: Start turn with selected model and effort
         User->>Chat: Stop response
         Chat->>Codex: Interrupt process
+    else OpenCode
+        Chat->>OC: Dispatch prompt
+        User->>Chat: Stop response
+        Chat->>OC: Send session/cancel
+        alt ACP acknowledges within grace period
+            OC-->>Chat: Reply to prompt with cancelled
+            Chat->>OC: Close stdin
+        else ACP process stays open past grace period
+            Chat->>OC: Interrupt process without an acknowledgment
+        end
     end
     Chat-->>User: Show Continue where you left off
     opt User selects another provider for the stopped turn
@@ -79,6 +115,8 @@ sequenceDiagram
             Codex-->>Chat: Confirm the prepared thread
         else Target is Antigravity
             Chat-->>User: Context-only preload is unavailable. Keep the original provider selected
+        else Target is OpenCode
+            Chat-->>User: Context-only preload is unavailable. Continue with the original provider or start a new instruction
         end
     end
     User->>Chat: Continue where you left off
@@ -116,17 +154,10 @@ sequenceDiagram
 flowchart LR
     Viber["Completed Viber turn"] --> Suggest["Model suggests a lasting fact"]
     Settings["General Settings · Enable Memory"] --> Learn["Automatic saving"]
-    Settings --> Recall["Recall"]
     Learn --> Suggest --> Evidence["Validate user evidence"]
     Evidence --> Storage["Local SQLite · Viber and repository/topic scope"]
     Evidence -- "Correction to the repository's indentation default" --> Replace["Replace the previous fact"] --> Storage
-    Storage --> Ollama["Local Ollama search"]
-    Confirm["Confirm saved native thread identity"] --> Recall
-    Providers["Provider Settings · Individual memory consent"] --> Consent{"Selected provider opted in?"}
-    Recall --> Consent
-    Consent -->|Yes| Ollama --> Share["Up to 3 fact texts · Provider turn input"]
-    Share -- "Antigravity ACP" --> AcceptACP["Acknowledge turn input once"] --> Record["Record facts in thread context"]
-    Share -- "Other provider paths" --> Accept["Provider accepts turn input"] --> Record
+    Storage -. "Never sent to providers" .-> Providers["Provider turns"]
 ```
 
 ```mermaid
@@ -286,19 +317,24 @@ sequenceDiagram
     participant Chat as Viber chat
     participant Core as Vibestar Core in Linux or WSL
     participant SDK as Sandboxed Claude Agent SDK
-    participant Console as Claude Console API
-    User->>Providers: Configure a Console API key and refresh
-    Core->>Console: Verify the key through model discovery
+    participant CLI as Claude Code CLI
+    User->>Providers: Connect Claude Code
+    Providers->>CLI: Open native subscription sign-in
+    Core->>SDK: Discover models in a temporary sandbox
     SDK-->>Providers: Available models and reasoning effort
     User->>Chat: Select Claude Code and send
     Chat->>Core: Capture the turn and existing provider handoff
-    Core->>SDK: Check memory consent at dispatch and start or resume
-    SDK->>Console: Request a turn using the configured API key
-    SDK-->>Core: Native session ID, text deltas and scoped tool events
+    Core->>SDK: Start or resume with current instructions and workspace access
+    SDK->>CLI: Run the turn through the signed-in CLI
+    SDK-->>Core: Session opened
+    SDK-->>Core: Confirm input accepted, then stream text and scoped tool events
+    Note over SDK: Claude persists and compacts the native transcript
     Core->>Core: Mask credentials in worker frames while preserving JSON
-    Core-->>Chat: Persist session ID and stream activity
+    Core-->>Chat: Save native session ID and handoff progress after acceptance
     User->>Chat: Stop response
     Core->>SDK: Cancel the active query
     User->>Chat: Continue where you left off
-    Core->>SDK: Resume the saved session with the current workspace permissions
+    Core->>SDK: Resume the saved session with current workspace permissions and continue remaining work
+    User->>Chat: Send /clear
+    Chat->>Core: Drop the saved session reference
 ```

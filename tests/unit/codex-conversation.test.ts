@@ -5,8 +5,8 @@ import { sharedFilesMount, sharedServicesMount } from "../../apps/core/computers
 import {
   codexConversation,
   codexMemoryEvent,
-} from "../../apps/core/execution/providers/codex-conversation";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
+} from "../../apps/core/execution/providers/codex/codex-conversation";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import { execute } from "../../apps/core/execution/runtime/process";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 
@@ -23,11 +23,10 @@ const request: AgentRunRequest = {
 };
 
 it.each([undefined, "saved-thread"])(
-  "keeps save suggestions and recall separate from a Codex reply (%s)",
+  "keeps save suggestions separate from a Codex reply (%s)",
   (resume) => {
     const sent: unknown[] = [];
     const suggestions: unknown[] = [];
-    const compacted: string[] = [];
     const id = resume ?? "new-thread";
     const fact = "Use Java for DSA examples.";
 
@@ -35,9 +34,7 @@ it.each([undefined, "saved-thread"])(
       ...request,
       conversation: { threadId: resume },
       viberMemory: {
-        recall: (threadId) => (threadId === id ? [fact] : []),
         suggest: (value) => suggestions.push(value),
-        compact: (threadId) => compacted.push(threadId),
       },
     });
 
@@ -64,7 +61,7 @@ it.each([undefined, "saved-thread"])(
       method: "turn/start",
       params: {
         threadId: id,
-        input: [{ type: "text", text: expect.stringContaining(JSON.stringify([fact])) }],
+        input: [{ type: "text", text: request.prompt }],
       },
     });
 
@@ -100,13 +97,6 @@ it.each([undefined, "saved-thread"])(
     });
 
     expect(suggestions).toEqual([{ ...arguments_, action: "save_memory" }]);
-
-    receive({
-      method: "item/completed",
-      params: { threadId: id, item: { type: "contextCompaction" } },
-    });
-
-    expect(compacted).toEqual([id]);
   },
 );
 

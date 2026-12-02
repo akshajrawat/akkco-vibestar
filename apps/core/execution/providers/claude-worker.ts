@@ -3,7 +3,12 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  AccountInfo,
+  Options,
+  SDKMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import { sharedFilesMount } from "../../computers/contracts";
 import { inside } from "../../workspace/paths";
 import { claudeConfig, type ClaudeTurn } from "./claude";
@@ -31,7 +36,7 @@ const existingPath = async (path: string, create: boolean) => {
 
 export const findClaudeTranscript = async (configDir: string, sessionId: string) => {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(sessionId)) {
-    return undefined;
+    throw new Error("Invalid Claude native session ID.");
   }
 
   const projects = join(configDir, "projects");
@@ -45,8 +50,13 @@ export const findClaudeTranscript = async (configDir: string, sessionId: string)
       throw error;
     });
 
-  if (!(await stat(projects))?.isDirectory()) {
+  const directory = await stat(projects);
+  if (!directory) {
     return undefined;
+  }
+
+  if (!directory.isDirectory()) {
+    throw new Error("Claude transcript directory is unavailable.");
   }
 
   let transcript: string | undefined;
@@ -57,21 +67,22 @@ export const findClaudeTranscript = async (configDir: string, sessionId: string)
 
     const path = join(projects, project.name, `${sessionId}.jsonl`);
     const entry = await stat(path);
-    if (entry?.isFile() && entry.nlink === 1 && entry.size > 0 && (await realpath(path)) === path) {
-      if (transcript) {
-        return undefined;
-      }
-
-      transcript = path;
+    if (!entry) {
+      continue;
     }
+
+    if (transcript || !entry.isFile() || entry.nlink !== 1 || (await realpath(path)) !== path) {
+      throw new Error("Claude transcript could not be safely identified.");
+    }
+
+    transcript = path;
   }
 
-  return transcript;
+  return transcript && (await stat(transcript))?.size ? transcript : undefined;
 };
 
 export const claudeSdkOptions = (
   configDir: string,
-  apiKey: string,
   abortController: AbortController,
   cwd: string,
   turn?: ClaudeTurn,
@@ -90,14 +101,13 @@ export const claudeSdkOptions = (
 
   return {
     cwd,
+    pathToClaudeCodeExecutable: process.env.VIBESTAR_CLAUDE_EXECUTABLE,
     additionalDirectories: shared,
     env: {
       PATH: process.env.PATH,
       HOME: configDir,
       LANG: process.env.LANG,
       CLAUDE_CONFIG_DIR: configDir,
-      ANTHROPIC_API_KEY: apiKey,
-      ANTHROPIC_BASE_URL: "https://api.anthropic.com",
       DISABLE_NONESSENTIAL_TRAFFIC: "1",
       CLAUDE_AGENT_SDK_CLIENT_APP: "vibestar",
     },
@@ -157,7 +167,12 @@ export const claudeSdkOptions = (
     resume: turn?.resume,
     model: turn?.model,
     effort: turn && turn.effort !== "default" ? (turn.effort as Options["effort"]) : undefined,
-    systemPrompt: { type: "preset", preset: "claude_code", append: turn?.systemInstructions },
+    systemPrompt: {
+      type: "preset",
+      preset: "claude_code",
+      append: turn?.systemInstructions,
+      snapshot: false,
+    },
     mcpServers: turn?.nativeTools ? { vibestar: turn.nativeTools } : {},
     outputFormat: turn?.schema ? { type: "json_schema", schema: turn.schema } : undefined,
   };
@@ -173,16 +188,14 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
   return (message: SDKMessage) => {
     if (message.type === "system" && message.subtype === "init") {
       emit({ type: "session", session_id: message.session_id, model: message.model });
-    } else if (message.type === "system" && message.subtype === "compact_boundary") {
-      emit({ type: "compact", session_id: message.session_id });
     }
 
     if (
       !accepted &&
       !assistantError &&
       ((message.type === "user" && message.uuid === promptId) ||
-        message.type === "stream_event" ||
-        (message.type === "assistant" && !message.error) ||
+        (message.type === "stream_event" && !message.parent_tool_use_id) ||
+        (message.type === "assistant" && !message.parent_tool_use_id && !message.error) ||
         (message.type === "result" && !message.is_error))
     ) {
       emit({ type: "accepted", session_id: message.session_id });
@@ -267,19 +280,24 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
   };
 };
 
+export const usesClaudeSubscription = (account: AccountInfo) =>
+  account.apiProvider === "firstParty" &&
+  Boolean(account.subscriptionType) &&
+  (!account.apiKeySource || account.apiKeySource === "none" || account.apiKeySource === "oauth");
+
 export const runClaudeWorker = async () => {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const abortController = new AbortController();
   const reader = lines[Symbol.asyncIterator]();
   const first = await reader.next();
   if (first.done) {
-    throw new Error("Claude Console API key is unavailable.");
+    throw new Error("Claude Code worker input is unavailable.");
   }
 
-  const request: ClaudeTurn | { kind: "detect"; apiKey: string } = JSON.parse(first.value);
+  const request: ClaudeTurn | { kind: "detect" } = JSON.parse(first.value);
   const turn = request.kind === "turn" ? request : undefined;
   const cwd = await realpath(process.cwd());
-  const configDir = turn ? claudeConfig : cwd;
+  const configDir = claudeConfig;
   process.env.CLAUDE_CONFIG_DIR = configDir;
 
   try {
@@ -298,8 +316,12 @@ export const runClaudeWorker = async () => {
       release = resolve;
     });
 
+    let dispatched = false;
+
     const prompt = async function* (): AsyncGenerator<SDKUserMessage> {
       if (turn && (await ready)) {
+        dispatched = true;
+
         yield {
           type: "user",
           uuid: promptId,
@@ -314,7 +336,7 @@ export const runClaudeWorker = async () => {
     const session = query({
       prompt: prompt(),
       options: {
-        ...claudeSdkOptions(configDir, request.apiKey, abortController, cwd, turn),
+        ...claudeSdkOptions(configDir, abortController, cwd, turn),
         // A UUID-only resume searches relative to cwd. Passing the transcript preserves cwd.
         ...(transcript ? { resume: transcript } : turn ? { sessionId } : {}),
       },
@@ -326,9 +348,8 @@ export const runClaudeWorker = async () => {
         .then(async ({ done, value }) => {
           if (done || JSON.parse(value).kind === "cancel") {
             release(false);
-            try {
-              await session.interrupt();
-            } finally {
+            await session.interrupt();
+            if (!dispatched) {
               abortController.abort();
             }
           }
@@ -338,8 +359,8 @@ export const runClaudeWorker = async () => {
 
     try {
       const account = await session.accountInfo();
-      if (account.apiProvider !== "firstParty" || account.apiKeySource !== "ANTHROPIC_API_KEY") {
-        throw new Error("Claude Agent SDK did not select Claude Console API key authentication.");
+      if (!usesClaudeSubscription(account)) {
+        throw new Error("Claude Code did not select subscription authentication.");
       }
 
       if (!turn) {

@@ -1,4 +1,4 @@
-import type { AgentProviderName } from "../../core/execution/contracts";
+import type { ProviderId } from "../../core/domain";
 import { useSyncExternalStore } from "react";
 
 interface ContextAttachment {
@@ -21,7 +21,7 @@ interface TaskView {
   messageRequest: { id: string; signature: string } | null;
   chatScroll: number;
   chatFollow: boolean;
-  followupProvider: AgentProviderName | null;
+  followupProvider: ProviderId | null;
   followupModel: string | null;
   followupEffort: string | null;
   persistenceError: string | null;
@@ -101,6 +101,7 @@ const savedLayout = (id: string): Partial<TaskView> => {
       followupProvider:
         saved.followupProvider === "antigravity" ||
         saved.followupProvider === "codex" ||
+        saved.followupProvider === "opencode" ||
         saved.followupProvider === "claude"
           ? saved.followupProvider
           : null,

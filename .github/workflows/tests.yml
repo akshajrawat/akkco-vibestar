@@ -44,6 +44,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes bubblewrap build-essential python3
+      - name: Install Bubblewrap with overlay support
+        if: matrix.script == 'test:security'
+        run: |
+          sudo apt-get install --yes libcap-dev meson ninja-build pkg-config
+          source_dir=$(mktemp -d)
+          trap 'rm -rf "$source_dir"' EXIT
+          cd "$source_dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/containers/bubblewrap/releases/download/v0.11.1/bubblewrap-0.11.1.tar.xz \
+            --output bubblewrap.tar.xz
+          echo 'c1b7455a1283b1295879a46d5f001dfd088c0bb0f238abb5e128b3583a246f71  bubblewrap.tar.xz' | sha256sum --check
+          tar --extract --file bubblewrap.tar.xz
+          meson setup build bubblewrap-0.11.1 -Dtests=false -Dman=disabled \
+            -Dbash_completion=disabled -Dzsh_completion=disabled
+          meson compile -C build
+          install -D build/bwrap "$RUNNER_TEMP/vibestar-bwrap/bin/bwrap"
+          echo "$RUNNER_TEMP/vibestar-bwrap/bin" >> "$GITHUB_PATH"
       - name: Install dependencies
         run: npm ci
       - name: Run suite

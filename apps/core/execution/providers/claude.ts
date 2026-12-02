@@ -1,13 +1,12 @@
-import { constants } from "node:fs";
-import { lstat, mkdtemp, open, readFile, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { lstat, mkdir, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 import { AdeError, type NormalizedEvent } from "../../domain";
+import { claudeProbeInvocation } from "../runtime/sandbox";
 import { execute } from "../runtime/process";
 import {
   object,
-  withMemoryReference,
   withSystemInstructions,
   type AgentProvider,
   type AgentRunRequest,
@@ -16,47 +15,39 @@ import {
 
 export const claudeConfig = "/tmp/vibestar-claude";
 
-export const claudeKeyPath = (home: string) =>
-  join(home, ".config", "akkco-vibestar", "claude-api-key");
+export const claudeLoginPath = (home: string) =>
+  join(home, ".config", "akkco-vibestar", "claude-code");
 
-const setup = `Configure a Claude Console API key at ~/.config/akkco-vibestar/claude-api-key (mode 0600) in the Vibestar Core environment. Usage is billed through Claude Console.`;
+export const claudeLoginInstructions =
+  "Connect Claude Code in Settings → Providers with your Claude subscription.";
 
-const readApiKey = async () => {
-  const path = claudeKeyPath(homedir());
+export const claudeLoginDirectory = async (create = false) => {
+  const directory = claudeLoginPath(await realpath(homedir()));
+  if (create) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+  }
 
-  const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+  const entry = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") {
-      return null;
+      throw new AdeError("authentication", claudeLoginInstructions);
     }
 
     throw error;
   });
 
   if (
-    !entry?.isFile() ||
+    !entry.isDirectory() ||
     entry.uid !== process.getuid?.() ||
     entry.mode & 0o077 ||
-    entry.size > 4096
+    (await realpath(directory)) !== directory
   ) {
-    throw new AdeError("authentication", setup);
+    throw new AdeError(
+      "authentication",
+      "Claude Code sign-in needs a private local configuration directory.",
+    );
   }
 
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const identity = await file.stat();
-    if (identity.dev !== entry.dev || identity.ino !== entry.ino) {
-      throw new AdeError("authentication", setup);
-    }
-
-    const key = (await file.readFile("utf8")).trim();
-    if (!/^sk-ant-api[\w-]+$/.test(key)) {
-      throw new AdeError("authentication", setup);
-    }
-
-    return key;
-  } finally {
-    await file.close();
-  }
+  return directory;
 };
 
 const worker = {
@@ -66,7 +57,6 @@ const worker = {
 
 export interface ClaudeTurn {
   kind: "turn";
-  apiKey: string;
   prompt: string;
   model: string;
   effort: string;
@@ -83,7 +73,20 @@ export interface ClaudeTurn {
 export class ClaudeProvider implements AgentProvider {
   readonly name = "claude";
 
-  detect = async (_cwd: string, signal?: AbortSignal): Promise<ProviderDetection> => {
+  readonly label = "Claude Code";
+
+  readonly traits = {
+    acp: false,
+    printConversations: false,
+    nativeConversations: true,
+    preload: false,
+    memory: false,
+    systemInstructionsOnce: false,
+    schedules: true,
+    fixedSessionDirectory: true,
+  } as const;
+
+  detect = async (cwd: string, signal?: AbortSignal): Promise<ProviderDetection> => {
     const detection: ProviderDetection = {
       provider: this.name,
       installed: false,
@@ -96,65 +99,44 @@ export class ClaudeProvider implements AgentProvider {
     };
 
     try {
-      const info = JSON.parse(
-        await readFile(
-          join(
-            dirname(__filename),
-            "node_modules",
-            "@anthropic-ai",
-            "claude-agent-sdk",
-            "package.json",
-          ),
-          "utf8",
-        ),
-      );
-
-      detection.version = `Agent SDK ${info.version}`;
-      detection.installed = true;
-      const apiKey = await readApiKey();
-
-      const response = await fetch("https://api.anthropic.com/v1/models?limit=1", {
-        headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-        redirect: "error",
-        signal: AbortSignal.any([AbortSignal.timeout(8000), ...(signal ? [signal] : [])]),
-      }).catch(() => {
-        signal?.throwIfAborted();
-        throw new AdeError("network", "Vibestar Core could not reach the Claude API.");
+      const cli = await execute({
+        program: "claude",
+        args: ["--version"],
+        cwd,
+        signal,
+        timeoutMs: 5000,
       });
 
-      await response.body?.cancel();
-      if (!response.ok) {
+      if (cli.code !== 0 || !cli.stdout.trim()) {
         throw new AdeError(
-          "authentication",
-          response.status === 401 || response.status === 403
-            ? "Claude Console rejected the configured API key."
-            : `Claude Console could not verify the API key (HTTP ${response.status}).`,
+          "provider_unavailable",
+          "Install Claude Code in the Vibestar Core environment.",
         );
       }
 
-      const temporary = await mkdtemp(join(tmpdir(), "vibestar-claude-"));
+      detection.version = cli.stdout.trim();
+      detection.installed = true;
+
+      const deadline = Date.now() + 12000;
 
       const output = await execute({
-        ...worker,
-        cwd: temporary,
+        ...(await claudeProbeInvocation(cwd, worker, deadline, signal)),
+        cwd,
         signal,
-        timeoutMs: 12000,
-        input: JSON.stringify({ kind: "detect", apiKey }) + "\n",
-      }).finally(() => rm(temporary, { recursive: true, force: true }));
+        deadline,
+        input: JSON.stringify({ kind: "detect" }) + "\n",
+      });
 
       if (output.code !== 0) {
-        throw new AdeError(
-          "authentication",
-          "Claude Agent SDK could not initialize with the configured API key.",
-        );
+        throw new AdeError("authentication", claudeLoginInstructions);
       }
 
       const models: ProviderDetection["models"] = JSON.parse(output.stdout);
       detection.models = models;
       detection.efforts = models.find((model) => model.isDefault)?.supportedEfforts ?? [];
       detection.connected = models.length > 0;
-      detection.capabilities = ["agent-sdk", "native-conversations"];
-      detection.accountLabel = "Claude Console API billing";
+      detection.capabilities = ["official-cli", "native-conversations"];
+      detection.accountLabel = "Claude subscription";
       if (!detection.connected) {
         detection.error = "Claude Agent SDK did not report any models.";
       }
@@ -162,16 +144,27 @@ export class ClaudeProvider implements AgentProvider {
       signal?.throwIfAborted();
 
       detection.error =
-        error instanceof AdeError ? error.message : "Claude Agent SDK is unavailable.";
+        error instanceof AdeError
+          ? error.message
+          : detection.installed
+            ? "Claude Code model discovery failed. Refresh Providers."
+            : "Install Claude Code in the Vibestar Core environment.";
     }
 
     return detection;
   };
 
-  invocation = async (request: AgentRunRequest) => {
-    const apiKey = await readApiKey();
+  invocation = (request: AgentRunRequest) => {
     const threadId = request.conversation?.threadId;
     let accepted = false;
+
+    const receive = (line: string) => {
+      const raw = object(JSON.parse(line));
+      if (raw.type === "accepted" && typeof raw.session_id === "string" && !accepted) {
+        accepted = true;
+        request.preload?.onInjected?.(raw.session_id);
+      }
+    };
 
     return {
       ...worker,
@@ -179,10 +172,8 @@ export class ClaudeProvider implements AgentProvider {
       inputProtocol: {
         stdoutFormat: "jsonl" as const,
         start: (send: (message: ClaudeTurn) => void) => {
-          const memory = request.viberMemory?.recall?.(threadId);
-
           const prompt = withSystemInstructions(
-            withMemoryReference({ prompt: request.prompt, memory }),
+            request.prompt,
             request.preload?.context
               ? [request.preload.instructions, request.preload.context].filter(Boolean).join("\n\n")
               : request.preload?.instructions,
@@ -190,7 +181,6 @@ export class ClaudeProvider implements AgentProvider {
 
           send({
             kind: "turn",
-            apiKey,
             prompt,
             model: request.config.model,
             effort: request.config.effort,
@@ -207,24 +197,22 @@ export class ClaudeProvider implements AgentProvider {
         validate: (line: string) => {
           const raw = object(JSON.parse(line));
           if (raw.type === "resume_missing") {
+            if (accepted || !threadId) {
+              throw new AdeError(
+                "provider_failed",
+                "Claude reported an unexpected missing session.",
+              );
+            }
+
             throw new AdeError(
               "thread_resume_rejected",
               "Claude could not find the saved session.",
             );
           }
         },
-        receive: (line: string) => {
-          const raw = object(JSON.parse(line));
-          if (raw.type === "accepted" && typeof raw.session_id === "string" && !accepted) {
-            accepted = true;
-            request.preload?.onInjected?.(raw.session_id);
-            request.viberMemory?.onInputAccepted?.(raw.session_id);
-          }
-
-          if (raw.type === "compact" && typeof raw.session_id === "string") {
-            request.viberMemory?.compact?.(raw.session_id);
-          }
-        },
+        receive,
+        receiveCancellation: receive,
+        cancelGraceMs: 3000,
         cancel: (send: (message: { kind: "cancel" }) => void) => send({ kind: "cancel" }),
       },
     };
@@ -255,5 +243,5 @@ export class ClaudeProvider implements AgentProvider {
       : undefined;
 
   conversationId = (raw: Record<string, unknown>) =>
-    raw.type === "session" && typeof raw.session_id === "string" ? raw.session_id : null;
+    raw.type === "accepted" && typeof raw.session_id === "string" ? raw.session_id : null;
 }

@@ -4,17 +4,297 @@ import { homedir } from "node:os";
 import { basename, dirname, join, isAbsolute, resolve } from "node:path";
 import { mkdir, realpath, lstat, readlink, readFile, writeFile } from "node:fs/promises";
 import { AdeError, type WorkspaceAssignment } from "../../domain";
-import { exists, taskRoot, inside, managedPath } from "../../workspace/paths";
+import {
+  assertOpenCodeStateOutsideRoot,
+  exists,
+  inside,
+  managedPath,
+  openCodeDataPath,
+  openCodeStatePaths,
+  taskRoot,
+} from "../../workspace/paths";
 import type { Database } from "../../storage/database";
 import { sqliteFilePaths, VIBESTAR_DB_NAME } from "../../storage/contracts";
 import { viberSnapshotKeyPath } from "../../storage/viber-snapshots";
-import { checked, cleanEnvironment, type ProcessInputProtocol } from "./process";
+import { checked, cleanEnvironment, execute, type ProcessInputProtocol } from "./process";
 import { taskRuntime } from "../../workspace/runtime";
 import { assertManagedWorkspace } from "../../workspace/managed";
 import { ViberSessionStore } from "../../vibers/store";
 import { GitWorkspace } from "../../workspace/git";
-import { claudeConfig, claudeKeyPath } from "../providers/claude";
+import { claudeConfig, claudeLoginDirectory, claudeLoginPath } from "../providers/claude";
 import { nativeToolSocketMount, type NativeToolAttachment } from "../providers/contracts";
+
+const sandboxBase = async (cwd: string, home: string, workspaceMounted = false) => {
+  const args = [
+    "--die-with-parent",
+    "--unsetenv",
+    "SSH_AUTH_SOCK",
+    "--unsetenv",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "--unsetenv",
+    "XDG_RUNTIME_DIR",
+    "--unsetenv",
+    "DISPLAY",
+    "--unsetenv",
+    "WAYLAND_DISPLAY",
+    "--unsetenv",
+    "WSL_INTEROP",
+    "--unshare-pid",
+    "--unshare-ipc",
+    "--unshare-uts",
+    "--proc",
+    "/proc",
+    "--dev",
+    "/dev",
+    "--tmpfs",
+    "/tmp",
+    "--dir",
+    home,
+    "--dir",
+    join(home, ".cache"),
+    "--setenv",
+    "HOME",
+    home,
+    "--setenv",
+    "TMPDIR",
+    "/tmp",
+    "--setenv",
+    "npm_config_offline",
+    "true",
+    "--setenv",
+    "npm_config_yes",
+    "false",
+    "--setenv",
+    "PIP_NO_INDEX",
+    "1",
+  ];
+
+  for (const path of ["/usr", "/bin", "/sbin", "/lib", "/lib64"]) {
+    if (!(await exists(path))) {
+      continue;
+    }
+
+    const entry = await lstat(path);
+    if (entry.isSymbolicLink()) {
+      args.push("--symlink", await readlink(path), path);
+    } else {
+      args.push("--ro-bind", path, path);
+    }
+  }
+
+  for (const path of [
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/nsswitch.conf",
+    "/etc/hosts",
+    "/etc/host.conf",
+    "/etc/gai.conf",
+    "/etc/localtime",
+    "/etc/ld.so.cache",
+    "/etc/alternatives",
+    "/etc/ssl/certs",
+    "/etc/pki/tls/certs",
+  ]) {
+    if (await exists(path)) {
+      args.push("--ro-bind", await realpath(path), path);
+    }
+  }
+
+  // These provider-owned directories are mounted without inspecting any credential contents.
+  // CLI authentication and conversation storage remain entirely provider-owned.
+  const resolver = await realpath("/etc/resolv.conf");
+  args.push("--ro-bind", resolver, "/etc/resolv.conf");
+
+  const mountExecutable = async (program: string) => {
+    const resolved = isAbsolute(program)
+      ? program
+      : resolve(cwd, program.includes("/") ? program : await checked("which", [program], cwd));
+
+    if (workspaceMounted && inside(cwd, resolved)) {
+      return resolved;
+    }
+
+    const executable = await realpath(resolved);
+    if (
+      inside("/usr", executable) ||
+      ["/bin", "/sbin", "/lib", "/lib64"].some((path) => inside(path, executable))
+    ) {
+      return executable;
+    }
+
+    let installation = executable;
+    // Package entrypoints need their own modules/native package siblings. Node
+    // version-manager installations include the interpreter and npm toolchain.
+    const npm = executable.indexOf("/node_modules/");
+    if (npm >= 0) {
+      const suffix = executable.slice(npm + "/node_modules/".length).split("/");
+
+      installation = join(
+        executable.slice(0, npm),
+        "node_modules",
+        suffix[0],
+        ...(suffix[0].startsWith("@") ? [suffix[1]] : []),
+      );
+
+      if (suffix[0] === "@openai") {
+        installation = dirname(installation);
+      }
+    } else if (/\/\.nvm\/versions\/node\/[^/]+\/bin\//.test(executable)) {
+      installation = dirname(dirname(executable));
+    }
+
+    args.push("--ro-bind", installation, installation);
+    if (resolved !== executable) {
+      args.push("--ro-bind", executable, resolved);
+    }
+
+    // A directory mounted later, such as ~/.local/bin, keeps the host symlink in place of the
+    // binding above, so the rest of its link chain is recreated to reach the executable.
+    // Targets resolve against the physical parent, which may itself be a symlinked directory.
+    let link = resolved;
+    while ((await lstat(link)).isSymbolicLink()) {
+      const next = resolve(await realpath(dirname(link)), await readlink(link));
+      if (link !== resolved && !inside(installation, link)) {
+        args.push("--symlink", next, link);
+      }
+
+      link = next;
+    }
+
+    return resolved;
+  };
+
+  return { args, mountExecutable };
+};
+
+const openCodeSources = async (root: string, home: string, workspace?: string) =>
+  Promise.all(
+    openCodeStatePaths(home).map(async (target) => {
+      const source = (await exists(target)) ? await realpath(target) : null;
+      for (const path of source ? [source, target] : [target]) {
+        assertOpenCodeStateOutsideRoot(root, path);
+        if (workspace) {
+          assertOpenCodeStateOutsideRoot(workspace, path);
+        }
+      }
+
+      return { source, target };
+    }),
+  );
+
+const temporaryOpenCodeMount = (source: string | null, target: string) =>
+  source ? ["--overlay-src", source, "--tmp-overlay", target] : ["--tmpfs", target];
+
+export const openCodeProbeInvocation = async (
+  cwd: string,
+  command: string[],
+  deadline?: number,
+) => {
+  const home = await realpath(homedir());
+  const { args, mountExecutable } = await sandboxBase(cwd, home);
+
+  const locate = async (program: string) => {
+    const lookup = await execute({ program: "which", args: [program], cwd, deadline });
+    return lookup.code === 0 ? lookup.stdout.trim() : "";
+  };
+
+  const opencode = await locate("opencode");
+  if (!opencode) {
+    throw new AdeError("provider_unavailable", "OpenCode CLI is not installed.");
+  }
+
+  const executable = await mountExecutable(opencode);
+  const node = await locate("node");
+  if (node) {
+    await mountExecutable(node);
+  }
+
+  for (const { source, target } of await openCodeSources(await realpath(cwd), home)) {
+    args.push(...temporaryOpenCodeMount(source, target));
+  }
+
+  // OpenCode loads global MCP configuration even when ACP supplies no servers.
+  // Its managed config takes precedence while leaving the account and model catalog intact.
+  const policy = JSON.stringify({
+    policies: [{ action: "integration.use", resource: "mcp:*", effect: "deny" }],
+    warming: { enabled: false },
+  });
+
+  args.push(
+    "--tmpfs",
+    "/etc/opencode",
+    "--chdir",
+    "/tmp",
+    "--",
+    "/bin/sh",
+    "-ec",
+    'printf "%s\n" "$1" > /etc/opencode/opencode.json; shift; exec "$@"',
+    "vibestar-opencode-probe",
+    policy,
+    executable,
+    ...command,
+  );
+
+  return { program: "bwrap", args };
+};
+
+const mountClaudeWorker = async (args: string[], workerArg: string) => {
+  const worker = await realpath(__filename);
+  const runtime = await realpath(join(dirname(worker), "node_modules"));
+  if (basename(worker) !== "core.cjs" || workerArg !== worker) {
+    throw new AdeError("sandbox", "Claude requires the built Vibestar Core runtime.");
+  }
+
+  args.push("--ro-bind", worker, worker, "--ro-bind", runtime, runtime);
+};
+
+const mountClaudeLogin = async (args: string[], executable: string, discovery = false) => {
+  const login = await claudeLoginDirectory();
+
+  args.push(
+    ...(discovery
+      ? ["--overlay-src", login, "--tmp-overlay", claudeConfig]
+      : ["--bind", login, claudeConfig]),
+    "--setenv",
+    "VIBESTAR_CLAUDE_EXECUTABLE",
+    executable,
+  );
+
+  return login;
+};
+
+export const claudeProbeInvocation = async (
+  cwd: string,
+  invocation: { program: string; args: string[] },
+  deadline: number,
+  signal?: AbortSignal,
+) => {
+  const lookup = await execute({ program: "which", args: ["claude"], cwd, deadline, signal });
+  const cli = lookup.code === 0 ? lookup.stdout.trim() : "";
+  if (!isAbsolute(cli)) {
+    throw new AdeError(
+      "provider_unavailable",
+      "Install Claude Code in the Vibestar Core environment.",
+    );
+  }
+
+  const { args, mountExecutable } = await sandboxBase(cwd, await realpath(homedir()));
+  await mountExecutable(invocation.program);
+  await mountClaudeWorker(args, invocation.args[0]);
+  await mountClaudeLogin(args, await mountExecutable(cli), true);
+
+  args.push(
+    "--tmpfs",
+    join(claudeConfig, "projects"),
+    "--chdir",
+    "/tmp",
+    "--",
+    invocation.program,
+    ...invocation.args,
+  );
+
+  return { program: "bwrap", args };
+};
 
 export const sandboxInvocation = async (
   root: string,
@@ -97,49 +377,7 @@ export const sandboxInvocation = async (
     throw new AdeError("isolation", "Managed clone is outside the repository root");
   }
 
-  const args = [
-    "--die-with-parent",
-    "--unsetenv",
-    "SSH_AUTH_SOCK",
-    "--unsetenv",
-    "DBUS_SESSION_BUS_ADDRESS",
-    "--unsetenv",
-    "XDG_RUNTIME_DIR",
-    "--unsetenv",
-    "DISPLAY",
-    "--unsetenv",
-    "WAYLAND_DISPLAY",
-    "--unsetenv",
-    "WSL_INTEROP",
-    "--unshare-pid",
-    "--unshare-ipc",
-    "--unshare-uts",
-    "--proc",
-    "/proc",
-    "--dev",
-    "/dev",
-    "--tmpfs",
-    "/tmp",
-    "--dir",
-    home,
-    "--dir",
-    join(home, ".cache"),
-    "--setenv",
-    "HOME",
-    home,
-    "--setenv",
-    "TMPDIR",
-    "/tmp",
-    "--setenv",
-    "npm_config_offline",
-    "true",
-    "--setenv",
-    "npm_config_yes",
-    "false",
-    "--setenv",
-    "PIP_NO_INDEX",
-    "1",
-  ];
+  const { args, mountExecutable } = await sandboxBase(cwd, home, true);
 
   if (invocation.verificationEnvironment === "installed_browsers") {
     if (provider) {
@@ -173,86 +411,6 @@ export const sandboxInvocation = async (
 
   // Bubblewrap starts with an empty root. Only reviewed system installations
   // and individual runtime configuration files are visible, never the host /.
-  for (const path of ["/usr", "/bin", "/sbin", "/lib", "/lib64"]) {
-    if (!(await exists(path))) {
-      continue;
-    }
-
-    const entry = await lstat(path);
-    if (entry.isSymbolicLink()) {
-      args.push("--symlink", await readlink(path), path);
-    } else {
-      args.push("--ro-bind", path, path);
-    }
-  }
-
-  for (const path of [
-    "/etc/passwd",
-    "/etc/group",
-    "/etc/nsswitch.conf",
-    "/etc/hosts",
-    "/etc/host.conf",
-    "/etc/gai.conf",
-    "/etc/localtime",
-    "/etc/ld.so.cache",
-    "/etc/alternatives",
-    "/etc/ssl/certs",
-    "/etc/pki/tls/certs",
-  ]) {
-    if (await exists(path)) {
-      args.push("--ro-bind", await realpath(path), path);
-    }
-  }
-
-  // These provider-owned directories are mounted without inspecting any credential contents.
-  // CLI authentication and conversation storage remain entirely provider-owned.
-  const resolver = await realpath("/etc/resolv.conf");
-  args.push("--ro-bind", resolver, "/etc/resolv.conf");
-
-  const mountExecutable = async (program: string) => {
-    const resolved = isAbsolute(program)
-      ? program
-      : resolve(cwd, program.includes("/") ? program : await checked("which", [program], cwd));
-
-    if (inside(cwd, resolved)) {
-      return;
-    }
-
-    const executable = await realpath(resolved);
-    if (
-      inside("/usr", executable) ||
-      ["/bin", "/sbin", "/lib", "/lib64"].some((path) => inside(path, executable))
-    ) {
-      return;
-    }
-
-    let installation = executable;
-    // Package entrypoints need their own modules/native package siblings. Node
-    // version-manager installations include the interpreter and npm toolchain.
-    const npm = executable.indexOf("/node_modules/");
-    if (npm >= 0) {
-      const suffix = executable.slice(npm + "/node_modules/".length).split("/");
-
-      installation = join(
-        executable.slice(0, npm),
-        "node_modules",
-        suffix[0],
-        ...(suffix[0].startsWith("@") ? [suffix[1]] : []),
-      );
-
-      if (suffix[0] === "@openai") {
-        installation = dirname(installation);
-      }
-    } else if (/\/\.nvm\/versions\/node\/[^/]+\/bin\//.test(executable)) {
-      installation = dirname(dirname(executable));
-    }
-
-    args.push("--ro-bind", installation, installation);
-    if (resolved !== executable) {
-      args.push("--ro-bind", executable, resolved);
-    }
-  };
-
   await mountExecutable(invocation.program);
   // Node/npm may live in a version-manager prefix outside system directories.
   // These are interpreter installations, not the user's home or runtime state.
@@ -265,14 +423,10 @@ export const sandboxInvocation = async (
 
   const claudeSessions = join(root, "state", "claude-sessions");
   let claudeProjects: string | undefined;
+  let claudeLogin: string | undefined;
   if (invocation.claudeSdk) {
-    const worker = await realpath(__filename);
-    const runtime = await realpath(join(dirname(worker), "node_modules"));
-    if (basename(worker) !== "core.cjs" || invocation.args[0] !== worker) {
-      throw new AdeError("sandbox", "Claude requires the built Vibestar Core runtime.");
-    }
-
-    args.push("--ro-bind", worker, worker, "--ro-bind", runtime, runtime);
+    await mountClaudeWorker(args, invocation.args[0]);
+    claudeLogin = await mountClaudeLogin(args, await mountExecutable("claude"));
     if (task && !background) {
       const projects = await managedPath(root, join(claudeSessions, task.id));
       await mkdir(projects, { recursive: true, mode: 0o700 });
@@ -282,11 +436,37 @@ export const sandboxInvocation = async (
 
       claudeProjects = projects;
       args.push("--bind", projects, join(claudeConfig, "projects"));
+    } else {
+      args.push("--tmpfs", join(claudeConfig, "projects"));
     }
   }
 
   const configurationMounts: string[] = [];
-  if (provider) {
+  if (provider === "opencode") {
+    if (background) {
+      throw new AdeError(
+        "isolation",
+        "OpenCode detached runs are blocked until provider credentials can be isolated from session history.",
+      );
+    }
+
+    // OpenCode keeps credentials and transcripts in the same native database.
+    // Bind the directory so SQLite can persist its database and journal together.
+    for (const { source, target } of await openCodeSources(root, home, cwd)) {
+      if (target === openCodeDataPath(home)) {
+        if (!source) {
+          throw new AdeError(
+            "provider_unavailable",
+            "OpenCode data store is missing. Sign in again.",
+          );
+        }
+
+        args.push("--bind", source, target);
+      } else {
+        args.push(...temporaryOpenCodeMount(source, target));
+      }
+    }
+  } else if (provider === "codex" || provider === "antigravity") {
     const state = join(home, provider === "antigravity" ? ".gemini" : ".codex");
     const antigravityCredentials = join(home, ".config", "antigravity");
     if (provider === "antigravity" && background) {
@@ -593,7 +773,8 @@ export const sandboxInvocation = async (
   // File overlays follow directory mounts so a source mount cannot expose its project configuration again.
   args.push(...configurationMounts);
   const databasePath = join(root, "state", VIBESTAR_DB_NAME);
-  const keyPath = claudeKeyPath(home);
+  const keyPath = join(home, ".config", "akkco-vibestar", "claude-api-key");
+  const claudeLoginPathname = claudeLoginPath(home);
   const keyDirectory = await realpath(dirname(keyPath)).catch(() => dirname(keyPath));
 
   const privatePaths = [
@@ -604,7 +785,9 @@ export const sandboxInvocation = async (
   ];
 
   const mounts = args.flatMap((arg, index) =>
-    arg === "--bind" || arg === "--ro-bind" ? [args[index + 1]] : [],
+    arg === "--bind" || arg === "--ro-bind" || arg === "--overlay-src" || arg === "--overlay"
+      ? [args[index + 1]]
+      : [],
   );
 
   const mounted = await Promise.all(mounts.map((source) => realpath(source)));
@@ -612,6 +795,10 @@ export const sandboxInvocation = async (
     mounted.some(
       (source) =>
         privatePaths.some((path) => source === path || inside(source, path)) ||
+        (source !== claudeLogin &&
+          (source === claudeLoginPathname ||
+            inside(source, claudeLoginPathname) ||
+            inside(claudeLoginPathname, source))) ||
         (source !== claudeProjects &&
           (source === claudeSessions ||
             inside(source, claudeSessions) ||

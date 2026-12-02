@@ -172,7 +172,15 @@ export const AuthDialog = ({
         <div className="modal-heading flex items-center justify-between gap-2 mb-[9px]">
           <h2>
             Connect{" "}
-            {provider === "github" ? "GitHub" : provider === "codex" ? "Codex" : "Antigravity"}
+            {provider === "github"
+              ? "GitHub"
+              : provider === "codex"
+                ? "Codex"
+                : provider === "opencode"
+                  ? "OpenCode"
+                  : provider === "claude"
+                    ? "Claude Code"
+                    : "Antigravity"}
           </h2>
 
           <Button variant="ghost" onClick={done}>

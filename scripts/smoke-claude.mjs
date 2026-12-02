@@ -10,12 +10,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const core = fileURLToPath(new URL("../out/core/core.cjs", import.meta.url));
-const key = join(homedir(), ".config", "akkco-vibestar", "claude-api-key");
+const login = join(homedir(), ".config", "akkco-vibestar", "claude-code");
 
-await access(key).catch(() => {
-  throw new Error(
-    "Live Claude smoke requires a configured Claude Console API key in the Core environment.",
-  );
+await access(login).catch(() => {
+  throw new Error("Connect Claude Code in Providers before running the live smoke.");
 });
 
 await access(core).catch(() => {
@@ -74,7 +72,7 @@ try {
   const providers = await call("providers.detect");
   const claude = providers.find((provider) => provider.provider === "claude");
   assert.ok(claude?.connected, claude?.error ?? "Claude Code provider unavailable.");
-  assert.equal(claude.accountLabel, "Claude Console API billing");
+  assert.equal(claude.accountLabel, "Claude subscription");
   const model = claude.models.find((entry) => entry.id === "haiku") ?? claude.models[0];
   const selection = { provider: "claude", model: model.id, effort: "default" };
   const profile_id = randomUUID();
@@ -171,7 +169,7 @@ try {
   assert.equal(resumed, initial);
 
   console.log(
-    "Claude Console authentication, streaming, workspace tool use and native session resume passed.",
+    "Claude subscription authentication, streaming, workspace tool use and native session resume passed.",
   );
 } finally {
   child.stdin.end();

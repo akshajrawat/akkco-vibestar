@@ -6,18 +6,8 @@ import { AuthDialog } from "./AuthDialog";
 import { Button } from "../../components/ui/button";
 import { PageHeader, ListSkeleton } from "../../components/ui/PageHeader";
 import { ProviderIcon } from "../../components/ui/ProviderIcon";
-import type { Settings } from "../../lib/types";
 
-type MemorySharing = Settings["viber_memory"]["share_with"];
-
-export const ProvidersPage = ({
-  memorySharing,
-}: {
-  memorySharing?: {
-    allowed: MemorySharing;
-    set: (provider: keyof MemorySharing, allowed: boolean) => void;
-  };
-}) => {
+export const ProvidersPage = () => {
   const { providers, loading, error, refresh } = useProviders();
   const [login, setLogin] = useState("");
   return (
@@ -53,14 +43,11 @@ export const ProvidersPage = ({
                 ? "OpenAI Codex"
                 : p.provider === "claude"
                   ? "Claude Code"
-                  : "Google Antigravity";
+                  : p.provider === "opencode"
+                    ? "OpenCode"
+                    : "Google Antigravity";
 
           const connected = p.connected;
-
-          const provider =
-            p.provider === "codex" || p.provider === "antigravity" || p.provider === "claude"
-              ? p.provider
-              : null;
 
           return (
             <section
@@ -81,15 +68,7 @@ export const ProvidersPage = ({
                       ? "Not connected"
                       : "Provider runtime unavailable"}
                 </p>
-                {p.provider === "claude" && (
-                  <p className="subtle">
-                    Claude Console API billing. Configure your API key in the Linux or WSL account
-                    running Vibestar Core, then refresh.
-                  </p>
-                )}
-                {p.accountLabel && p.provider !== "claude" && (
-                  <p className="subtle">{p.accountLabel}</p>
-                )}
+                {p.accountLabel && <p className="subtle">{p.accountLabel}</p>}
                 {p.error && <p className="warning">{p.error}</p>}
                 <details>
                   <summary>
@@ -111,21 +90,9 @@ export const ProvidersPage = ({
                     <p className="subtle">No models reported by this provider.</p>
                   )}
                 </details>
-                {provider && memorySharing && (
-                  <label className="mt-3 flex w-fit items-center gap-2 text-xs text-ink-secondary">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4!"
-                      aria-label={`Share recalled memories with ${name}`}
-                      checked={memorySharing.allowed[provider]}
-                      onChange={(event) => memorySharing.set(provider, event.currentTarget.checked)}
-                    />
-                    Share recalled memories
-                  </label>
-                )}
               </div>
 
-              {p.provider === "claude" ? null : connected ? (
+              {connected ? (
                 <button
                   type="button"
                   className="ghost-action-button inline-flex items-center gap-1.5 [border:0] px-2.5 py-1.5 text-[12px] font-medium [transition:background_var(--motion-fast),_color_var(--motion-fast)] disabled:opacity-50 focus-visible:[outline:1px_solid_var(--focus-ring)] focus-visible:outline-offset-[2px]"
@@ -137,7 +104,17 @@ export const ProvidersPage = ({
                 </button>
               ) : (
                 <Button disabled={!p.installed || !!login} onClick={() => setLogin(p.provider)}>
-                  {`Connect ${p.provider === "github" ? "GitHub" : p.provider === "codex" ? "Codex" : "Antigravity"}`}
+                  {`Connect ${
+                    p.provider === "github"
+                      ? "GitHub"
+                      : p.provider === "codex"
+                        ? "Codex"
+                        : p.provider === "claude"
+                          ? "Claude Code"
+                          : p.provider === "opencode"
+                            ? "OpenCode"
+                            : "Antigravity"
+                  }`}
                 </Button>
               )}
             </section>
@@ -146,7 +123,7 @@ export const ProvidersPage = ({
       </div>
 
       <p className="provider-footnote text-ink-muted text-[11px]">
-        Codex and Antigravity subscriptions are managed by their official CLIs.
+        Provider sign-in is managed by each tool’s official CLI.
       </p>
 
       {login && (

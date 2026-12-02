@@ -1,20 +1,34 @@
 import { dirname } from "node:path";
-import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
-import { capture, checked } from "../runtime/process";
+import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
+import { capture, checked } from "../../runtime/process";
 import {
   object,
+  providerCapability,
   verifyFlags,
   type AgentProvider,
   type AgentRunRequest,
   type ProviderDetection,
-} from "./contracts";
-import type { NormalizedEvent } from "../../domain";
+} from "../contracts";
+import type { NormalizedEvent } from "../../../domain";
 import { discoverCodexModels } from "./codex-models";
 import { codexSchema, codexResult } from "./codex-schema";
 import { codexConversation, codexSessionEvent } from "./codex-conversation";
 
 export class CodexProvider implements AgentProvider {
   readonly name = "codex";
+
+  readonly label = "Codex";
+
+  readonly traits = {
+    acp: false,
+    printConversations: false,
+    nativeConversations: true,
+    preload: true,
+    memory: true,
+    systemInstructionsOnce: false,
+    schedules: true,
+    fixedSessionDirectory: false,
+  } as const;
 
   outputSchema = codexSchema;
 
@@ -54,13 +68,15 @@ export class CodexProvider implements AgentProvider {
         "structured-events",
         "schema",
         "subscription-auth",
+        providerCapability.officialCli,
+        "viber-memory",
       ];
 
       if (rootHelp.includes("app-server")) {
-        d.capabilities.push("native-conversations");
+        d.capabilities.push(providerCapability.nativeConversations);
         const version = d.version.match(/^codex-cli (\d+)\.(\d+)\./);
         if (version && (Number(version[1]) > 0 || Number(version[2]) >= 171)) {
-          d.capabilities.push("native-memory-suggestions");
+          d.capabilities.push(providerCapability.nativeMemorySuggestions);
         }
       }
 

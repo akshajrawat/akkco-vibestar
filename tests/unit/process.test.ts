@@ -116,6 +116,44 @@ it("cancels process groups without waiting for full timeout", async () => {
   await expect(run).rejects.toThrow("cancelled");
 });
 
+it("allows a provider to finish persisting its turn after cancellation", async () => {
+  const controller = new AbortController();
+  const acknowledged = vi.fn();
+  let endInput: () => void = () => {};
+
+  await expect(
+    execute({
+      program: process.execPath,
+      args: [
+        "-e",
+        `process.stdin.once("data", () => setTimeout(() => console.log("saved"), 700));
+         console.log("ready");`,
+      ],
+      cwd: tmpdir(),
+      signal: controller.signal,
+      timeoutMs: 4000,
+      inputProtocol: {
+        start: (_send, end) => {
+          endInput = end;
+        },
+        receive: (line) => {
+          if (line === "ready") {
+            controller.abort();
+          }
+        },
+        cancel: (send) => send({ method: "cancel" }),
+        cancelGraceMs: 3000,
+        receiveCancellation: (line) => {
+          acknowledged(line);
+          endInput();
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ kind: "cancelled" });
+
+  expect(acknowledged).toHaveBeenCalledExactlyOnceWith("saved");
+});
+
 it("preserves UTF-8 split across independent stdout/stderr chunks before redaction", async () => {
   const lines: string[] = [];
 

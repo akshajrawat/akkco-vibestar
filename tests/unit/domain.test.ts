@@ -10,7 +10,6 @@ import {
 } from "../../apps/core/domain";
 import { safeFile, worktreePath } from "../../apps/core/workspace/paths";
 import { Database } from "../../apps/core/storage/database";
-import { z } from "zod";
 
 describe("domain and persistence", () => {
   it("generates valid branches and deterministic collisions", () => {
@@ -49,57 +48,6 @@ describe("domain and persistence", () => {
         antigravity: { ...defaultSettings.antigravity, effort: "max" },
       }).antigravity.effort,
     ).toBe("max");
-  });
-
-  it("preserves each provider’s independent memory consent", () => {
-    const settings = SettingsSchema.parse({
-      ...defaultSettings,
-      viber_memory: {
-        ...defaultSettings.viber_memory,
-        recall: true,
-        share_with: { codex: false, antigravity: true },
-      },
-    });
-
-    expect(settings.viber_memory).toEqual({
-      ...defaultSettings.viber_memory,
-      recall: true,
-      share_with: { codex: false, antigravity: true, claude: false },
-    });
-  });
-
-  it("saves Claude consent separately from the strict pipeline settings read on rollback", async () => {
-    const db = await Database.open(":memory:");
-    try {
-      const settings = SettingsSchema.parse(defaultSettings);
-      settings.concurrency = 3;
-      settings.viber_memory.share_with = { codex: true, antigravity: false, claude: true };
-
-      const pipeline = () =>
-        db.all<{ value: string }>("SELECT value FROM settings WHERE key='pipeline'")[0].value;
-
-      const legacySharing = z.strictObject({ codex: z.boolean(), antigravity: z.boolean() });
-
-      const readLegacySharing = () =>
-        legacySharing.parse(JSON.parse(pipeline()).viber_memory.share_with);
-
-      db.run("INSERT INTO settings VALUES('pipeline',?)", JSON.stringify(settings));
-      expect(db.settings().viber_memory.share_with.claude).toBe(true);
-      expect(readLegacySharing).toThrow();
-      db.saveSettings(db.settings());
-      expect(readLegacySharing()).toEqual({ codex: true, antigravity: false });
-      expect(db.settings()).toEqual(settings);
-
-      settings.viber_memory.share_with.claude = false;
-      db.saveSettings(settings);
-      expect(db.settings()).toEqual(settings);
-      expect(readLegacySharing()).toEqual({ codex: true, antigravity: false });
-
-      db.run("UPDATE settings SET value=? WHERE key='viber_memory_share_with_claude'", '"true"');
-      expect(() => db.settings()).toThrow(expect.objectContaining({ kind: "corrupt_record" }));
-    } finally {
-      db.close();
-    }
   });
 
   it("rejects traversal and symlink escape", async () => {
@@ -149,6 +97,25 @@ describe("domain and persistence", () => {
       expect(reopened.settings().concurrency).toBe(3);
       expect(reopened.settings().viber_workspace_permission).toBe("full-permission");
       expect(reopened.settings().allow_viber_communication).toBe(false);
+
+      const legacy = {
+        ...reopened.settings(),
+        viber_memory: {
+          automatic_saving: true,
+          recall: true,
+          share_with: { codex: true, antigravity: false },
+          embedding_model: "nomic-embed-text",
+          suggestion_model: "qwen2.5:1.5b",
+        },
+      };
+
+      reopened.run("UPDATE settings SET value=? WHERE key='pipeline'", JSON.stringify(legacy));
+
+      expect(reopened.settings().viber_memory).toEqual({
+        automatic_saving: true,
+        suggestion_model: "qwen2.5:1.5b",
+      });
+
       expect(() => reopened.saveSettings({ ...defaultSettings, concurrency: 5 })).toThrow();
       reopened.close();
     } finally {

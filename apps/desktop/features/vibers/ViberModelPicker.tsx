@@ -13,6 +13,7 @@ import { ProviderIcon } from "../../components/ui/ProviderIcon";
 const providerNames = {
   codex: "Codex",
   antigravity: "Antigravity",
+  opencode: "OpenCode",
   claude: "Claude Code",
 } as const;
 
@@ -187,7 +188,7 @@ export const ViberModelPicker = ({
       popoverClassName="viber-model-popover"
       navigation={
         <div className="viber-model-providers" role="group" aria-label="Model providers">
-          {(["codex", "antigravity", "claude"] as const).map((provider) => (
+          {(["codex", "antigravity", "opencode", "claude"] as const).map((provider) => (
             <button
               key={provider}
               type="button"

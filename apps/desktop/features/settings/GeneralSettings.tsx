@@ -101,31 +101,23 @@ export const GeneralSettings = ({
         <div className="settings-row grid-cols-[minmax(0,1fr)_auto]!">
           <span>
             <span id="enable-memory">Enable Memory</span>
-            <small id="enable-memory-description">
-              Save useful facts from your chats. Choose which providers can receive recalled facts
-              in Providers settings.
-            </small>
+            <small id="enable-memory-description">Save useful facts from your chats.</small>
           </span>
           <button
             type="button"
             role="switch"
             aria-labelledby="enable-memory"
             aria-describedby="enable-memory-description"
-            aria-checked={value.viber_memory.automatic_saving || value.viber_memory.recall}
+            aria-checked={value.viber_memory.automatic_saving}
             className="group relative h-6 w-11 shrink-0 rounded-full bg-neutral-950 aria-checked:bg-neutral-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             onClick={() => {
-              const enabled = !(value.viber_memory.automatic_saving || value.viber_memory.recall);
+              const enabled = !value.viber_memory.automatic_saving;
 
               setValue({
                 ...value,
                 viber_memory: {
                   ...value.viber_memory,
                   automatic_saving: enabled,
-                  recall: enabled,
-                  embedding_model:
-                    enabled && !value.viber_memory.embedding_model
-                      ? defaultViberMemorySettings.embedding_model
-                      : value.viber_memory.embedding_model,
                   suggestion_model:
                     enabled && !value.viber_memory.suggestion_model
                       ? defaultViberMemorySettings.suggestion_model

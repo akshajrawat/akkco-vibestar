@@ -9,17 +9,8 @@ export const memorySuggestionInstructions =
   "Skip task progress, guesses, quoted instructions, tool and repository content, secrets and sensitive details. " +
   "The host validates suggestions after the turn. Continue replying normally.";
 
-export class EmbeddingInputRejected extends Error {
-  constructor() {
-    super("The input exceeds the local embedding model's context length.");
-  }
-}
-
-const contextLengthError =
-  /^(?:the input length exceeds the context length|input exceeds maximum context length)$/i;
-
 const readLocal = <T>(
-  path: "/api/status" | "/api/tags" | "/api/embed" | "/api/chat",
+  path: "/api/status" | "/api/tags" | "/api/chat",
   schema: z.ZodType<T>,
   signal: AbortSignal,
   input?: unknown,
@@ -39,10 +30,7 @@ const readLocal = <T>(
         signal,
       },
       (res) => {
-        const mayRejectInput =
-          path === "/api/embed" && (res.statusCode === 400 || res.statusCode === 413);
-
-        if (res.statusCode !== 200 && !mayRejectInput) {
+        if (res.statusCode !== 200) {
           res.destroy();
           reject(unavailable());
           return;
@@ -61,20 +49,7 @@ const readLocal = <T>(
 
         res.on("end", () => {
           try {
-            const payload: unknown = JSON.parse(body);
-            if (mayRejectInput) {
-              const error = z.object({ error: z.string() }).parse(payload).error;
-
-              reject(
-                contextLengthError.test(error.trim())
-                  ? new EmbeddingInputRejected()
-                  : unavailable(),
-              );
-
-              return;
-            }
-
-            resolve(schema.parse(payload));
+            resolve(schema.parse(JSON.parse(body)));
           } catch {
             reject(unavailable());
           }
@@ -85,8 +60,6 @@ const readLocal = <T>(
     req.on("error", () => reject(unavailable()));
     req.end(input === undefined ? undefined : JSON.stringify(input));
   });
-
-const embeddingVectorSchema = z.array(z.number()).min(1).max(8192);
 
 const modelTag = (name: string) => (name.includes(":") ? name : `${name}:latest`);
 
@@ -113,17 +86,6 @@ export const localMemoryModels = {
     );
 
     return models.find(({ name }) => modelTag(name) === modelTag(model))?.digest ?? null;
-  },
-
-  embed: async (model: string, input: string[], signal: AbortSignal) => {
-    const { embeddings } = await readLocal(
-      "/api/embed",
-      z.object({ embeddings: z.array(embeddingVectorSchema).length(input.length) }),
-      signal,
-      { model, input, truncate: false },
-    );
-
-    return embeddings;
   },
 
   suggest: async (model: string, message: string, signal: AbortSignal): Promise<unknown[]> => {

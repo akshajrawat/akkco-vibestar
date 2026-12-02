@@ -1,15 +1,15 @@
-import { capture, checked, type ProcessInputProtocol } from "../runtime/process";
+import { capture, checked, type ProcessInputProtocol } from "../../runtime/process";
 import {
   object,
   parseLine,
+  providerCapability,
   verifyFlags,
-  withMemoryReference,
   withSystemInstructions,
   type AgentProvider,
   type AgentRunRequest,
   type ProviderDetection,
-} from "./contracts";
-import { AdeError, type NormalizedEvent } from "../../domain";
+} from "../contracts";
+import { AdeError, type NormalizedEvent } from "../../../domain";
 import { antigravityAcpConversation, antigravitySharedDirectories } from "./antigravity-acp";
 
 // The CLI exposes these models with provider-managed reasoning and rejects --effort.
@@ -18,6 +18,19 @@ const automaticModels = new Set(["claude-sonnet-4-6", "claude-opus-4-6-thinking"
 
 export class AntigravityProvider implements AgentProvider {
   readonly name = "antigravity";
+
+  readonly label = "Antigravity";
+
+  readonly traits = {
+    acp: true,
+    printConversations: true,
+    nativeConversations: true,
+    preload: false,
+    memory: true,
+    systemInstructionsOnce: true,
+    schedules: true,
+    fixedSessionDirectory: false,
+  } as const;
 
   private activeAcp?: ReturnType<typeof antigravityAcpConversation>;
 
@@ -75,13 +88,22 @@ export class AntigravityProvider implements AgentProvider {
         d.error = models.stderr;
       }
 
-      d.capabilities = ["plan-mode", "sandbox", "structured-events", "schema", "model-discovery"];
+      d.capabilities = [
+        "plan-mode",
+        "sandbox",
+        "structured-events",
+        "schema",
+        "model-discovery",
+        providerCapability.officialCli,
+        "viber-memory",
+      ];
+
       if ((help.stdout + help.stderr).includes("--conversation")) {
-        d.capabilities.push("native-conversations");
+        d.capabilities.push(providerCapability.nativeConversations);
       }
 
       if (/\bacp\b/.test(help.stdout + help.stderr)) {
-        d.capabilities.push("acp");
+        d.capabilities.push(providerCapability.acp);
       }
     } catch (e) {
       d.error = String(e);
@@ -100,30 +122,11 @@ export class AntigravityProvider implements AgentProvider {
     }
 
     this.activeAcp = undefined;
-    let threadId = r.conversation?.threadId;
-
-    const acknowledgeInput = (raw: Record<string, unknown>) => {
-      threadId = this.conversationId(raw) ?? threadId;
-      const stepType = object(raw.step_update).step_type;
-      if (
-        threadId &&
-        (raw.event === "user" ||
-          (raw.event === "step_update" && typeof stepType === "string" && stepType !== "finish") ||
-          raw.type === "assistant" ||
-          (raw.event === "result" && object(raw.result).status === "SUCCESS") ||
-          (raw.type === "result" && !raw.is_error))
-      ) {
-        r.viberMemory?.onInputAccepted?.(threadId);
-      }
-    };
 
     const message = () => ({
       event: "user",
       message: {
-        content: withMemoryReference({
-          prompt: withSystemInstructions(r.prompt, r.systemInstructions),
-          memory: r.viberMemory?.recall ? r.viberMemory.recall(r.conversation?.threadId) : r.memory,
-        }),
+        content: withSystemInstructions(r.prompt, r.systemInstructions),
       },
     });
 
@@ -141,20 +144,6 @@ export class AntigravityProvider implements AgentProvider {
       ...(r.conversation?.threadId ? ["--conversation", r.conversation.threadId] : []),
       ...(r.conversation ? [] : ["--json-schema", r.schemaPath]),
     ];
-
-    if (!r.conversation?.threadId && r.viberMemory?.recall) {
-      return {
-        program: "agy",
-        args,
-        inputProtocol: {
-          start: (send, end) => {
-            send(message());
-            end();
-          },
-          receive: (line) => acknowledgeInput(parseLine(line)),
-        } satisfies ProcessInputProtocol,
-      };
-    }
 
     if (!r.conversation?.threadId) {
       // One stdin message keeps complete task context out of OS-limited argv.
@@ -194,9 +183,7 @@ export class AntigravityProvider implements AgentProvider {
       receive: (line) => {
         const raw = parseLine(line);
 
-        if (!dispatch) {
-          acknowledgeInput(raw);
-        } else if (raw.event === "init") {
+        if (dispatch && raw.event === "init") {
           dispatch();
         }
       },

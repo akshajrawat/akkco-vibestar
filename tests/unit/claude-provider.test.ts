@@ -1,36 +1,37 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
 import {
   ClaudeProvider,
-  claudeKeyPath,
+  claudeLoginDirectory,
   type ClaudeTurn,
 } from "../../apps/core/execution/providers/claude";
 import {
   claudeEvents,
   claudeSdkOptions,
   findClaudeTranscript,
+  usesClaudeSubscription,
 } from "../../apps/core/execution/providers/claude-worker";
 
 const turn: ClaudeTurn = {
   kind: "turn",
-  apiKey: "sk-ant-api03-test-only",
   prompt: "Read the worktree",
   model: "sonnet",
   effort: "high",
   resume: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
   access: "read-only",
+  systemInstructions: "Use the current Viber instructions.",
   nativeTools: { command: "node", args: ["tools.cjs"] },
   nativeToolNames: ["check"],
 };
 
-it("uses the explicit Console key and denies extra permissions and ambient settings", async () => {
+it("uses native sign-in and denies extra permissions and ambient settings", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-claude-policy-"));
   try {
-    const api = claudeSdkOptions("/isolated", turn.apiKey, new AbortController(), dir, turn);
+    const api = claudeSdkOptions("/isolated", new AbortController(), dir, turn);
 
     expect(api).toMatchObject({
       model: "sonnet",
@@ -38,12 +39,18 @@ it("uses the explicit Console key and denies extra permissions and ambient setti
       resume: turn.resume,
       settingSources: [],
       strictMcpConfig: true,
+      systemPrompt: {
+        type: "preset",
+        preset: "claude_code",
+        append: turn.systemInstructions,
+        snapshot: false,
+      },
       tools: ["Read", "Glob", "Grep"],
       allowedTools: ["Read", "Glob", "Grep", "mcp__vibestar__check"],
     });
 
-    expect(api.env?.ANTHROPIC_API_KEY).toBe(turn.apiKey);
-    expect(api.env?.ANTHROPIC_BASE_URL).toBe("https://api.anthropic.com");
+    expect(api.env).not.toHaveProperty("ANTHROPIC_API_KEY");
+    expect(api.env).not.toHaveProperty("ANTHROPIC_BASE_URL");
     expect(api.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
     const signal = new AbortController().signal;
 
@@ -77,7 +84,7 @@ it("uses the explicit Console key and denies extra permissions and ambient setti
       });
     }
 
-    const writable = claudeSdkOptions("/isolated", turn.apiKey, new AbortController(), dir, {
+    const writable = claudeSdkOptions("/isolated", new AbortController(), dir, {
       ...turn,
       access: "workspace-write",
     });
@@ -91,7 +98,7 @@ it("uses the explicit Console key and denies extra permissions and ambient setti
     await expect(check("Write", { file_path: "new/nested.txt" }, writable)).resolves.toEqual({});
 
     expect(
-      claudeSdkOptions("/isolated", turn.apiKey, new AbortController(), dir, {
+      claudeSdkOptions("/isolated", new AbortController(), dir, {
         ...turn,
         background: true,
       }),
@@ -152,7 +159,8 @@ it("normalizes typed SDK streaming messages and counts only the current turn's t
     "run.completed",
   ]);
 
-  expect(provider.conversationId(frames[0])).toBe(session_id);
+  expect(provider.conversationId(frames[0])).toBeNull();
+  expect(provider.conversationId(frames[1])).toBe(session_id);
   expect(provider.result(frames.at(-1)!, true)).toEqual({ summary: "Hello" });
 
   expect(frames.at(-1)?.usage).toEqual({
@@ -165,117 +173,87 @@ it("normalizes typed SDK streaming messages and counts only the current turn's t
   expect(JSON.stringify(frames)).not.toContain("Private prompt");
 });
 
-it("requires a private provider-specific key file even when ambient credentials exist", async () => {
+it("creates a private native login directory without using the regular Claude configuration", async () => {
   const home = await mkdtemp(join(tmpdir(), "vibestar-claude-auth-"));
   try {
     vi.stubEnv("HOME", home);
-    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-api03-ambient-test");
-    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "ambient-login-test");
-    const provider = new ClaudeProvider();
+    await mkdir(join(home, ".claude"));
+    await expect(claudeLoginDirectory()).rejects.toMatchObject({ kind: "authentication" });
 
-    const prepare = () =>
-      provider.invocation({
-        runId: "test",
-        cwd: home,
-        stage: 0,
-        access: "read-only",
-        config: { model: "sonnet", effort: "default", timeout_secs: 10 },
-        prompt: "Test",
-        schemaPath: "",
-        schema: {},
-        conversation: {},
-      });
-
-    await expect(prepare()).rejects.toMatchObject({ kind: "authentication" });
-    const path = claudeKeyPath(home);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, turn.apiKey, { mode: 0o644 });
-    await expect(prepare()).rejects.toMatchObject({ kind: "authentication" });
-    await chmod(path, 0o600);
-    const invocation = await prepare();
-    expect(invocation.args.join(" ")).not.toContain(turn.apiKey);
-    const send = vi.fn();
-    invocation.inputProtocol.start(send);
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ apiKey: turn.apiKey }));
+    const directory = await claudeLoginDirectory(true);
+    expect(directory).toBe(join(home, ".config", "akkco-vibestar", "claude-code"));
+    await expect(claudeLoginDirectory()).resolves.toBe(directory);
+    await chmod(directory, 0o755);
+    await expect(claudeLoginDirectory()).rejects.toMatchObject({ kind: "authentication" });
   } finally {
     vi.unstubAllEnvs();
     await rm(home, { recursive: true, force: true });
   }
 });
 
-it("checks memory consent at dispatch and forwards compaction for the affected session", async () => {
-  const home = await mkdtemp(join(tmpdir(), "vibestar-claude-memory-"));
-  try {
-    vi.stubEnv("HOME", home);
-    const path = claudeKeyPath(home);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, turn.apiKey, { mode: 0o600 });
-    let sharing = true;
-    const recordShares = vi.fn();
-    let recalled: string[] = [];
+it("requires subscription authentication even on an account with a subscription", () => {
+  const account = { apiProvider: "firstParty", subscriptionType: "pro" } as const;
+  expect(usesClaudeSubscription(account)).toBe(true);
+  expect(usesClaudeSubscription({ ...account, apiKeySource: "oauth" })).toBe(true);
+  expect(usesClaudeSubscription({ ...account, apiKeySource: "ANTHROPIC_API_KEY" })).toBe(false);
+  expect(usesClaudeSubscription({ ...account, apiKeySource: "/login managed key" })).toBe(false);
+  expect(usesClaudeSubscription({ apiProvider: "firstParty" })).toBe(false);
+});
 
-    const recall = vi.fn(() => {
-      recalled = sharing ? ["remembered fact"] : [];
-      return recalled;
-    });
+it("only treats missing-session frames as recoverable before acceptance", () => {
+  const provider = new ClaudeProvider();
 
-    const compact = vi.fn();
-    const provider = new ClaudeProvider();
+  const invocation = provider.invocation({
+    runId: "test",
+    cwd: "/isolated",
+    stage: 0,
+    access: "read-only",
+    config: { model: "sonnet", effort: "default", timeout_secs: 10 },
+    prompt: "Test",
+    schemaPath: "",
+    schema: {},
+    conversation: { threadId: turn.resume },
+  });
 
-    const prepare = () =>
-      provider.invocation({
-        runId: "test",
-        cwd: home,
-        stage: 0,
-        access: "read-only",
-        config: { model: "sonnet", effort: "default", timeout_secs: 10 },
-        prompt: "Question",
-        schemaPath: "",
-        schema: {},
-        conversation: { threadId: turn.resume },
-        viberMemory: {
-          recall,
-          onInputAccepted: (id) => recordShares(id, recalled),
-          compact,
-        },
-      });
+  const missing = JSON.stringify({ type: "resume_missing" });
 
-    const revoked = await prepare();
-    expect(recall).not.toHaveBeenCalled();
-    sharing = false;
-    const send = vi.fn<(turn: ClaudeTurn) => void>();
-    revoked.inputProtocol.start(send);
-    const accepted = JSON.stringify({ type: "accepted", session_id: turn.resume });
-    revoked.inputProtocol.receive(accepted);
-    expect(send.mock.lastCall?.[0].prompt).toBe("Question");
-    expect(recordShares).toHaveBeenLastCalledWith(turn.resume, []);
+  expect(() => invocation.inputProtocol.validate(missing)).toThrow(
+    expect.objectContaining({ kind: "thread_resume_rejected" }),
+  );
 
-    sharing = true;
-    const allowed = await prepare();
-    allowed.inputProtocol.start(send);
-    allowed.inputProtocol.receive(accepted);
-    expect(send.mock.lastCall?.[0].prompt).toContain("remembered fact");
-    expect(recordShares).toHaveBeenLastCalledWith(turn.resume, ["remembered fact"]);
-    expect(compact).not.toHaveBeenCalled();
+  invocation.inputProtocol.receive(JSON.stringify({ type: "accepted", session_id: turn.resume }));
 
-    const observe = claudeEvents(
-      (frame) => allowed.inputProtocol.receive(JSON.stringify(frame)),
-      "prompt",
-    );
+  expect(() => invocation.inputProtocol.validate(missing)).toThrow(
+    expect.objectContaining({ kind: "provider_failed" }),
+  );
+});
 
-    observe({
-      type: "system",
-      subtype: "compact_boundary",
-      session_id: turn.resume!,
-      uuid: randomUUID(),
-      compact_metadata: { trigger: "auto", pre_tokens: 10 },
-    });
+it("acknowledges handoff only after Claude accepts this turn's input", () => {
+  const frames: unknown[] = [];
+  const promptId = randomUUID();
+  const observe = claudeEvents((frame) => frames.push(frame), promptId);
+  const session_id = turn.resume!;
+  observe({ type: "system", subtype: "init", session_id } as Parameters<typeof observe>[0]);
 
-    expect(compact).toHaveBeenCalledExactlyOnceWith(turn.resume);
-  } finally {
-    vi.unstubAllEnvs();
-    await rm(home, { recursive: true, force: true });
-  }
+  observe({
+    type: "user",
+    uuid: randomUUID(),
+    parent_tool_use_id: null,
+    session_id,
+    message: { role: "user", content: "Earlier prompt" },
+  });
+
+  expect(frames).toEqual([expect.objectContaining({ type: "session" })]);
+
+  observe({
+    type: "user",
+    uuid: promptId,
+    parent_tool_use_id: null,
+    session_id,
+    message: { role: "user", content: "Current prompt" },
+  });
+
+  expect(frames.at(-1)).toEqual({ type: "accepted", session_id });
 });
 
 it("finds a saved transcript in another project inside the Viber’s private mount", async () => {
@@ -297,12 +275,17 @@ it("finds a saved transcript in another project inside the Viber’s private mou
     const link = join(current, `${id}.jsonl`);
     await symlink(outside, link);
 
+    await expect(findClaudeTranscript(config, id)).rejects.toThrow("safely identified");
+    await rm(link);
     await expect(findClaudeTranscript(config, id)).resolves.toBe(saved);
     await writeFile(saved, "");
     await expect(findClaudeTranscript(config, id)).resolves.toBeUndefined();
     await rm(saved);
     await expect(findClaudeTranscript(config, id)).resolves.toBeUndefined();
-    await expect(findClaudeTranscript(config, "../another-viber")).resolves.toBeUndefined();
+
+    await expect(findClaudeTranscript(config, "../another-viber")).rejects.toThrow(
+      "Invalid Claude",
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -13,6 +13,7 @@ import {
   type ViberSession,
   type ViberSessionDetail,
 } from "../../apps/core/vibers/contracts";
+import type { Engine } from "../../apps/core/execution/engine";
 import { createFixtureEngine, detectFixtureProvider } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
 
@@ -21,38 +22,47 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
   const requests: AgentRunRequest[] = [];
   const adapter = new ClaudeProvider();
 
-  const engine = await createFixtureEngine(root, (_stage, provider = "codex") => ({
-    name: provider,
-    detect: async () => ({ ...(await detectFixtureProvider()), provider }),
-    invocation: (request) => {
-      requests.push(request);
-      const session_id = request.conversation?.threadId ?? request.runId;
-      const frames = [{ type: "session", session_id, model: "next-model" }];
-      const hold = request.prompt.endsWith("hold this turn");
-      const fail = request.prompt.endsWith("fail this turn");
-      if (fail) {
-        const observe = claudeEvents(
-          (frame) => frames.push(frame as (typeof frames)[number]),
-          request.runId,
-        );
+  const openEngine = () =>
+    createFixtureEngine(root, (_stage, provider = "codex") => ({
+      ...adapter,
+      name: provider,
+      detect: async () => ({ ...(await detectFixtureProvider()), provider }),
+      invocation: (request) => {
+        requests.push(request);
+        const session_id = request.conversation?.threadId ?? request.runId;
+        const frames = [{ type: "session", session_id, model: "next-model" }];
+        const edit = request.prompt.endsWith("apply edit and stop");
+        const hold = edit || request.prompt.endsWith("hold this turn");
+        const fail = request.prompt.includes("fail this turn");
+        if (fail) {
+          const observe = claudeEvents(
+            (frame) => frames.push(frame as (typeof frames)[number]),
+            request.runId,
+          );
 
-        observe({
-          type: "result",
-          subtype: "error_max_structured_output_retries",
-          is_error: true,
-          session_id,
-          usage: {
-            input_tokens: 2,
-            cache_creation_input_tokens: 5,
-            cache_read_input_tokens: 3,
-            output_tokens: 7,
-          },
-        } as Parameters<typeof observe>[0]);
-      }
+          observe({
+            type: "result",
+            subtype: "error_max_structured_output_retries",
+            is_error: true,
+            session_id,
+            usage: {
+              input_tokens: 2,
+              cache_creation_input_tokens: 5,
+              cache_read_input_tokens: 3,
+              output_tokens: 7,
+            },
+          } as Parameters<typeof observe>[0]);
+        }
 
-      const code = `
+        const code = `
         for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame));
         if (${hold}) {
+          if (${edit} || ${JSON.stringify(provider)} !== "claude") {
+            console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
+          }
+          if (${edit}) {
+            require("node:fs").appendFileSync("claude-stop.txt", "edited once\\n");
+          }
           setInterval(() => {}, 1000);
         } else if (!${fail}) {
           console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
@@ -60,30 +70,31 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
         }
       `;
 
-      return {
-        program: process.execPath,
-        args: ["-e", code],
-        ...(provider === "claude" && request.preload?.onInjected
-          ? {
-              inputProtocol: {
-                start: (_send: (value: unknown) => void, end: () => void) => end(),
-                receive: (line: string) => {
-                  const frame = JSON.parse(line);
-                  if (frame.type === "accepted") {
-                    request.preload?.onInjected?.(frame.session_id);
-                  }
+        return {
+          program: process.execPath,
+          args: ["-e", code],
+          ...(provider === "claude" && request.preload?.onInjected
+            ? {
+                inputProtocol: {
+                  start: (_send: (value: unknown) => void, end: () => void) => end(),
+                  receive: (line: string) => {
+                    const frame = JSON.parse(line);
+                    if (frame.type === "accepted") {
+                      request.preload?.onInjected?.(frame.session_id);
+                    }
+                  },
                 },
-              },
-            }
-          : {}),
-      };
-    },
-    normalize: adapter.normalize,
-    result: adapter.result,
-    conversationId: adapter.conversationId,
-  }));
+              }
+            : {}),
+        };
+      },
+      normalize: adapter.normalize,
+      result: adapter.result,
+      conversationId: adapter.conversationId,
+    }));
 
-  const rpc = new Rpc(engine);
+  let engine: Engine = await openEngine();
+  let rpc = new Rpc(engine);
   try {
     const codex = { provider: "codex", model: "next-model", effort: "high" };
     const claude = { ...codex, provider: "claude" };
@@ -107,7 +118,8 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
         content,
         history_ids: [],
         selection,
-        ...(previous ? { continue_message_id: previous, acknowledge_uncertain: true } : {}),
+        acknowledge_uncertain: true,
+        ...(previous ? { continue_message_id: previous } : {}),
       });
 
       return request_id;
@@ -125,9 +137,21 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     };
 
     await completed(await send("Initial Codex handoff"));
+    await status(await send("fail this turn", claude)).toBe("failed");
+    await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
+    expect((await detail()).session.threads.claude).toBeUndefined();
     await completed(await send("Claude takes over", claude));
     expect(requests.at(-1)?.prompt).toContain("Initial Codex handoff");
     const native = (await detail()).session.threads.claude.thread_id;
+
+    await completed(await send("Codex work before the unsuccessful switch", codex));
+    const cursor = (await detail()).session.threads.claude.history_rowid;
+    await status(await send("fail this turn", claude)).toBe("failed");
+    await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
+    expect((await detail()).session.threads.claude.history_rowid).toBe(cursor);
+    await completed(await send("Retry the Claude handoff", claude));
+    expect(requests.at(-1)?.prompt).toContain("Codex work before the unsuccessful switch");
+    expect(requests.at(-1)?.conversation?.threadId).toBe(native);
 
     await completed(await send("New Codex context", codex));
     const stopped = await send("hold this turn");
@@ -147,11 +171,35 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     expect(requests.at(-1)?.preload?.context).not.toContain("Claude takes over");
     expect((await detail()).session.threads.claude.thread_id).toBe(native);
 
-    const stoppedClaude = await send("hold this turn");
+    const inspect = () => rpc.call("viber.session.inspect", { ...scope, path: "claude-stop.txt" });
+    const stoppedClaude = await send("apply edit and stop");
+    await expect.poll(() => inspect().catch(() => null)).toMatchObject({ text: "edited once\n" });
     await expect.poll(async () => (await detail()).session.thread?.status).toBe("uncertain");
     await rpc.call("viber.session.cancel", scope);
     await status(stoppedClaude).toBe("cancelled");
+    await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
+    const profile = engine.vibers.profile(profile_id);
+
+    await rpc.call("profile.save", {
+      expected_revision: profile.revision,
+      profile: {
+        ...profile,
+        revision: profile.revision + 1,
+        instructions: "Use the updated instructions.",
+        execution: { ...profile.execution, access: "read-only" },
+      },
+    });
+
+    await rpc.close();
+    await engine.close();
+    engine = await openEngine();
+    rpc = new Rpc(engine);
     await completed(await send(continueLabel, undefined, stoppedClaude));
+    expect(requests.at(-1)).toMatchObject({ access: "read-only" });
+    expect(requests.at(-1)?.systemInstructions).toContain("Use the updated instructions.");
+    expect(requests.at(-1)?.prompt).toContain("preserve changes already made");
+    expect(requests.at(-1)?.prompt).not.toContain("apply edit and stop");
+    expect(await inspect()).toMatchObject({ text: "edited once\n" });
     expect(requests.at(-1)?.conversation?.threadId).toBe(native);
     expect((await detail()).session.threads.claude.thread_id).toBe(native);
 
@@ -176,4 +224,4 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     await engine.close();
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 15000);

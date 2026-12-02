@@ -4,11 +4,11 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
-import type { CoreEvent } from "../../apps/core/domain";
+import type { CoreEvent, ProviderId } from "../../apps/core/domain";
 import { Rpc } from "../../apps/core/rpc";
 import { testProfileIds as builtInProfiles } from "../helpers/viber-fixtures";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
-import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
+import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity/antigravity";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 import type { ViberSession } from "../../apps/core/vibers/contracts";
 import { VIBESTAR_DB_NAME } from "../../apps/core/storage/contracts";
@@ -47,8 +47,8 @@ it.each(["codex", "antigravity"] as const)(
     let answerText = "Native agent verified the edit.";
     const events: string[] = [];
 
-    const providers = (_stage: number, name: "codex" | "antigravity" | "claude" = providerName) => {
-      const adapter = name === "antigravity" ? adapters.antigravity : adapters.codex;
+    const providers = (_stage: number, name: ProviderId = providerName as ProviderId) => {
+      const adapter = adapters[name as "codex" | "antigravity"];
       return {
         ...adapter,
         detect: async () => {
@@ -1090,7 +1090,11 @@ it.each(["codex", "antigravity"] as const)(
 
         const codexStopped = await stopContext("Continue this edit on Codex");
         const beforeUnsupported = requests.length;
-        await expect(prepare(codexStopped, "antigravity")).rejects.toThrow("cannot preload");
+
+        await expect(prepare(codexStopped, "antigravity")).rejects.toThrow(
+          "cannot prepare a stopped turn",
+        );
+
         expect(requests).toHaveLength(beforeUnsupported);
         await sendContext(continueRequest(codexStopped));
         await settled("completed", contextSession);

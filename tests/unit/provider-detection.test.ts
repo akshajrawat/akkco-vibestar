@@ -1,7 +1,7 @@
 import { it, expect, vi, beforeEach } from "vitest";
 
-import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
+import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity/antigravity";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import { capture, checked } from "../../apps/core/execution/runtime/process";
 import { configurationError } from "../../apps/core/execution/providers/contracts";
 import { AgentRunner } from "../../apps/core/execution/agents/agent-runner";
@@ -14,7 +14,7 @@ vi.mock(import("../../apps/core/execution/runtime/process"), async (importOrigin
   checked: vi.fn(),
 }));
 
-vi.mock("../../apps/core/execution/providers/codex-models", () => ({
+vi.mock("../../apps/core/execution/providers/codex/codex-models", () => ({
   discoverCodexModels: vi.fn(async () => ({
     models: [
       {

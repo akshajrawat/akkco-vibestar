@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { defaultSettings } from "../../apps/core/domain";
 import { Rpc } from "../../apps/core/rpc";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 import { checked } from "../../apps/core/execution/runtime/process";
 import type { ViberMessage, ViberSession } from "../../apps/core/vibers/contracts";

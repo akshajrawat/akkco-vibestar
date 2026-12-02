@@ -233,7 +233,7 @@ export class TeamExecution {
 
       return teamPrompt({
         sender: profile.name,
-        instructions: thread ? undefined : profile.instructions,
+        instructions: thread || execution.provider === "claude" ? undefined : profile.instructions,
         source,
         assignedBy: source.profile_id === null ? undefined : source.sender_name,
         roster,
@@ -255,6 +255,7 @@ export class TeamExecution {
     const output = await this.runner.runConfigured(workspace, signal, execution, {
       prompt: buildPrompt(),
       purpose: `${profile.name} · ${this.store.get(teamId).name}`,
+      systemInstructions: execution.provider === "claude" ? profile.instructions : undefined,
       conversation: { threadId: thread?.thread_id },
       teamConversation: {
         id: teamId,
