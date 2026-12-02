@@ -240,19 +240,23 @@ export const createLayout = async (root: string) => {
     throw new AdeError("invalid_input", "Data directory resolves to a protected root");
   }
 
-  for (const state of openCodeStatePaths(homedir())) {
-    const canonicalState = await realpath(state).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" || error.code === "ENOTDIR") {
-        return null;
+  const assertProviderStateIsSeparate = async () => {
+    for (const state of openCodeStatePaths(homedir())) {
+      const canonicalState = await realpath(state).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+          return null;
+        }
+
+        throw error;
+      });
+
+      if (canonicalState) {
+        assertOpenCodeStateOutsideRoot(root, canonicalState);
       }
-
-      throw error;
-    });
-
-    if (canonicalState) {
-      assertOpenCodeStateOutsideRoot(root, canonicalState);
     }
-  }
+  };
+
+  await assertProviderStateIsSeparate();
 
   for (const d of [
     "repos",
@@ -269,6 +273,9 @@ export const createLayout = async (root: string) => {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await managedPath(root, d);
   }
+
+  // Creating managed directories can make previously dangling state aliases resolvable.
+  await assertProviderStateIsSeparate();
 
   return root;
 };

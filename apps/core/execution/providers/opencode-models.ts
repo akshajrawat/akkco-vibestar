@@ -3,8 +3,6 @@ import { object, parseLine, providerCapability, type ProviderDetection } from ".
 
 type Model = ProviderDetection["models"][number];
 
-const deleteRequestId = -1;
-
 interface Discovery {
   models: Model[];
   defaultModel?: string;
@@ -51,6 +49,7 @@ export const discoverOpenCodeModels = async (
   let failure: Error | undefined;
   let probeError: string | undefined;
   const names = new Map<string, string>();
+  const deleteRequestId = () => 3 + queue.length;
 
   const close = () => {
     phase = "done";
@@ -63,7 +62,7 @@ export const discoverOpenCodeModels = async (
 
       send?.({
         jsonrpc: "2.0",
-        id: deleteRequestId,
+        id: deleteRequestId(),
         method: "session/delete",
         params: { sessionId },
       });
@@ -97,7 +96,7 @@ export const discoverOpenCodeModels = async (
 
       const raw = parseLine(line);
       if (phase === "deleting") {
-        if (raw.jsonrpc === "2.0" && raw.method === undefined && raw.id === deleteRequestId) {
+        if (raw.jsonrpc === "2.0" && raw.method === undefined && raw.id === deleteRequestId()) {
           deletionConfirmed = "result" in raw && !("error" in raw);
           if (!deletionConfirmed) {
             const detail = object(raw.error).message ?? "invalid response";
@@ -214,7 +213,7 @@ export const discoverOpenCodeModels = async (
 
           index++;
           const next = queue[index];
-          if (!next) {
+          if (next === undefined) {
             if (!discovered.models.length) {
               throw new Error(`OpenCode model discovery failed: ${probeError}`);
             }

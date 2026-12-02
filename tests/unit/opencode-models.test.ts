@@ -14,7 +14,7 @@ vi.mock("../../apps/core/execution/runtime/process", () => ({
 
 const acpDiscovery = (
   probes?: (id: number, model?: string) => Record<string, unknown>,
-  deletion: Record<string, unknown> = { result: {} },
+  deletion: Record<string, unknown> | null = { result: {} },
 ) => {
   vi.mocked(execute).mockImplementation(async (request) => {
     const send = (message: unknown) => {
@@ -84,7 +84,7 @@ const acpDiscovery = (
             },
           },
         );
-      } else if (value.method === "session/delete" && value.id) {
+      } else if (value.method === "session/delete" && value.id && deletion) {
         request.inputProtocol?.receive(
           JSON.stringify({ jsonrpc: "2.0", id: value.id, ...deletion }),
         );
@@ -193,6 +193,17 @@ describe("OpenCode discovery", () => {
     const detection = await detectOpenCode("/tmp");
     expect(detection).toMatchObject({ connected: false, models: [] });
     expect(detection.error).toContain("discovery session cleanup failed: delete rejected");
+  });
+
+  it("reports when ACP exits without confirming discovery session deletion", async () => {
+    acpDiscovery(undefined, null);
+
+    const detection = await detectOpenCode("/tmp");
+    expect(detection).toMatchObject({ connected: false, models: [] });
+
+    expect(detection.error).toContain(
+      "OpenCode exited before confirming discovery session cleanup",
+    );
   });
 
   it("distinguishes a missing binary", async () => {

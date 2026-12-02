@@ -11,6 +11,24 @@ import { execute } from "../../apps/core/execution/runtime/process";
 
 const live = process.env.OPENCODE_LIVE === "1" ? it : it.skip;
 
+const useLiveHome = () => {
+  const previous = process.env.HOME;
+  const configured = process.env.OPENCODE_LIVE_HOME;
+
+  // The harness isolates HOME. Opted-in tests can use an explicitly selected login.
+  if (configured) {
+    process.env.HOME = configured;
+  }
+
+  return () => {
+    if (previous === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previous;
+    }
+  };
+};
+
 const liveConfig = async (directory: string): Promise<AgentRunRequest["config"]> => {
   const detection = await detectOpenCode(directory);
   if (!detection.connected) {
@@ -34,11 +52,7 @@ describe("OpenCode live ACP smoke", () => {
     "detects an authenticated Go catalog, streams a turn, and resumes the same session",
     async () => {
       const directory = await mkdtemp(join(tmpdir(), "vibestar-opencode-live-"));
-      const home = process.env.HOME;
-      // The test harness isolates HOME; the live smoke must use the real OpenCode login.
-      if (process.env.OPENCODE_LIVE_HOME) {
-        process.env.HOME = process.env.OPENCODE_LIVE_HOME;
-      }
+      const restoreHome = useLiveHome();
 
       try {
         const config = await liveConfig(directory);
@@ -105,8 +119,8 @@ describe("OpenCode live ACP smoke", () => {
         expect(second.thread).toBe(first.thread);
         expect(second.events.some((event) => event.kind === "run.completed")).toBe(true);
       } finally {
+        restoreHome();
         await rm(directory, { recursive: true, force: true });
-        process.env.HOME = home;
       }
     },
     300_000,
@@ -116,10 +130,7 @@ describe("OpenCode live ACP smoke", () => {
     "sends session/cancel and does not report a completed turn when stopped",
     async () => {
       const directory = await mkdtemp(join(tmpdir(), "vibestar-opencode-stop-"));
-      const home = process.env.HOME;
-      if (process.env.OPENCODE_LIVE_HOME) {
-        process.env.HOME = process.env.OPENCODE_LIVE_HOME;
-      }
+      const restoreHome = useLiveHome();
 
       try {
         const config = await liveConfig(directory);
@@ -180,8 +191,8 @@ describe("OpenCode live ACP smoke", () => {
 
         expect(events.some((event) => event.kind === "run.completed")).toBe(false);
       } finally {
+        restoreHome();
         await rm(directory, { recursive: true, force: true });
-        process.env.HOME = home;
       }
     },
     300_000,

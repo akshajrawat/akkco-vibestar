@@ -374,6 +374,11 @@ it("mounts only OpenCode provider state for OpenCode executions", async () => {
         "opencode",
       ),
     ).rejects.toMatchObject(overlap);
+
+    const freshRoot = join(dir, "fresh-data");
+    await rm(state);
+    await symlink(join(freshRoot, "logs"), state);
+    await expect(createLayout(freshRoot)).rejects.toMatchObject(overlap);
   } finally {
     await engine.close();
     fixture.home = "";
