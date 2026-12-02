@@ -221,11 +221,11 @@ describe("OpenCode discovery", () => {
     );
   });
 
-  it("distinguishes a missing binary", async () => {
-    vi.mocked(checked).mockRejectedValue(new Error("spawn opencode ENOENT"));
+  it("reports a missing binary as not installed without a lookup error", async () => {
+    vi.mocked(capture).mockResolvedValueOnce({ code: 1, stdout: "", stderr: "", duration_ms: 1 });
     const detection = await detectOpenCode("/tmp");
-    expect(detection).toMatchObject({ installed: false, connected: false });
-    expect(detection.error).toContain("ENOENT");
+    expect(detection).toMatchObject({ installed: false, connected: false, error: null });
+    expect(capture).toHaveBeenCalledWith("which", ["opencode"], "/tmp", undefined);
   });
 
   it("distinguishes an unsupported OpenCode version", async () => {

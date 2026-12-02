@@ -281,6 +281,11 @@ export const detectOpenCode = async (
   };
 
   try {
+    const lookup = await capture("which", ["opencode"], cwd, signal);
+    if (lookup.code !== 0) {
+      return detection;
+    }
+
     const versionProbe = await openCodeProbeInvocation(cwd, ["--version"]);
     detection.version = await checked(versionProbe.program, versionProbe.args, cwd, signal);
     detection.installed = true;
