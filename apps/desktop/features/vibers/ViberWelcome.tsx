@@ -1,7 +1,7 @@
 import { Plus } from "lucide-react";
 
 import { Button } from "../../components/ui/button";
-import { ViberFace } from "./ViberFace";
+import { VibestarLogo } from "./VibestarLogo";
 
 export const ViberWelcome = ({
   create,
@@ -17,7 +17,7 @@ export const ViberWelcome = ({
     aria-label="Vibers"
   >
     <div className="viber-welcome-guide">
-      <ViberFace animated />
+      <VibestarLogo animated variant="hero" />
       <h1>{hasVibers ? "Your Vibers" : "Create your first Viber"}</h1>
       <p>
         {hasVibers

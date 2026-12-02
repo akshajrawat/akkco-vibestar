@@ -1,0 +1,547 @@
+/* Vibestar Teams: dynamic avatars, shared team conversation and member statuses. */
+
+.team-avatar {
+  --team-avatar-gap: 1.5px;
+  @apply relative block size-12 shrink-0;
+}
+
+.team-avatar-logo {
+  @apply size-full rounded-[28%] object-cover;
+}
+
+.team-avatar-empty,
+.team-avatar-single {
+  @apply grid size-full place-items-center text-ink-muted;
+}
+
+.team-avatar-empty svg {
+  @apply size-5;
+}
+
+.team-avatar-single .viber-avatar {
+  @apply size-full;
+}
+
+.team-avatar-pair,
+.team-avatar-triangle {
+  @apply relative block size-full;
+}
+
+/* Each face cuts an outline in the surface color out of the faces it overlaps. */
+.team-avatar-pair .viber-avatar,
+.team-avatar-triangle .viber-avatar {
+  @apply absolute;
+  filter: drop-shadow(var(--team-avatar-gap) 0 0 var(--team-avatar-surface))
+    drop-shadow(calc(-1 * var(--team-avatar-gap)) 0 0 var(--team-avatar-surface))
+    drop-shadow(0 var(--team-avatar-gap) 0 var(--team-avatar-surface))
+    drop-shadow(0 calc(-1 * var(--team-avatar-gap)) 0 var(--team-avatar-surface));
+}
+
+.team-avatar-pair .viber-avatar {
+  @apply size-[64%];
+}
+
+.team-avatar-pair .viber-avatar:first-child {
+  @apply top-[4%] left-0 z-[1];
+}
+
+.team-avatar-pair .viber-avatar:nth-child(2) {
+  @apply right-0 bottom-[4%] z-[2];
+}
+
+.team-avatar-triangle .viber-avatar {
+  @apply size-[56%];
+}
+
+.team-avatar-triangle .viber-avatar:first-child {
+  @apply top-0 left-[22%] z-[1];
+}
+
+.team-avatar-triangle .viber-avatar:nth-child(2) {
+  @apply bottom-[2%] left-0 z-[2];
+}
+
+.team-avatar-triangle .viber-avatar:nth-child(3) {
+  @apply right-0 bottom-[2%] z-[3];
+}
+
+.team-avatar-overflow {
+  @apply absolute -right-1 -bottom-0.5 z-10 rounded-full bg-surface-selected px-1 text-[9px] leading-[15px] font-semibold text-ink-primary;
+  box-shadow: 0 0 0 2px var(--team-avatar-surface);
+}
+
+.titlebar-team {
+  @apply border-b border-b-border-subtle;
+}
+
+.titlebar-team-avatar {
+  --team-avatar-surface: black;
+  @apply size-11;
+}
+
+.sidebar-team {
+  --team-avatar-surface: var(--background-sidebar);
+}
+
+.sidebar-team:hover {
+  --team-avatar-surface: var(--background-hover);
+}
+
+.sidebar-team[aria-current="page"] {
+  --team-avatar-surface: var(--background-selected);
+}
+
+.titlebar-activity {
+  @apply leading-4;
+}
+
+.sidebar-team > .team-avatar {
+  @apply size-12;
+}
+
+.sidebar-collapsed .sidebar-team > .team-avatar {
+  @apply size-8;
+}
+
+.sidebar-section + .sidebar-section {
+  @apply mt-1;
+}
+
+.sidebar-section-header {
+  @apply flex w-full items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 py-1.5 text-[11px] font-semibold tracking-wide text-ink-muted;
+}
+
+.sidebar-section-header:hover,
+.sidebar-section-header:focus-visible {
+  @apply bg-surface-hover text-ink-secondary;
+}
+
+.sidebar-section-header svg {
+  @apply shrink-0;
+}
+
+.sidebar-section-list {
+  @apply grid gap-1.5;
+}
+
+/* Create dialog tabs */
+
+.create-tabs {
+  @apply flex shrink-0 items-center gap-1 rounded-control bg-surface-input p-1;
+}
+
+.create-tab {
+  @apply flex min-h-7 items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-3 text-[12px] font-medium text-ink-secondary;
+}
+
+.create-tab:hover {
+  @apply text-foreground;
+}
+
+.create-tab[aria-selected="true"] {
+  @apply bg-surface-selected text-foreground;
+}
+
+/* Team form */
+
+.team-create-form {
+  --team-avatar-surface: var(--background-sidebar);
+}
+
+.team-create-avatar {
+  --team-avatar-gap: 3px;
+  @apply size-28;
+}
+
+.team-create-avatar .team-avatar-empty svg {
+  @apply size-10;
+}
+
+.team-create-field {
+  @apply m-0 font-medium;
+}
+
+.team-create-members {
+  @apply grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-1.5;
+}
+
+.team-create-member {
+  @apply relative m-0 flex min-h-14 min-w-0 cursor-pointer flex-row items-center gap-2.5 rounded-xl bg-surface-elevated px-2.5 py-1.5 text-[13px] text-foreground;
+}
+
+.team-create-member:hover {
+  @apply bg-surface-hover;
+}
+
+.team-create-member:has(:checked) {
+  @apply bg-surface-selected;
+}
+
+.team-create-member:has(:focus-visible) {
+  @apply ring-1 ring-focus-ring;
+}
+
+.team-create-member:has(:disabled) {
+  @apply cursor-not-allowed opacity-45;
+}
+
+.team-create-member .viber-avatar {
+  @apply size-9 shrink-0;
+}
+
+.team-create-check {
+  @apply grid size-[18px] shrink-0 place-items-center rounded-full ring-1 ring-inset ring-border-strong;
+}
+
+:checked ~ .team-create-check {
+  @apply bg-white text-black ring-0;
+}
+
+/* Team chat */
+
+.team-chat-page .chat-main {
+  --chat-reading-width: 1200px;
+  --chat-gutter: 20px;
+}
+
+.team-chat-page .chat-main .event-timeline {
+  @apply px-[calc(var(--chat-gutter)-8px)] pt-2;
+}
+
+/* A short conversation rests on the composer instead of leaving a gap above it. */
+.team-chat-page .chat-main:not(.chat-draft) .event-timeline {
+  @apply flex flex-col;
+  padding-bottom: calc(var(--composer-height, 80px) + 4px);
+}
+
+.team-chat-page .timeline-content {
+  @apply mt-auto w-full shrink-0 gap-0 max-w-none;
+}
+
+.team-chat-page .timeline-content:has(> .team-welcome) {
+  @apply my-auto;
+}
+
+.team-welcome {
+  @apply flex flex-col items-center px-4 py-8 text-center;
+}
+
+.team-welcome-avatar {
+  --team-avatar-surface: black;
+  --team-avatar-gap: 3px;
+  @apply mb-6 size-32;
+}
+
+.team-welcome h2 {
+  @apply m-0 text-[26px] leading-tight font-semibold tracking-[-0.02em] text-ink-primary;
+}
+
+.team-welcome > p {
+  @apply mt-2.5 text-[14px] leading-[1.6] text-ink-muted;
+}
+
+.team-message-group {
+  @apply relative grid gap-x-3 rounded-[10px] px-2 py-0.5;
+  grid-template-columns: 36px minmax(0, 1fr);
+}
+
+.team-message-group:is(:hover, :focus-within) {
+  @apply bg-white/3;
+}
+
+.team-message-group:not(.team-message-continuation) {
+  @apply mt-3 pt-1;
+}
+
+.team-message-highlight {
+  animation: team-message-flash 1.4s ease-out;
+}
+
+@keyframes team-message-flash {
+  from {
+    background: var(--background-selected);
+  }
+
+  to {
+    background: transparent;
+  }
+}
+
+.team-message-avatar {
+  @apply col-start-1 grid size-9 place-items-center self-start text-ink-secondary;
+}
+
+.team-message-avatar .viber-avatar {
+  @apply size-9;
+}
+
+.team-message-continuation .team-message-avatar {
+  @apply h-0 opacity-0;
+}
+
+.team-message-main {
+  @apply col-start-2 min-w-0;
+}
+
+.team-message-initial {
+  @apply text-[12px] font-semibold text-ink-muted;
+}
+
+.team-message-heading {
+  @apply flex items-baseline gap-2;
+}
+
+.team-message-heading strong {
+  @apply truncate text-[14px] leading-5 font-semibold;
+  color: var(--member-ink, var(--text-primary));
+}
+
+.team-message-heading time {
+  @apply text-[12px] text-ink-muted;
+}
+
+.team-message-body ul {
+  @apply list-disc;
+}
+
+.team-message-body ol {
+  @apply list-decimal;
+}
+
+.team-message-body .agent-response,
+.team-message-body {
+  @apply text-[14px] leading-[1.55] wrap-anywhere;
+}
+
+/* Dark avatar colors are lifted until they read on the black chat surface. */
+.chat-main [style*="--member-color"] {
+  --member-ink: oklch(from var(--member-color) max(l, 0.74) c h);
+}
+
+.team-message-body a[href^="mention:"] {
+  @apply cursor-default font-medium no-underline;
+  color: var(--member-ink, var(--accent-blue));
+}
+
+.team-message-body a[href^="mention:"] .viber-avatar {
+  @apply mr-1 inline-block size-[18px] align-[-4px];
+}
+
+.team-reply-preview {
+  @apply relative col-start-2 mb-0.5 flex min-w-0 items-baseline gap-1.5 justify-self-start border-0 bg-transparent p-0 text-left text-[12px] leading-5 text-ink-muted;
+  max-width: 100%;
+}
+
+.team-reply-preview::before {
+  @apply absolute top-[10px] -left-[30px] h-[13px] w-[24px] rounded-tl-[7px] border-t-[1.5px] border-l-[1.5px] border-border-strong;
+  content: "";
+}
+
+.team-reply-preview:hover small {
+  @apply text-foreground;
+}
+
+.team-reply-preview strong {
+  @apply shrink-0 font-semibold;
+  color: var(--member-ink, var(--text-secondary));
+}
+
+.team-reply-preview small {
+  @apply truncate text-[12px] text-ink-muted;
+}
+
+.team-message-attachments {
+  @apply mt-1.5 grid gap-1;
+}
+
+.team-attachment {
+  @apply rounded-control bg-surface-elevated px-2 py-1 text-[11px] text-ink-secondary;
+}
+
+.team-attachment summary {
+  @apply cursor-pointer truncate;
+}
+
+.team-attachment pre {
+  @apply mt-1 max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere text-[11px];
+}
+
+.team-message-actions {
+  @apply absolute -top-3 right-2 z-[2] flex items-center rounded-control bg-surface-elevated p-0.5 opacity-0 ring-1 ring-border-default;
+  @apply [transition:opacity_120ms_ease];
+}
+
+.team-message-actions button {
+  @apply size-7 min-h-7 p-0;
+}
+
+.team-message-group:hover .team-message-actions,
+.team-message-group:focus-within .team-message-actions {
+  @apply opacity-100;
+}
+
+@media (hover: none) {
+  .team-message-actions {
+    @apply opacity-100;
+  }
+}
+
+.team-chat-page .chat-main .composer-lane {
+  background: linear-gradient(to bottom, transparent, black 12px);
+}
+
+.team-reply-banner {
+  @apply pointer-events-auto mx-auto mt-2 flex w-[calc(100%_-_2*var(--chat-gutter))] max-w-[var(--chat-reading-width)] items-center gap-2.5 rounded-t-[16px] bg-surface-input py-1.5 pr-2 pl-4 text-ink-secondary;
+}
+
+.team-chat-page .team-reply-banner + .chat-input {
+  @apply mt-0 rounded-t-none;
+}
+
+/* One row: attach, text, then mention and send. */
+.team-chat-page .chat-input {
+  @apply grid min-h-12 items-end gap-x-1 gap-y-0 rounded-[16px] px-2 py-1.5;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+}
+
+.team-chat-page .chat-input > * {
+  @apply col-span-full;
+}
+
+.team-chat-page .chat-input > .composer-typing {
+  @apply col-span-1 col-start-2 row-start-2 self-center;
+}
+
+.team-chat-page .chat-input > .context-chips {
+  @apply row-start-1 px-1;
+}
+
+.team-chat-page .chat-input > .composer-toolbar {
+  @apply contents;
+}
+
+.team-chat-page .composer-toolbar > * {
+  @apply row-start-2;
+}
+
+.team-chat-page .composer-toolbar > .flex-1 {
+  @apply hidden;
+}
+
+.team-chat-page .context-picker-anchor {
+  @apply col-start-1;
+}
+
+.team-chat-page .chat-input textarea {
+  @apply min-h-6 w-full text-[14px] leading-6;
+}
+
+.team-chat-page .composer-mention-trigger {
+  @apply size-8.5 min-h-8.5 rounded-full p-0 text-ink-secondary;
+}
+
+.team-reply-banner strong {
+  @apply block truncate text-[11px] font-semibold text-ink-primary;
+}
+
+.team-reply-banner small {
+  @apply block truncate text-[11px];
+}
+
+.team-members-lane {
+  @apply bg-background;
+}
+
+.team-member:hover {
+  @apply bg-surface-hover;
+}
+
+.team-member-open {
+  @apply opacity-0;
+}
+
+.team-member:is(:hover, :focus-visible) .team-member-open {
+  @apply opacity-100;
+}
+
+.team-member-face .viber-avatar {
+  @apply size-10;
+}
+
+.team-chief-badge {
+  @apply inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-selected px-1.5 py-0.5 text-[10px] leading-none font-medium text-accent-amber;
+}
+
+.team-member-model {
+  @apply min-w-0 pl-[52px];
+}
+
+.team-member-model .select-trigger-chip {
+  @apply min-h-7 text-[12px] font-medium text-ink-secondary;
+}
+
+.team-member-dot {
+  @apply bg-ink-disabled;
+  box-shadow: 0 0 0 2px var(--background);
+}
+
+.team-member[data-state="working"] .team-member-dot {
+  @apply bg-accent-green;
+}
+
+.team-member[data-state="queued"] .team-member-dot {
+  @apply bg-accent-amber;
+}
+
+.team-member[data-state="attention"] .team-member-dot {
+  @apply bg-accent-red;
+}
+
+.team-member[data-state="working"] .team-member-status {
+  @apply text-accent-green;
+}
+
+.team-member[data-state="queued"] .team-member-status {
+  @apply text-accent-amber;
+}
+
+.team-member[data-state="attention"] .team-member-status {
+  @apply text-accent-red;
+}
+
+/* Composer mentions */
+
+.composer-mentions {
+  @apply bottom-[calc(100%_+_8px)] left-0 max-h-64 w-[min(320px,_calc(100vw_-_60px))] gap-0.5 rounded-[12px] bg-surface-elevated [box-shadow:0_8px_24px_var(--shadow)];
+}
+
+.composer-mention {
+  @apply flex w-full min-w-0 items-center rounded-lg border-0 bg-transparent px-2 py-1.5 text-foreground;
+}
+
+.composer-mention:hover,
+.composer-mention[aria-selected="true"] {
+  @apply bg-surface-selected;
+}
+
+.composer-mention strong {
+  color: var(--member-ink, inherit);
+}
+
+.composer-mention-icon {
+  @apply grid size-6 shrink-0 place-items-center;
+}
+
+.composer-mention-icon .viber-avatar {
+  @apply size-6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .team-message-highlight {
+    animation: none;
+  }
+
+  .team-message-actions {
+    @apply [transition:none];
+  }
+}

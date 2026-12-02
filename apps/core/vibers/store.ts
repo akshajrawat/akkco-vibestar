@@ -100,7 +100,7 @@ const freshContinuationPrompt = (
     instructions,
   );
 
-const threadConfiguration = (
+export const threadConfiguration = (
   execution: AgentExecution,
   instructions: string,
   legacyModel?: string,
@@ -767,10 +767,14 @@ export class ViberSessionStore {
         `SELECT 1 FROM viber_sessions s, json_each(s.threads) t
         WHERE s.id<>? AND t.key=? AND json_extract(t.value,'$.thread_id')=?
         UNION ALL
+        SELECT 1 FROM viber_team_threads WHERE provider=? AND thread_id=?
+        UNION ALL
         SELECT 1 FROM utility_runs
-        WHERE viber_session_id<>? AND json_extract(execution,'$.configuration.provider')=? AND conversation_id=?
+        WHERE viber_session_id IS NOT ? AND json_extract(execution,'$.configuration.provider')=? AND conversation_id=?
         LIMIT 1`,
         sessionId,
+        provider,
+        threadId,
         provider,
         threadId,
         sessionId,

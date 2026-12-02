@@ -1,12 +1,14 @@
 import { useCallback, useRef, useState, type MouseEvent, type Ref } from "react";
 import {
   Activity,
+  ChevronDown,
   CircleAlert,
   FolderGit2,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
+  PinOff,
   Plug,
-  Pencil,
   RefreshCw,
   SquarePen,
   Trash2,
@@ -19,7 +21,11 @@ import {
   type AgentProfile,
   type ViberMessagePreview,
 } from "../../core/vibers/contracts";
-import { ViberFace } from "../features/vibers/ViberFace";
+import type { TeamSummary } from "../../core/teams/contracts";
+import { TeamAvatar } from "../features/teams/TeamAvatar";
+import { teamMessagePreview } from "../features/teams/team-utils";
+import { ViberProfileAvatar } from "../features/vibers/ViberAvatar";
+import { VibestarLogo } from "../features/vibers/VibestarLogo";
 import type { Snapshot, WorkspaceTool } from "../lib/types";
 
 interface NavigationSidebarProps {
@@ -33,10 +39,16 @@ interface NavigationSidebarProps {
   createViber: () => void;
   selectViber: (profile: AgentProfile) => void;
   selectedViber?: string;
+  teams?: TeamSummary[];
+  teamsError?: string;
+  selectedTeam?: string;
+  selectTeam?: (team: TeamSummary) => void;
   openTool: (tool: WorkspaceTool) => void;
   toggleSidebar: () => void;
   pinnedIds?: string[];
-  onViberAction?: (action: "rename" | "edit" | "pin" | "delete", profile: AgentProfile) => void;
+  pinnedTeamIds?: string[];
+  onViberAction?: (action: "edit" | "pin" | "delete", profile: AgentProfile) => void;
+  onTeamAction?: (action: "edit" | "pin" | "delete", team: TeamSummary) => void;
   toggleRef?: Ref<HTMLButtonElement>;
   connection?: { issue?: string; busy: boolean; retry: () => Promise<void> };
 }
@@ -64,17 +76,50 @@ export const NavigationSidebar = ({
   createViber,
   selectViber,
   selectedViber,
+  teams = [],
+  teamsError = "",
+  selectedTeam,
+  selectTeam,
   openTool,
   toggleSidebar,
   toggleRef,
   pinnedIds = [],
+  pinnedTeamIds = [],
   onViberAction,
+  onTeamAction,
   connection,
 }: NavigationSidebarProps) => {
   const [search, setSearch] = useState("");
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number; opener: HTMLElement }>();
+
+  const [menu, setMenu] = useState<{
+    kind: "viber" | "team";
+    id: string;
+    x: number;
+    y: number;
+    opener: HTMLElement;
+  }>();
+
+  const [vibersCollapsed, setVibersCollapsed] = useState(
+    () => localStorage.getItem("vibestar.sidebar.vibersCollapsed") === "true",
+  );
+
+  const [teamsCollapsed, setTeamsCollapsed] = useState(
+    () => localStorage.getItem("vibestar.sidebar.teamsCollapsed") === "true",
+  );
+
   const focusOnExpand = useRef(false);
   const focusAfterPin = useRef<string>(null);
+
+  const toggleSection = (section: "vibers" | "teams") => {
+    const next = section === "vibers" ? !vibersCollapsed : !teamsCollapsed;
+    localStorage.setItem(`vibestar.sidebar.${section}Collapsed`, String(next));
+
+    if (section === "vibers") {
+      setVibersCollapsed(next);
+    } else {
+      setTeamsCollapsed(next);
+    }
+  };
 
   const searchInput = useCallback((input: HTMLInputElement | null) => {
     if (input && focusOnExpand.current) {
@@ -95,20 +140,35 @@ export const NavigationSidebar = ({
           `${profile.name} ${profile.description || ""}`.toLowerCase().includes(query),
         );
 
+  const visibleTeams =
+    collapsed || !query
+      ? teams
+      : teams.filter((team) =>
+          `${team.name} ${team.description || ""}`.toLowerCase().includes(query),
+        );
+
+  const vibersOpen = collapsed || !!query ? true : !vibersCollapsed;
+  const teamsOpen = collapsed || !!query ? true : !teamsCollapsed;
+
   const pinned = pinnedIds
     .map((id) => visibleProfiles.find((profile) => profile.id === id))
     .filter((profile) => profile !== undefined);
 
   const unpinned = visibleProfiles.filter((profile) => !pinnedIds.includes(profile.id));
+  const pinnedTeams = visibleTeams.filter((team) => pinnedTeamIds.includes(team.id));
+  const unpinnedTeams = visibleTeams.filter((team) => !pinnedTeamIds.includes(team.id));
+  const orderedTeams = [...pinnedTeams, ...unpinnedTeams];
   const menuProfile = profiles.find((profile) => profile.id === menu?.id);
+  const menuTeam = teams.find((team) => team.id === menu?.id);
+  const menuTarget = menu?.kind === "viber" ? menuProfile : menuTeam;
 
   const closeMenu = () => {
     setMenu(undefined);
     menu?.opener.focus();
   };
 
-  const openMenu = (event: MouseEvent<HTMLButtonElement>, id: string) => {
-    if (!onViberAction) {
+  const openMenu = (event: MouseEvent<HTMLButtonElement>, kind: "viber" | "team", id: string) => {
+    if (kind === "viber" ? !onViberAction : !onTeamAction) {
       return;
     }
 
@@ -116,9 +176,10 @@ export const NavigationSidebar = ({
     const bounds = event.currentTarget.getBoundingClientRect();
 
     setMenu({
+      kind,
       id,
-      x: Math.max(8, Math.min(window.innerWidth - 184, event.clientX || bounds.right)),
-      y: Math.max(8, Math.min(window.innerHeight - 148, event.clientY || bounds.top)),
+      x: Math.max(8, Math.min(window.innerWidth - 192, (event.clientX || bounds.right) + 6)),
+      y: Math.max(8, Math.min(window.innerHeight - 190, (event.clientY || bounds.top) + 6)),
       opener: event.currentTarget,
     });
   };
@@ -147,7 +208,7 @@ export const NavigationSidebar = ({
         }}
         aria-current={selectedViber === profile.id ? "page" : undefined}
         onClick={() => selectViber(profile)}
-        onContextMenu={(event) => openMenu(event, profile.id)}
+        onContextMenu={(event) => openMenu(event, "viber", profile.id)}
         aria-label={collapsed || pinnedTile ? `Chat with ${profile.name}` : undefined}
         title={
           pinnedTile
@@ -155,11 +216,52 @@ export const NavigationSidebar = ({
             : `Chat with ${profile.name}`
         }
       >
-        <ViberFace profile={profile} />
+        <ViberProfileAvatar profile={profile} />
         {pinnedTile && !collapsed && <strong className="w-full truncate">{profile.name}</strong>}
         {!collapsed && !pinnedTile && (
           <span className="sidebar-viber-details">
             <strong>{profile.name}</strong>
+            {date && Number.isFinite(date.getTime()) && (
+              <time dateTime={dateTime} title={date.toLocaleString()}>
+                {timestamp.format(date)}
+              </time>
+            )}
+            {preview && <small>{preview}</small>}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const renderTeam = (team: TeamSummary) => {
+    const dateTime = team.latest_message?.created_at ?? team.updated_at;
+    const date = dateTime ? new Date(dateTime) : null;
+    const pinned = pinnedTeamIds.includes(team.id);
+
+    const preview = team.latest_message
+      ? teamMessagePreview(team.latest_message.content)
+      : team.description || "No messages yet";
+
+    const timestamp = date?.toDateString() === today ? messageTime : messageDate;
+
+    return (
+      <button
+        type="button"
+        className="sidebar-viber sidebar-team"
+        key={team.id}
+        aria-current={selectedTeam === team.id ? "page" : undefined}
+        aria-label={collapsed ? `Team ${team.name}` : undefined}
+        title={collapsed ? `Team ${team.name}${preview ? ` · ${preview}` : ""}` : undefined}
+        onClick={() => selectTeam?.(team)}
+        onContextMenu={(event) => openMenu(event, "team", team.id)}
+      >
+        <TeamAvatar team={team} profiles={profiles} />
+        {!collapsed && (
+          <span className="sidebar-viber-details">
+            <strong className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate">{team.name}</span>
+              {pinned && <Pin size={11} className="shrink-0 text-ink-muted" aria-hidden="true" />}
+            </strong>
             {date && Number.isFinite(date.getTime()) && (
               <time dateTime={dateTime} title={date.toLocaleString()}>
                 {timestamp.format(date)}
@@ -182,7 +284,12 @@ export const NavigationSidebar = ({
       aria-label="Workspace navigation"
     >
       <div className="sidebar-brand-header flex items-center justify-between flex-[0_0_42px] pt-2 pb-1">
-        {!collapsed && <span className="sidebar-brand-title">Vibestar</span>}
+        {!collapsed && (
+          <span className="flex min-w-0 items-center gap-2">
+            <VibestarLogo className="size-7 shrink-0" />
+            <span className="sidebar-brand-title">Vibestar</span>
+          </span>
+        )}
         <button
           ref={toggleRef}
           type="button"
@@ -258,12 +365,13 @@ export const NavigationSidebar = ({
               <span className={collapsed ? "sr-only" : undefined}>{profilesError}</span>
             </p>
           )}
-          {visibleProfiles.length === 0 ? (
-            <p
-              className={collapsed ? "sr-only" : "px-3 py-6 text-ink-muted text-[12px] text-center"}
-            >
-              {query && !collapsed ? "No matching vibers" : "No vibers created yet"}
-            </p>
+
+          {collapsed ? (
+            <>
+              {pinned.map((profile) => renderProfile(profile, true))}
+              {unpinned.map((profile) => renderProfile(profile))}
+              {orderedTeams.map(renderTeam)}
+            </>
           ) : (
             <>
               {pinned.length > 0 && (
@@ -271,13 +379,73 @@ export const NavigationSidebar = ({
                   {pinned.map((profile) => renderProfile(profile, true))}
                 </div>
               )}
-              {unpinned.map((profile) => renderProfile(profile))}
+
+              <section className="sidebar-section" aria-label="Vibers">
+                <button
+                  type="button"
+                  className="sidebar-section-header"
+                  aria-expanded={vibersOpen}
+                  aria-controls="sidebar-vibers-list"
+                  onClick={() => toggleSection("vibers")}
+                >
+                  <span>Vibers</span>
+                  <ChevronDown
+                    size={14}
+                    aria-hidden="true"
+                    className={`ml-auto${vibersOpen ? "" : " transform-[-rotate(90deg)]"}`}
+                  />
+                </button>
+                <div id="sidebar-vibers-list" className="sidebar-section-list" hidden={!vibersOpen}>
+                  {visibleProfiles.length === 0 ? (
+                    <p className="px-3 py-4 text-ink-muted text-[12px] text-center">
+                      {query ? "No matching vibers" : "No vibers created yet"}
+                    </p>
+                  ) : (
+                    unpinned.map((profile) => renderProfile(profile))
+                  )}
+                </div>
+              </section>
+
+              {(teams.length > 0 || teamsError) && (
+                <section className="sidebar-section" aria-label="Teams">
+                  <button
+                    type="button"
+                    className="sidebar-section-header"
+                    aria-expanded={teamsOpen}
+                    aria-controls="sidebar-teams-list"
+                    onClick={() => toggleSection("teams")}
+                  >
+                    <span>Teams</span>
+                    <ChevronDown
+                      size={14}
+                      aria-hidden="true"
+                      className={`ml-auto${teamsOpen ? "" : " transform-[-rotate(90deg)]"}`}
+                    />
+                  </button>
+                  <div id="sidebar-teams-list" className="sidebar-section-list" hidden={!teamsOpen}>
+                    {teamsError && (
+                      <p role="alert" className="error" title={teamsError}>
+                        {teamsError}
+                      </p>
+                    )}
+                    {visibleTeams.length === 0 ? (
+                      query ? (
+                        <p className="px-3 py-4 text-ink-muted text-[12px] text-center">
+                          No matching teams
+                        </p>
+                      ) : null
+                    ) : (
+                      orderedTeams.map(renderTeam)
+                    )}
+                  </div>
+                </section>
+              )}
             </>
           )}
         </div>
       </div>
 
-      {menu && menuProfile && (
+      {menu && menuTarget && (
         <div
           className="fixed inset-0 z-30"
           onPointerDown={closeMenu}
@@ -289,7 +457,7 @@ export const NavigationSidebar = ({
           <div
             className="sidebar-viber-menu"
             role="group"
-            aria-label={`Actions for ${menuProfile.name}`}
+            aria-label={`Actions for ${menuTarget.name}`}
             style={{ left: menu.x, top: menu.y }}
             onPointerDown={(event) => event.stopPropagation()}
             onBlur={(event) => {
@@ -306,8 +474,15 @@ export const NavigationSidebar = ({
           >
             {(
               [
-                ["pin", pinnedIds.includes(menuProfile.id) ? "Unpin" : "Pin", null],
-                ["rename", "Rename", Pencil],
+                [
+                  "pin",
+                  (menu.kind === "viber" ? pinnedIds : pinnedTeamIds).includes(menu.id)
+                    ? "Unpin"
+                    : "Pin",
+                  (menu.kind === "viber" ? pinnedIds : pinnedTeamIds).includes(menu.id)
+                    ? PinOff
+                    : Pin,
+                ],
                 ["edit", "Edit", SquarePen],
                 ["delete", "Delete", Trash2],
               ] as const
@@ -317,17 +492,22 @@ export const NavigationSidebar = ({
                 key={action}
                 autoFocus={index === 0}
                 onClick={() => {
-                  if (action === "pin") {
-                    focusAfterPin.current = menuProfile.id;
+                  if (action === "pin" && menu.kind === "viber") {
+                    focusAfterPin.current = menu.id;
                     setMenu(undefined);
                   } else {
                     closeMenu();
                   }
 
-                  onViberAction?.(action, menuProfile);
+                  if (menu.kind === "viber" && menuProfile) {
+                    onViberAction?.(action, menuProfile);
+                  } else if (menu.kind === "team" && menuTeam) {
+                    onTeamAction?.(action, menuTeam);
+                  }
                 }}
               >
-                {Icon && <Icon size={14} aria-hidden="true" />} {label}
+                <Icon size={15} aria-hidden="true" />
+                {label}
               </button>
             ))}
           </div>

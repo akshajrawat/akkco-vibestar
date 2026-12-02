@@ -1,0 +1,151 @@
+.workspace-overlay.avatar-showcase-overlay[open] {
+  @apply overflow-hidden rounded-[22px] bg-[#12111c];
+}
+
+.avatar-showcase {
+  @apply min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-[#12111c] text-[#dcdcf6];
+  container-type: inline-size;
+}
+
+.avatar-showcase-content {
+  @apply mx-auto flex min-h-full max-w-[1640px] flex-col justify-center gap-[clamp(20px,2.1cqw,44px)] px-[clamp(16px,4.4cqw,72px)] py-[clamp(20px,2.4cqw,44px)];
+}
+
+.avatar-showcase-hero {
+  @apply grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center justify-items-center gap-x-4;
+}
+
+.avatar-showcase-mascot {
+  @apply relative row-span-2 w-[min(100%,21cqw,350px)];
+}
+
+.avatar-showcase-mascot .viber-avatar {
+  @apply w-full;
+}
+
+.avatar-showcase-sparks {
+  @apply absolute top-[1%] left-[-8%] w-[20%] overflow-visible;
+  fill: none;
+  stroke: #8a5cff;
+  stroke-width: 15;
+  stroke-linecap: round;
+}
+
+.avatar-showcase-sparks.right {
+  @apply right-[-13%] left-auto;
+  stroke: #ff8f3f;
+  transform: scaleX(-1);
+}
+
+.avatar-showcase-title {
+  @apply text-center;
+}
+
+.avatar-showcase-brand {
+  @apply m-0 flex items-center justify-center gap-3 text-[clamp(11px,1.55cqw,24px)] leading-none font-bold tracking-[0.26em] text-white;
+}
+
+.avatar-showcase-brand svg {
+  @apply size-[1.6em];
+  fill: currentColor;
+}
+
+.avatar-showcase h1 {
+  @apply mt-[0.14em] text-[clamp(44px,6.9cqw,112px)] leading-none font-extrabold tracking-[-0.025em] text-white;
+}
+
+.avatar-showcase h1 span {
+  @apply text-[#7d5cff];
+}
+
+.avatar-showcase-subtitle {
+  @apply mt-[1.2em] text-[clamp(10px,1.4cqw,20px)] leading-none font-medium tracking-[0.2em] text-[#a5a5d2] uppercase;
+}
+
+.avatar-showcase ul {
+  @apply m-0 flex list-none p-0;
+}
+
+.avatar-showcase-traits {
+  @apply flex-wrap justify-center gap-[clamp(6px,0.8cqw,14px)] self-start pt-[clamp(16px,2.2cqw,32px)];
+}
+
+.avatar-showcase-traits li {
+  @apply flex items-center gap-2 rounded-full border border-[#2b2840] bg-[#1a1828] px-[1.2em] py-[0.8em] text-[clamp(10px,0.95cqw,14px)] leading-none font-medium text-[#efeefe];
+}
+
+.avatar-showcase-traits svg {
+  @apply size-[1.2em] shrink-0;
+}
+
+.avatar-showcase-family {
+  @apply grid grid-cols-6 gap-[clamp(20px,4cqw,60px)];
+}
+
+.avatar-showcase-family .viber-avatar {
+  @apply w-full;
+}
+
+.avatar-showcase h2 {
+  @apply m-0 flex items-center gap-7 text-[clamp(11px,1.1cqw,17px)] font-medium tracking-[0.2em] text-[#d3d3ee] uppercase;
+}
+
+.avatar-showcase h2::before,
+.avatar-showcase h2::after {
+  @apply h-px flex-1 bg-linear-to-l from-[#2f2c47] to-transparent content-[''];
+}
+
+.avatar-showcase h2::after {
+  @apply bg-linear-to-r;
+}
+
+.avatar-showcase-system {
+  @apply grid grid-cols-3 gap-[clamp(12px,1.7cqw,28px)];
+}
+
+.avatar-showcase-system section {
+  @apply rounded-[20px] border border-[#2a2740] bg-[#191726] px-[clamp(14px,1.9cqw,30px)] py-[clamp(14px,1.4cqw,22px)];
+}
+
+.avatar-showcase h3 {
+  @apply mb-3 text-[clamp(10px,0.95cqw,14px)] font-medium tracking-[0.12em] text-[#d3d3ee] uppercase;
+}
+
+.avatar-showcase-system ul {
+  @apply items-center justify-between gap-2;
+}
+
+.avatar-showcase-system li {
+  @apply min-w-0 flex-[0_1_76px];
+}
+
+.avatar-showcase-system .avatar-glyph {
+  @apply h-[clamp(32px,3.4cqw,52px)] w-full;
+}
+
+@container (max-width: 700px) {
+  .avatar-showcase-hero {
+    @apply grid-cols-2 gap-y-6;
+  }
+
+  .avatar-showcase-title,
+  .avatar-showcase-traits {
+    @apply col-span-2;
+  }
+
+  .avatar-showcase-title {
+    @apply order-first;
+  }
+
+  .avatar-showcase-mascot {
+    @apply row-span-1 w-[34cqw];
+  }
+
+  .avatar-showcase-family {
+    @apply grid-cols-3;
+  }
+
+  .avatar-showcase-system {
+    @apply grid-cols-1;
+  }
+}

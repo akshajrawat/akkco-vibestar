@@ -32,6 +32,35 @@ await new Promise((resolve, reject) => {
   vite.on("exit", (code) => reject(new Error(`Vite exited ${code}`)));
 });
 
+const waitForDevServer = async () => {
+  const url = host.env.VIBESTAR_DEV_URL;
+  if (!url) {
+    return;
+  }
+
+  for (let attempt = 0; attempt < 40; attempt++) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(1000) });
+      if (response.ok) {
+        return;
+      }
+    } catch {
+      // Vite has announced its address but may not accept requests yet.
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+
+  throw new Error(`Vite did not respond at ${url}`);
+};
+
+try {
+  await waitForDevServer();
+} catch (error) {
+  vite.kill();
+  throw error;
+}
+
 let electron;
 let stopping = false;
 let restarting = false;
@@ -60,7 +89,14 @@ const stop = () => {
   watchers.abort();
   clearTimeout(timer);
   if (electron) {
+    const child = electron;
     void quitDesktop().catch((error) => process.stderr.write(`${error}\n`));
+
+    setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill();
+      }
+    }, 2000);
   }
 
   vite.kill();

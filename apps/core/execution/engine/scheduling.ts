@@ -117,10 +117,17 @@ export class EngineScheduling {
   trackActivity = (blocker: ActivityBlocker, stop: () => Promise<void>) => {
     this.assertAvailable();
     this.state.activities.set(blocker.id, { blocker, stop });
-    this.host.changed();
-    return () => {
-      this.state.activities.delete(blocker.id);
+    try {
       this.host.changed();
+    } catch (error) {
+      this.state.activities.delete(blocker.id);
+      throw error;
+    }
+
+    return () => {
+      if (this.state.activities.delete(blocker.id)) {
+        this.host.changed();
+      }
     };
   };
 

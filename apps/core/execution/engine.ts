@@ -22,6 +22,7 @@ import type { ProviderId } from "../domain";
 import { ViberSessions } from "./engine/viber-sessions";
 import { ViberStore } from "../vibers/store";
 import { Computers } from "../computers/service";
+import { TeamExecution } from "../teams/execution";
 import { ViberSchedules } from "../runtime/scheduler/schedules";
 
 export class Engine extends EventEmitter {
@@ -38,6 +39,8 @@ export class Engine extends EventEmitter {
   readonly repositoryIndex: RepositoryIndex;
 
   readonly viberSessions: ViberSessions;
+
+  readonly teams: TeamExecution;
 
   readonly vibers: ViberStore;
 
@@ -139,6 +142,13 @@ export class Engine extends EventEmitter {
 
     this.computers = new Computers(this);
 
+    this.teams = new TeamExecution(
+      this,
+      this.runner,
+      this.scheduling,
+      this.state.repositoryController.signal,
+    );
+
     this.schedules = new ViberSchedules(
       database,
       () => !this.state.closed && !this.state.maintenance,
@@ -199,6 +209,11 @@ export class Engine extends EventEmitter {
       );
 
       engine.db.recover();
+
+      await engine.teams.finishRemovals().catch((error: unknown) => {
+        console.error(`Could not finish removing a team workspace: ${String(error)}`);
+      });
+
       engine.memory.queueIndex();
       engine.schedules.start();
       return engine;
@@ -274,6 +289,7 @@ export class Engine extends EventEmitter {
 
         const closed = await Promise.allSettled([
           this.memory.close(),
+          this.teams.close(),
           this.schedules
             .close()
             .finally(this.viberSessions.userActions.close)

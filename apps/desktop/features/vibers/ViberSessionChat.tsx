@@ -15,7 +15,7 @@ import { Button } from "../../components/ui/button";
 import { Composer, composerContent } from "../chat/Composer";
 import { ChatSurface } from "../chat/ChatSurface";
 import { AgentTimeline } from "../chat/AgentTimeline";
-import { WorkLog } from "../chat/WorkLog";
+import { TypingBubble } from "../chat/TypingBubble";
 import { RunError } from "../chat/RunError";
 import { ViberModelPicker } from "./ViberModelPicker";
 import { ViberRecoveryDialog } from "./ViberRecoveryDialog";
@@ -315,26 +315,28 @@ const SessionChat = ({
     }
   };
 
-  const timeline = data ? (
-    <AgentTimeline
-      runs={data.runs}
-      events={data.events}
-      pendingLabel={
-        data.queued
-          ? "Waiting for an execution slot…"
-          : data.user_actions?.length
-            ? "Waiting for sign-in…"
-            : "Working…"
-      }
-      messages={
-        submitted && !data.messages.some(({ id }) => id === submitted.id)
-          ? [...data.messages, submitted]
-          : data.messages
-      }
-    />
-  ) : (
-    <p className="px-1.5 py-3 text-[12px] text-ink-muted">Opening conversation…</p>
-  );
+  const renderTimeline = (typing: boolean) =>
+    data ? (
+      <AgentTimeline
+        typing={typing}
+        runs={data.runs}
+        events={data.events}
+        pendingLabel={
+          data.queued
+            ? "Waiting for an execution slot…"
+            : data.user_actions?.length
+              ? "Waiting for sign-in…"
+              : "Working…"
+        }
+        messages={
+          submitted && !data.messages.some(({ id }) => id === submitted.id)
+            ? [...data.messages, submitted]
+            : data.messages
+        }
+      />
+    ) : (
+      <p className="px-1.5 py-3 text-[12px] text-ink-muted">Opening conversation…</p>
+    );
 
   return (
     <>
@@ -344,7 +346,7 @@ const SessionChat = ({
         conversation={
           <>
             {data && <ViberGreeting name={profile.name} />}
-            {timeline}
+            {renderTimeline(true)}
             {data?.user_actions?.map(({ id: actionId, hostname, initiating_hostname }) => {
               const scope = { session_id: sessionId, profile_id: profile.id, action_id: actionId };
 
@@ -383,7 +385,7 @@ const SessionChat = ({
             {(visibleError || composerInvalid) && (
               <RunError error={visibleError || composerInvalid!} />
             )}
-            {busy === "preparing" && <WorkLog pendingLabel="Preparing conversation…" />}
+            {busy === "preparing" && <TypingBubble label="Preparing conversation…" />}
           </>
         }
         actions={
@@ -434,7 +436,7 @@ const SessionChat = ({
         <ViberRecoveryDialog
           sessionId={sessionId}
           profileId={profile.id}
-          activity={timeline}
+          activity={renderTimeline(false)}
           cancel={() => setRecovery(undefined)}
           confirm={() => {
             setRecovery(undefined);
