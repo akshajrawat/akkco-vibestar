@@ -18,8 +18,9 @@ import {
 } from "../../vibers/contracts";
 import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
+import { parseLine } from "../providers/contracts";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
-import { providerTraits } from "../providers/registry";
+import { providerTraits, routineDiagnostic } from "../providers/registry";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
 
@@ -602,18 +603,31 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
   detail = (sessionId: string, profileId: string) => {
     const detail = this.store.detail(sessionId, profileId);
 
+    const runs = this.host.db.all(
+      "SELECT * FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
+      sessionId,
+    );
+
+    const diagnostics = new Map(runs.map((run) => [run.id, routineDiagnostic(run.provider)]));
+
+    // Turns saved before routine diagnostics were kept out of activity still hold them.
+    const events = this.host.db
+      .all<{ run_id: string; stream: string; data: string }>(
+        "SELECT e.*,NULL AS task_id FROM utility_events e JOIN utility_runs r ON r.id=e.run_id WHERE r.viber_session_id=? ORDER BY e.id",
+        sessionId,
+      )
+      .filter((event) => {
+        const routine = event.stream === "stderr" && diagnostics.get(event.run_id);
+        const stderr = routine && parseLine(event.data).stderr;
+        return !(routine && typeof stderr === "string" && routine(stderr));
+      });
+
     return {
       ...detail,
       user_actions: this.userActions.list(sessionId),
       queued: this.operations.isQueued(`viber:${sessionId}`),
-      runs: this.host.db.all(
-        "SELECT * FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
-        sessionId,
-      ),
-      events: this.host.db.all(
-        "SELECT e.*,NULL AS task_id FROM utility_events e JOIN utility_runs r ON r.id=e.run_id WHERE r.viber_session_id=? ORDER BY e.id",
-        sessionId,
-      ),
+      runs,
+      events,
     };
   };
 

@@ -1,4 +1,4 @@
-import type { ProviderId } from "../../domain";
+import { providerIds, type ProviderId } from "../../domain";
 import { AntigravityProvider } from "./antigravity/antigravity";
 import { CodexProvider } from "./codex/codex";
 import { OpenCodeProvider } from "./opencode/opencode";
@@ -21,6 +21,12 @@ export const createProvider = (provider: ProviderId = "codex"): AgentProvider =>
 
 export const providerTraits = (provider: ProviderId): ProviderTraits =>
   createProvider(provider).traits;
+
+/** Saved runs name their provider as a string, so unknown names classify nothing. */
+export const routineDiagnostic = (provider: unknown) =>
+  providerIds.includes(provider as ProviderId)
+    ? createProvider(provider as ProviderId).routineDiagnostic
+    : undefined;
 
 export const detectProviders = (cwd: string) =>
   Promise.all(

@@ -189,3 +189,29 @@ it("keeps partial reply text visible when a typing turn stops during a tool call
   expect(screen.getByText("Partial answer")).toBeTruthy();
   expect(screen.queryByText("npm test")).toBeNull();
 });
+
+it("keeps a streaming reply and the open activity as separate turn surfaces until the run ends", () => {
+  const reply = {
+    ...event,
+    id: 2,
+    kind: "message",
+    data: JSON.stringify({ text: "First line\n\nSecond line\n\n```\nlong code\n```" }),
+  };
+
+  const view = render(<AgentTimeline typing runs={[run]} events={[event, reply]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show activity" }));
+  const turn = view.container.querySelector(".agent-turn")!;
+  const replySurface = screen.getByText("Second line").closest(".message-event")!;
+  const bubble = turn.querySelector(".typing-bubble")!;
+
+  expect([...turn.children]).toEqual([replySurface, bubble]);
+  expect(bubble.contains(replySurface)).toBe(false);
+
+  view.rerender(
+    <AgentTimeline typing runs={[{ ...run, status: "cancelled" }]} events={[event, reply]} />,
+  );
+
+  expect(view.container.querySelector(".typing-bubble")).toBeNull();
+  expect(screen.getByText("Second line").closest(".message-event")).toBe(replySurface);
+  expect([...turn.children]).toEqual([replySurface]);
+});

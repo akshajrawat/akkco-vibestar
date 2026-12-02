@@ -16,6 +16,8 @@ sequenceDiagram
     Note over Chat: Reasoning stays in one disclosure across invisible usage updates<br/>Visible tool activity starts a new reasoning group
     Note over Chat: A live turn shows three bouncing dots<br/>Click to expand its activity, click again or outside to close
     Note over Chat: A streamed reply stays outside the typing bubble when an empty thought arrives
+    Note over Chat: The streamed reply and open activity stay spaced apart while streaming
+    Note over Chat: Routine provider startup output goes to logs, live and on reload<br/>Tool activity and provider errors stay visible
     Note over Chat: A finished turn keeps only the permanent reply
     User->>Chat: Switch to Antigravity and send
     Chat->>AGY: Negotiate ACP v1 initialize and create session
