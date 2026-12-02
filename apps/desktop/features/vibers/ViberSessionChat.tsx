@@ -22,8 +22,8 @@ import { ViberRecoveryDialog } from "./ViberRecoveryDialog";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
 import {
-  configurationError,
   modelAvailabilityError,
+  selectionError,
 } from "../../../core/execution/providers/contracts";
 
 type SessionDetail = ViberSessionDetail & {
@@ -129,11 +129,12 @@ const SessionChat = ({
   const provider = providers.find((provider) => provider.provider === selection.provider);
 
   const invalid = provider
-    ? modelAvailabilityError(provider, selection.model, settings?.disabled_models) ||
-      (!selection.model && !provider.models.some((model) => model.isDefault)
-        ? "Choose a model before sending a message."
-        : configurationError(provider, { ...profile.execution, ...selection }))
+    ? selectionError(provider, { ...profile.execution, ...selection }, settings?.disabled_models)
     : null;
+
+  // Continue reuses the saved selection, so only a model the user disabled blocks it here.
+  const continueBlocked =
+    !!provider && !!modelAvailabilityError(provider, selection.model, settings?.disabled_models);
 
   const visibleError =
     error && (!error.requestId || !data?.messages.some((message) => message.id === error.requestId))
@@ -155,7 +156,7 @@ const SessionChat = ({
       sending.current ||
       !data ||
       active ||
-      (invalid && !continueMessageId && !local) ||
+      (continueMessageId ? continueBlocked : invalid && !local) ||
       !content.trim() ||
       content.length > 32000
     ) {
@@ -400,6 +401,7 @@ const SessionChat = ({
             <Button
               variant="ghost"
               size="sm"
+              disabled={continueBlocked}
               onClick={() => void send(continueLabel, false, previousTurn.id)}
             >
               {continueLabel}

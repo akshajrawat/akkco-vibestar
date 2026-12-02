@@ -196,7 +196,10 @@ export const ProvidersPage = ({
         }
       />
       {error && (
-        <p className="error-box px-3 py-2 mx-0 my-2 text-[12px] whitespace-pre-wrap wrap-anywhere">
+        <p
+          className="error-box px-3 py-2 mx-0 my-2 text-[12px] whitespace-pre-wrap wrap-anywhere"
+          role="alert"
+        >
           {error}
         </p>
       )}

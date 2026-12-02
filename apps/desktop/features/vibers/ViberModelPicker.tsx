@@ -95,7 +95,8 @@ export const ViberModelPicker = ({
   const selectedProvider = reportedSelected && enabledCatalog(reportedSelected, disabledModels);
 
   const selectionIssue =
-    reportedSelected && modelAvailabilityError(reportedSelected, current.model, disabledModels);
+    reportedSelected?.connected &&
+    modelAvailabilityError(reportedSelected, current.model, disabledModels);
 
   const selectedGroups = groupModels(current.provider, selectedProvider?.models || []);
 
@@ -140,7 +141,9 @@ export const ViberModelPicker = ({
   if (sameProvider && current.model && !options.some((option) => option.value === value)) {
     options.push({
       value,
-      label: selectionIssue ? `${name} (disabled)` : name,
+      label: disabledModels[current.provider]?.includes(current.model)
+        ? `${name} (disabled)`
+        : name,
       icon: <ProviderIcon provider={current.provider} />,
       disabled: true,
     });

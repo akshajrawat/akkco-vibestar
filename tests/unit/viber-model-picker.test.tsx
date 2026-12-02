@@ -13,6 +13,7 @@ vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
     providers: [
       {
         provider: "codex",
+        connected: true,
         models: [
           { id: "gpt-6.1-sol", label: "GPT-6.1-Sol", supportedEfforts: ["low", "xhigh"] },
           { id: "gpt-6-luna", label: "GPT-6-Luna", supportedEfforts: ["low", "high"] },
@@ -21,6 +22,7 @@ vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
       },
       {
         provider: "antigravity",
+        connected: true,
         models: [
           {
             id: "gemini-3.8-flash-high",
@@ -45,6 +47,7 @@ vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
       },
       {
         provider: "opencode",
+        connected: true,
         models: [
           {
             id: "opencode-go/step-5",

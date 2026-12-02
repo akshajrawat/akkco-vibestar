@@ -13,10 +13,12 @@ vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
     providers: [
       {
         provider: "codex",
+        connected: true,
         models: [{ id: "persisted-model", supportedEfforts: ["low"] }],
       },
       {
         provider: "antigravity",
+        connected: true,
         models: [
           {
             id: "gemini-3.8-flash-medium",
@@ -109,6 +111,62 @@ it("allows a local context reset when the saved provider model is unavailable", 
       expect.objectContaining({ session_id: id, content: "/clear" }),
     ),
   );
+});
+
+it("keeps a chat whose model was disabled and blocks sending and Continue until a new choice", async () => {
+  const id = crypto.randomUUID();
+  const interruptedId = crypto.randomUUID();
+
+  rpc.mockImplementation(async (method: string) =>
+    method === "viber.session.detail"
+      ? {
+          ...stored,
+          session: { ...stored.session, id },
+          messages: [
+            ...stored.messages,
+            {
+              id: interruptedId,
+              role: "user",
+              content: "Interrupted question",
+              created_at: createdAt,
+              status: "interrupted",
+              error: "Execution interrupted",
+            },
+          ],
+        }
+      : {},
+  );
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+
+  render(
+    <ViberSessionChat
+      sessionId={id}
+      profile={viberProfile}
+      revision={0}
+      settings={{ ...defaultSettings, disabled_models: { codex: ["persisted-model"] } }}
+    />,
+  );
+
+  await screen.findByText("Previous answer");
+  expect(screen.getByText("Choose an enabled model before sending.")).toBeTruthy();
+  expect(screen.getByText(/All Codex models are disabled/)).toBeTruthy();
+
+  const draft = screen.getByRole("textbox", { name: `Message ${viberProfile.name}` });
+  fireEvent.change(draft, { target: { value: "Ordinary prompt" } });
+
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
+    true,
+  );
+
+  const resume = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Continue where you left off.",
+  });
+
+  expect(resume.disabled).toBe(true);
+  fireEvent.click(resume);
+  expect(rpc.mock.calls.filter(([method]) => method === "viber.session.send")).toHaveLength(0);
+  expect(screen.getByRole("combobox", { name: "Model" }).textContent).toMatch(/Persisted Model/);
 });
 
 it("restores the saved model and retries a send with the picker selection and no history replay", async () => {

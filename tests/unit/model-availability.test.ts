@@ -4,6 +4,7 @@ import { SettingsSchema, defaultSettings } from "../../apps/core/domain";
 import {
   enabledCatalog,
   modelAvailabilityError,
+  selectionError,
   type ProviderDetection,
 } from "../../apps/core/execution/providers/contracts";
 
@@ -75,4 +76,21 @@ it("keeps a disabled choice through a failed refresh and applies it when the mod
   const recovered = catalog("codex", ["sol", "luna"]);
   expect(enabledCatalog(recovered, disabled).models.map((m) => m.id)).toEqual(["sol"]);
   expect(modelAvailabilityError(recovered, "luna", disabled)).toMatch(/'luna' is disabled/);
+});
+
+it("asks to reconnect a disconnected provider before reporting a disabled or missing model", () => {
+  const config = { model: "luna", effort: "high", timeout_secs: 60 };
+  const disconnected = { ...catalog("codex", []), connected: false };
+
+  expect(selectionError(disconnected, config, { codex: ["luna"] })).toBe(
+    "Connect Codex in Settings → AI Providers to send messages.",
+  );
+
+  expect(selectionError({ ...disconnected, error: "Login expired" }, config)).toBe("Login expired");
+
+  expect(selectionError(catalog("codex", ["luna", "sol"]), config, { codex: ["luna"] })).toMatch(
+    /'luna' is disabled/,
+  );
+
+  expect(selectionError(catalog("codex", ["luna"]), config)).toBeNull();
 });

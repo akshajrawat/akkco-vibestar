@@ -127,6 +127,25 @@ export const modelAvailabilityError = (
   return null;
 };
 
+/** Why a chat cannot send with this selection, checked in the order the user can fix it. */
+export const selectionError = (
+  d: ProviderDetection,
+  config: StageConfig,
+  disabled: DisabledModels = {},
+) => {
+  if (!d.connected) {
+    const name = providerNames[d.provider as ProviderId] ?? d.provider;
+    return d.error || `Connect ${name} in Settings → AI Providers to send messages.`;
+  }
+
+  return (
+    modelAvailabilityError(d, config.model, disabled) ||
+    (!config.model && !d.models.some((m) => m.isDefault)
+      ? "Choose a model before sending a message."
+      : configurationError(d, config))
+  );
+};
+
 export const configurationError = (d: ProviderDetection, config: StageConfig) => {
   if (config.model && !d.models.some((m) => m.id === config.model)) {
     return `${d.provider} model '${config.model}' is not available from the official CLI. Refresh model discovery.`;
