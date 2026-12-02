@@ -44,8 +44,14 @@ sequenceDiagram
         OC-->>Chat: Replay saved messages during setup
         Note over Chat: Keep replay out of the new turn and its logs
     end
-    OC-->>Chat: Confirm the session and reported configuration
-    Chat->>OC: Dispatch only the new instruction
+    alt OpenCode confirms the session
+        OC-->>Chat: Confirm the session and reported configuration
+        Chat->>OC: Dispatch only the new instruction
+    else OpenCode rejected the saved export or the session is missing
+        Chat->>OC: Start a fresh session with Viber instructions, saved history and the new instruction
+    else The saved export could not be imported for another reason
+        Chat-->>User: Show the failure and keep the export for the next turn
+    end
     User->>Chat: Switch to Antigravity and resume
     alt Saved thread was confirmed through ACP
         Chat->>AGY: Resume saved ACP session ID

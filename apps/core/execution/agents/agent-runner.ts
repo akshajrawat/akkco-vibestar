@@ -809,8 +809,10 @@ export class AgentRunner {
       try {
         output = await run(invocation);
       } catch (error) {
+        // ACP rejects a missing session during setup, before any prompt is dispatched.
         if (
-          !confirmResume ||
+          resumeThreadId === null ||
+          (!confirmResume && !acpConversation) ||
           (!options.viberSession && !team) ||
           (!team && provider.traits.acp && !acpConversation) ||
           !(error instanceof AdeError) ||

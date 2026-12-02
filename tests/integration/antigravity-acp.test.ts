@@ -446,7 +446,7 @@ describe("Antigravity ACP Integration", () => {
 });
 
 it.each(["missing", "unavailable"])(
-  "saves interleaved text and handles a saved ACP session that is %s on Continue",
+  "saves interleaved text and handles a saved ACP session that is %s on Continue and Send",
   async (loadFailure) => {
     const directory = await mkdtemp(join(tmpdir(), "vibestar-acp-runner-"));
 
@@ -640,6 +640,16 @@ it.each(["missing", "unavailable"])(
             requests[3].runId,
           ),
         ).toEqual([{ input_tokens: null, output_tokens: 7 }]);
+
+        const missingThread = requests[3].runId;
+        await send("Ordinary follow-up");
+        await settled("completed");
+        expect(requests).toHaveLength(6);
+        expect(requests[4].conversation).toEqual({ threadId: missingThread, protocol: "acp" });
+        expect(requests[5].conversation).toEqual({ protocol: "acp" });
+        expect(requests[5].prompt).toContain("Original request to resume");
+        expect(requests[5].prompt).toContain("Ordinary follow-up");
+        expect(thread()?.thread_id).toBe(requests[5].runId);
       } else {
         await settled("failed");
         expect(requests).toHaveLength(3);
@@ -648,6 +658,11 @@ it.each(["missing", "unavailable"])(
         expect(
           engine.db.all("SELECT conversation_id FROM utility_runs WHERE id=?", requests[2].runId),
         ).toEqual([{ conversation_id: null }]);
+
+        await send("Ordinary follow-up", { acknowledge_uncertain: true });
+        await settled("failed");
+        expect(requests).toHaveLength(4);
+        expect(thread()?.thread_id).toBe(threadId);
       }
 
       expect(await log()).not.toMatch(/replayed history|"inputTokens":999/);

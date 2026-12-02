@@ -339,14 +339,32 @@ if (command === "session") {
     const ids = fs.existsSync(sessions) ? fs.readdirSync(sessions).map((name) => name.slice(0, -5)) : [];
     console.log(JSON.stringify(ids.map((id) => ({ id, directory: process.cwd() })), null, 2));
   } else if (action === "import") {
-    const session = JSON.parse(fs.readFileSync(target, "utf8"));
+    if (fs.existsSync(path.join(data, "store-unavailable"))) {
+      console.error("Error: Failed to import session: database is locked");
+      process.exit(1);
+    }
+    let session;
+    try {
+      session = JSON.parse(fs.readFileSync(target, "utf8"));
+    } catch {
+      console.error("SchemaError: Expected a valid JSON string");
+      process.exit(1);
+    }
+    if (typeof session.info?.id !== "string") {
+      console.error("Error: Failed to import session: Bad Request");
+      process.exit(1);
+    }
     write(session);
     console.log("Imported session: " + session.info.id);
   } else if (action === "export") {
     process.stdout.write(JSON.stringify(read(target), null, 2));
   }
 } else if (command === "turn") {
-  const [id, text] = args;
+  const [id, text, resume] = args;
+  if (resume && !fs.existsSync(file(id))) {
+    console.error("Session " + id + " not found");
+    process.exit(1);
+  }
   const session = fs.existsSync(file(id)) ? read(id) : { info: { id }, messages: [] };
   session.messages.push(text);
   write(session);
@@ -581,12 +599,12 @@ it("sets aside a saved OpenCode session that the CLI rejects instead of blocking
     const scope = createHash("sha256").update(task.id).digest("hex");
     const saved = join(engine.root, "state", "opencode", "workspaces", scope, "session");
 
-    const turn = async (id: string, text: string) => {
+    const turn = async (id: string, text: string, resume = false) => {
       const invocation = await sandboxInvocation(
         engine.root,
         engine.db,
         task,
-        { program: binary, args: ["turn", id, text] },
+        { program: binary, args: ["turn", id, text, ...(resume ? ["resume"] : [])] },
         true,
         undefined,
         "opencode",
@@ -596,19 +614,89 @@ it("sets aside a saved OpenCode session that the CLI rejects instead of blocking
     };
 
     expect((await turn("ses_first", "first")).code).toBe(0);
-    await writeFile(join(saved, "session.json"), "{ truncated");
 
-    const recovered = await turn("ses_second", "second");
-    expect(recovered.code, recovered.stderr).toBe(0);
-    expect(recovered.stderr).toContain("OpenCode rejected the saved session");
-    expect(JSON.parse(recovered.stdout)).toMatchObject({ messages: ["second"] });
-    expect(await readFile(join(saved, "session.json.rejected"), "utf8")).toBe("{ truncated");
-    expect((await readFile(join(saved, "session.id"), "utf8")).trim()).toBe("ses_second");
+    for (const [invalid, fresh] of [
+      ["{ truncated", "ses_second"],
+      ["{}", "ses_third"],
+    ]) {
+      await writeFile(join(saved, "session.json"), invalid);
 
-    const next = await turn("ses_second", "third");
-    expect(next.code, next.stderr).toBe(0);
-    expect(next.stderr).not.toContain("rejected");
-    expect(JSON.parse(next.stdout)).toMatchObject({ messages: ["second", "third"] });
+      const missing = await turn("ses_first", "resume", true);
+      expect(missing.code).not.toBe(0);
+      expect(missing.stderr).toContain("OpenCode rejected the saved session");
+      expect(missing.stderr).toContain("Session ses_first not found");
+      expect(await readFile(join(saved, "session.json.rejected"), "utf8")).toBe(invalid);
+
+      const recovered = await turn(fresh, "fresh");
+      expect(recovered.code, recovered.stderr).toBe(0);
+      expect(recovered.stderr).not.toContain("rejected");
+      expect(JSON.parse(recovered.stdout)).toMatchObject({ messages: ["fresh"] });
+      expect((await readFile(join(saved, "session.id"), "utf8")).trim()).toBe(fresh);
+
+      const next = await turn(fresh, "next", true);
+      expect(next.code, next.stderr).toBe(0);
+      expect(JSON.parse(next.stdout)).toMatchObject({ messages: ["fresh", "next"] });
+    }
+  } finally {
+    await engine.close();
+    fixture.home = "";
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps a saved OpenCode session when its import fails for another reason", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-import-"));
+  fixture.home = join(dir, "home");
+  const data = join(fixture.home, ".local", "share", "opencode");
+  for (const path of [
+    data,
+    join(fixture.home, ".config", "opencode"),
+    join(fixture.home, ".cache", "opencode"),
+    join(fixture.home, ".local", "state", "opencode"),
+  ]) {
+    await mkdir(path, { recursive: true });
+  }
+
+  await writeFile(join(data, "credential"), "login");
+  const binary = await installFakeOpenCode(fixture.home);
+  const engine = await createFixtureEngine(join(dir, "data"));
+
+  try {
+    const { repo } = await fixtureRepository(engine, dir);
+    const task = await prepareFixtureTask(engine, repo, "opencode-import");
+    const scope = createHash("sha256").update(task.id).digest("hex");
+    const saved = join(engine.root, "state", "opencode", "workspaces", scope, "session");
+
+    const turn = async (id: string, text: string, resume = false) => {
+      const invocation = await sandboxInvocation(
+        engine.root,
+        engine.db,
+        task,
+        { program: binary, args: ["turn", id, text, ...(resume ? ["resume"] : [])] },
+        true,
+        undefined,
+        "opencode",
+      );
+
+      return execute({ ...invocation, cwd: task.worktree_path });
+    };
+
+    expect((await turn("ses_first", "first")).code).toBe(0);
+    const export_ = await readFile(join(saved, "session.json"), "utf8");
+    await writeFile(join(data, "store-unavailable"), "");
+
+    const blocked = await turn("ses_first", "blocked", true);
+    expect(blocked.code).not.toBe(0);
+    expect(blocked.stderr).toContain("database is locked");
+    expect(blocked.stderr).toContain("OpenCode could not import the saved session");
+    expect(blocked.stderr).not.toContain("rejected");
+    expect(await readFile(join(saved, "session.json"), "utf8")).toBe(export_);
+    expect((await readFile(join(saved, "session.id"), "utf8")).trim()).toBe("ses_first");
+
+    await rm(join(data, "store-unavailable"));
+    const resumed = await turn("ses_first", "again", true);
+    expect(resumed.code, resumed.stderr).toBe(0);
+    expect(JSON.parse(resumed.stdout)).toMatchObject({ messages: ["first", "again"] });
   } finally {
     await engine.close();
     fixture.home = "";
