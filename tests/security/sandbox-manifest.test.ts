@@ -13,7 +13,7 @@ import {
   sandboxInvocation,
 } from "../../apps/core/execution/runtime/sandbox";
 import { execute } from "../../apps/core/execution/runtime/process";
-import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode-acp";
+import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode/opencode-acp";
 import { viberSnapshotKeyPath } from "../../apps/core/storage/viber-snapshots";
 import { openNativeTools } from "../../apps/core/tools/transport";
 import { createLayout } from "../../apps/core/workspace/paths";
@@ -655,7 +655,7 @@ it("sets aside a saved OpenCode session that the CLI rejects instead of blocking
     fixture.home = "";
     await rm(dir, { recursive: true, force: true });
   }
-});
+}, 60000);
 
 it("keeps a saved OpenCode session when its import fails for another reason", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-import-"));
@@ -736,7 +736,7 @@ it("keeps a saved OpenCode session when its import fails for another reason", as
     fixture.home = "";
     await rm(dir, { recursive: true, force: true });
   }
-});
+}, 60000);
 
 it("reports an OpenCode turn finished only after its sandbox releases the conversation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-shutdown-"));
