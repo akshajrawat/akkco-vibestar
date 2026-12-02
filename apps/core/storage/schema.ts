@@ -288,19 +288,21 @@ const rollbackSelection = JSON.stringify({
   effort: "high",
 });
 
+// Only an older core writes a dispatchable legacy selection, which abandons the OpenCode choice.
 const legacySelectionTrigger = `
 CREATE TRIGGER viber_legacy_selection AFTER UPDATE OF selection ON viber_sessions
+WHEN json_extract(NEW.selection,'$.model') IS NOT '${openCodeRollbackModel}'
 BEGIN
   UPDATE viber_sessions SET opencode_selection=NULL, opencode_active_thread=NULL WHERE id=NEW.id;
 END;
 `;
 
-// Records written before the rollback model existed carried a dispatchable CLI default.
+// Earlier builds left a dispatchable legacy selection beside an OpenCode choice.
 export const openCodeRollbackRepair = `
 DROP TRIGGER IF EXISTS viber_legacy_selection;
 UPDATE viber_sessions SET selection='${rollbackSelection}'
 WHERE opencode_selection IS NOT NULL
-  AND json_extract(selection,'$.provider')='codex' AND json_extract(selection,'$.model')='';
+  AND json_extract(selection,'$.model') IS NOT '${openCodeRollbackModel}';
 UPDATE agent_profile_revisions
 SET data=json_set(data,'$.execution.model','${openCodeRollbackModel}')
 WHERE json_extract(data,'$.execution.provider')='codex' AND json_extract(data,'$.execution.model')=''
@@ -308,6 +310,28 @@ WHERE json_extract(data,'$.execution.provider')='codex' AND json_extract(data,'$
     WHERE o.profile_id=agent_profile_revisions.profile_id
       AND o.revision=agent_profile_revisions.revision);
 ${legacySelectionTrigger}`;
+
+// An older core interrupts OpenCode turns without marking their thread. Keep a thread
+// uncertain while its latest OpenCode turn ended with possible effects.
+export const openCodeThreadReconciliation = `
+UPDATE viber_sessions SET
+  opencode_thread=json_set(opencode_thread,'$.status','uncertain'),
+  opencode_active_thread=CASE
+    WHEN json_extract(opencode_active_thread,'$.thread_id')=json_extract(opencode_thread,'$.thread_id')
+    THEN json_set(opencode_active_thread,'$.status','uncertain') ELSE opencode_active_thread END
+WHERE json_extract(opencode_thread,'$.status')='ready' AND EXISTS(
+  SELECT 1 FROM viber_messages m JOIN utility_runs r ON r.id=m.run_id
+  WHERE m.session_id=viber_sessions.id
+    AND m.status IN ('interrupted','failed','cancelled') AND m.effects<>'none'
+    AND r.provider='opencode'
+    AND COALESCE(r.conversation_id,json_extract(r.execution,'$.resumeThreadId'))
+      =json_extract(viber_sessions.opencode_thread,'$.thread_id')
+    AND NOT EXISTS(
+      SELECT 1 FROM viber_messages later JOIN utility_runs lr ON lr.id=later.run_id
+      WHERE later.session_id=m.session_id AND later.rowid>m.rowid AND later.status='completed'
+        AND lr.provider='opencode'
+        AND lr.conversation_id=json_extract(viber_sessions.opencode_thread,'$.thread_id')));
+`;
 
 export const openCodeCompatibilitySchema = `
 CREATE TABLE IF NOT EXISTS viber_opencode_profiles(

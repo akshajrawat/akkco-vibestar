@@ -747,8 +747,12 @@ sessions() {
   "$opencode" session list --standalone --format json </dev/null >/tmp/vibestar-session-list
   sed -n 's/^ *"id": "\\(ses_[A-Za-z0-9_-]*\\)",\\{0,1\\}$/\\1/p' /tmp/vibestar-session-list
 }
-if [ -s "$store/session.json" ]; then
-  "$opencode" session import "$store/session.json" --standalone </dev/null >&2
+# A rejected export is set aside, so resume fails as a missing session and recovers with a new thread.
+if [ -s "$store/session.json" ] &&
+  ! "$opencode" session import "$store/session.json" --standalone </dev/null >&2; then
+  echo "OpenCode rejected the saved session. It was set aside as session.json.rejected." >&2
+  mv -f "$store/session.json" "$store/session.json.rejected"
+  rm -f "$store/session.id"
 fi
 sessions >/tmp/vibestar-sessions-before
 trap : HUP INT TERM

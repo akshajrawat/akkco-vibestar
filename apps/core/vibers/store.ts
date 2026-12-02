@@ -352,8 +352,10 @@ export class ViberSessionStore {
     selection: z.infer<typeof ConversationSelectionSchema>,
   ) => {
     if (selection.provider === "opencode") {
+      // Older cores see a selection they refuse to dispatch instead of the previous provider.
       this.db.run(
-        "UPDATE viber_sessions SET opencode_selection=? WHERE id=?",
+        "UPDATE viber_sessions SET selection=?,opencode_selection=? WHERE id=?",
+        JSON.stringify(rollbackSelection),
         JSON.stringify(selection),
         sessionId,
       );

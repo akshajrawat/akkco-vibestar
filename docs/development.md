@@ -44,13 +44,21 @@ meson compile -C build
 install -D build/bwrap "$HOME/.local/bin/bwrap"
 ```
 
-Confirm that the `bwrap` on `PATH` accepts both overlay options:
+Confirm that the `bwrap` on `PATH` accepts both overlay options and can create a sandbox
+with an overlay of your home, where OpenCode keeps its state:
 
 ```bash
 bwrap --version &&
   bwrap --help | grep -F -- '--overlay-src' &&
-  bwrap --help | grep -F -- '--tmp-overlay'
+  bwrap --help | grep -F -- '--tmp-overlay' &&
+  bwrap --unshare-pid --ro-bind / / --overlay-src "$HOME" --tmp-overlay /mnt true
 ```
+
+On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces by default, and
+the packaged Bubblewrap profile applies only to `/usr/bin/bwrap`. A self-built binary in
+`~/.local/bin` then fails the last command with `setting up uid map: Permission denied`.
+Add an AppArmor profile that grants `userns` to the installed path, or install the binary
+at a path an existing profile covers. WSL2 does not apply this restriction by default.
 
 The live smoke is opt-in and sends real prompts. Run it against a dedicated OpenCode home
 so its test conversations stay out of your normal OpenCode store. Sign in there once,

@@ -558,6 +558,64 @@ it("restores only the conversation's OpenCode session over the current host logi
   }
 }, 60000);
 
+it("sets aside a saved OpenCode session that the CLI rejects instead of blocking the conversation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-rejected-"));
+  fixture.home = join(dir, "home");
+  const data = join(fixture.home, ".local", "share", "opencode");
+  for (const path of [
+    data,
+    join(fixture.home, ".config", "opencode"),
+    join(fixture.home, ".cache", "opencode"),
+    join(fixture.home, ".local", "state", "opencode"),
+  ]) {
+    await mkdir(path, { recursive: true });
+  }
+
+  await writeFile(join(data, "credential"), "login");
+  const binary = await installFakeOpenCode(fixture.home);
+  const engine = await createFixtureEngine(join(dir, "data"));
+
+  try {
+    const { repo } = await fixtureRepository(engine, dir);
+    const task = await prepareFixtureTask(engine, repo, "opencode-rejected");
+    const scope = createHash("sha256").update(task.id).digest("hex");
+    const saved = join(engine.root, "state", "opencode", "workspaces", scope, "session");
+
+    const turn = async (id: string, text: string) => {
+      const invocation = await sandboxInvocation(
+        engine.root,
+        engine.db,
+        task,
+        { program: binary, args: ["turn", id, text] },
+        true,
+        undefined,
+        "opencode",
+      );
+
+      return execute({ ...invocation, cwd: task.worktree_path });
+    };
+
+    expect((await turn("ses_first", "first")).code).toBe(0);
+    await writeFile(join(saved, "session.json"), "{ truncated");
+
+    const recovered = await turn("ses_second", "second");
+    expect(recovered.code, recovered.stderr).toBe(0);
+    expect(recovered.stderr).toContain("OpenCode rejected the saved session");
+    expect(JSON.parse(recovered.stdout)).toMatchObject({ messages: ["second"] });
+    expect(await readFile(join(saved, "session.json.rejected"), "utf8")).toBe("{ truncated");
+    expect((await readFile(join(saved, "session.id"), "utf8")).trim()).toBe("ses_second");
+
+    const next = await turn("ses_second", "third");
+    expect(next.code, next.stderr).toBe(0);
+    expect(next.stderr).not.toContain("rejected");
+    expect(JSON.parse(next.stdout)).toMatchObject({ messages: ["second", "third"] });
+  } finally {
+    await engine.close();
+    fixture.home = "";
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it("reports an OpenCode turn finished only after its sandbox releases the conversation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-shutdown-"));
   fixture.home = join(dir, "home");

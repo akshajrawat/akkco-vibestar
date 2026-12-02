@@ -12,6 +12,7 @@ import {
   type ProviderDetection,
 } from "../../apps/core/execution/providers/contracts";
 import { openCodeRollbackModel } from "../../apps/core/storage/schema";
+import { threadConfiguration } from "../../apps/core/vibers/store";
 import { testProfileIds } from "../helpers/viber-fixtures";
 
 let root: string | undefined;
@@ -235,10 +236,19 @@ it("keeps the legacy session and profile records readable alongside OpenCode sta
 
     expect(engine.db.all("PRAGMA foreign_key_check")).toEqual([]);
 
-    // The prior core writes only the legacy selection on a new turn.
+    // Re-saving the refused selection keeps the OpenCode choice.
     engine.db.run(
       "UPDATE viber_sessions SET selection=? WHERE id=?",
       legacy!.selection,
+      session.id,
+    );
+
+    expect(store.session(session.id, profile.id).selection.provider).toBe("opencode");
+
+    // An explicit provider choice in the prior core abandons it.
+    engine.db.run(
+      "UPDATE viber_sessions SET selection=? WHERE id=?",
+      JSON.stringify({ provider: "codex", model: "next-model", effort: "high" }),
       session.id,
     );
 
@@ -298,6 +308,143 @@ it("repairs rollback records that an earlier OpenCode build left dispatchable", 
         "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='viber_legacy_selection'",
       ),
     ).toHaveLength(1);
+  } finally {
+    await engine.close();
+  }
+});
+
+it("keeps rollback sends off the previous provider and interrupted OpenCode threads uncertain", async () => {
+  root = await mkdtemp(join(tmpdir(), "vibestar-opencode-switch-"));
+  let engine = await createFixtureEngine(join(root, "data"));
+  const opencode = { provider: "opencode", model: "opencode-go/test", effort: "high" } as const;
+
+  const legacy = () =>
+    JSON.parse(
+      engine.db.all<{ selection: string }>(
+        "SELECT selection FROM viber_sessions WHERE id=?",
+        id,
+      )[0]!.selection,
+    );
+
+  const session = engine.viberSessions.store.create({
+    request_id: randomUUID(),
+    profile_id: testProfileIds.implementer,
+    selection: { provider: "codex", model: "next-model", effort: "high" },
+  });
+
+  const id = session.id;
+  const scope = { session_id: id, profile_id: session.profile_id };
+
+  // Switching an existing Codex chat to OpenCode leaves older cores nothing they can dispatch.
+  const captured = engine.viberSessions.store.capture({
+    ...scope,
+    request_id: randomUUID(),
+    content: "Resume the OpenCode thread",
+    history_ids: [],
+    selection: opencode,
+  });
+
+  expect(legacy()).toEqual({ provider: "codex", model: openCodeRollbackModel, effort: "high" });
+  expect(engine.viberSessions.store.session(id, session.profile_id).selection).toEqual(opencode);
+
+  const profile = engine.viberSessions.store.profiles.profile(session.profile_id);
+
+  const ready = {
+    thread_id: "ses_resumed",
+    provider: "opencode",
+    protocol: "acp",
+    model: opencode.model,
+    configuration: threadConfiguration(
+      { ...profile.execution, ...opencode, output: "conversation" },
+      profile.instructions,
+    ),
+    status: "ready",
+  };
+
+  // An older core interrupted this resumed turn before OpenCode confirmed its identity.
+  const runId = randomUUID();
+
+  engine.db.run(
+    `INSERT INTO utility_runs(id,stage,provider,model,effort,prompt,status,started_at,purpose,viber_session_id,viber_message_id,execution)
+     VALUES(?,0,'opencode',?,'high','','interrupted',?,'viber',?,?,?)`,
+    runId,
+    opencode.model,
+    new Date().toISOString(),
+    id,
+    captured.request.request_id,
+    JSON.stringify({ configuration: opencode, resumeThreadId: ready.thread_id }),
+  );
+
+  engine.db.run(
+    "UPDATE viber_messages SET run_id=?,effects='possible',status='interrupted' WHERE id=?",
+    runId,
+    captured.request.request_id,
+  );
+
+  engine.db.run(
+    "UPDATE viber_sessions SET opencode_thread=?,opencode_active_thread=? WHERE id=?",
+    JSON.stringify(ready),
+    JSON.stringify(ready),
+    id,
+  );
+
+  await engine.close();
+  engine = await createFixtureEngine(join(root, "data"));
+
+  try {
+    const upgraded = engine.viberSessions.store.session(id, session.profile_id);
+    expect(upgraded.thread).toMatchObject({ thread_id: ready.thread_id, status: "uncertain" });
+    expect(upgraded.threads.opencode).toMatchObject({ status: "uncertain" });
+
+    // A later completed turn on the same thread settles it; reconciliation leaves it ready.
+    const completedRun = randomUUID();
+
+    engine.db.run(
+      "INSERT INTO viber_messages(id,session_id,role,content,status,created_at,effects) VALUES(?,?,'user','Again','completed',?,'possible')",
+      completedRun,
+      id,
+      new Date().toISOString(),
+    );
+
+    engine.db.run(
+      `INSERT INTO utility_runs(id,stage,provider,model,effort,prompt,status,started_at,purpose,viber_session_id,viber_message_id,conversation_id)
+       VALUES(?,0,'opencode',?,'high','','completed',?,'viber',?,?,?)`,
+      completedRun,
+      opencode.model,
+      new Date().toISOString(),
+      id,
+      completedRun,
+      ready.thread_id,
+    );
+
+    engine.db.run("UPDATE viber_messages SET run_id=? WHERE id=?", completedRun, completedRun);
+
+    engine.db.run(
+      "UPDATE viber_sessions SET opencode_thread=?,opencode_active_thread=? WHERE id=?",
+      JSON.stringify(ready),
+      JSON.stringify(ready),
+      id,
+    );
+  } finally {
+    await engine.close();
+  }
+
+  engine = await createFixtureEngine(join(root, "data"));
+  try {
+    expect(
+      engine.viberSessions.store.session(id, session.profile_id).threads.opencode,
+    ).toMatchObject({ status: "ready" });
+
+    // Choosing a legacy provider in an older core still abandons the OpenCode choice.
+    engine.db.run(
+      "UPDATE viber_sessions SET selection=? WHERE id=?",
+      JSON.stringify({ provider: "codex", model: "next-model", effort: "high" }),
+      id,
+    );
+
+    expect(engine.viberSessions.store.session(id, session.profile_id).selection.provider).toBe(
+      "codex",
+    );
   } finally {
     await engine.close();
   }

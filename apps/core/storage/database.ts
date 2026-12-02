@@ -4,6 +4,7 @@ import {
   openCodeCompatibilitySchema,
   openCodeRollbackRepair,
   openCodeSessionMigration,
+  openCodeThreadReconciliation,
   schemaVersion,
   sharedComputerSchema,
   viberSchedulesSchema,
@@ -477,6 +478,8 @@ export class Database {
         } else {
           this.connection.exec(openCodeRollbackRepair);
         }
+
+        this.connection.exec(openCodeThreadReconciliation);
       });
 
       this.records.initialize();

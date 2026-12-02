@@ -49,7 +49,7 @@ Credentials and unrelated sessions never enter that directory. Each directory ad
 one sandbox at a time and is released only after that sandbox has fully shut down.
 Other conversations run concurrently. Runs without either scope keep nothing. The
 session directory is always the private workspace, and Shared Computer files are
-attached only on turns that are granted them. Discovery sends no prompts. Live
+attached only on turns that are granted them. Code running inside an OpenCode sandbox can still read the mounted host OpenCode directories, including unrelated sessions, because OpenCode needs that store for its credentials. Vibestar cannot narrow those reads until OpenCode keeps credentials apart from history. Discovery sends no prompts. Live
 provider directories must resolve outside Vibestar’s managed data root.
 
 OpenCode supports plain reminders. Detached instruction schedules are blocked
