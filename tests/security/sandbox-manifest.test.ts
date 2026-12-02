@@ -843,3 +843,26 @@ exit 7
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("stops OpenCode probe preparation at the detection deadline", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-stall-"));
+  const bin = join(dir, "bin");
+  await mkdir(bin);
+  // A lookup that never answers, such as one blocked on an unresponsive filesystem.
+  await writeFile(join(bin, "which"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o700 });
+
+  try {
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    const started = Date.now();
+
+    await expect(openCodeProbeInvocation(dir, ["--version"], started + 500)).rejects.toMatchObject({
+      kind: "timeout",
+    });
+
+    // The interrupted lookup is reaped within the runner's kill grace period.
+    expect(Date.now() - started).toBeLessThan(5000);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
