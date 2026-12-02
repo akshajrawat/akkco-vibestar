@@ -1,9 +1,12 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
+import { sharedCommandUrl, sharedServicesMount } from "../../apps/core/computers/contracts";
 import { ClaudeProvider } from "../../apps/core/execution/providers/claude";
 import { claudeEvents } from "../../apps/core/execution/providers/claude-worker";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
@@ -31,7 +34,7 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
         requests.push(request);
         const session_id = request.conversation?.threadId ?? request.runId;
         const frames = [{ type: "session", session_id, model: "next-model" }];
-        const edit = request.prompt.endsWith("apply edit and stop");
+        const edit = request.prompt.includes("apply edit and stop");
         const hold = edit || request.prompt.endsWith("hold this turn");
         const fail = request.prompt.includes("fail this turn");
         if (fail) {
@@ -54,6 +57,13 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
           } as Parameters<typeof observe>[0]);
         }
 
+        const writeScript =
+          "test ! -e /tmp/vibestar-claude && test ! -S /mnt/vibestar-tool/tool.sock" +
+          (request.sharedComputer
+            ? ` && curl -fsS --noproxy '*' --unix-socket ${sharedServicesMount} --data-binary 'scrot desktop.png' ${sharedCommandUrl}`
+            : "") +
+          " && printf 'edited once\\n' >> claude-stop.txt";
+
         const code = `
         for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame));
         if (${hold}) {
@@ -61,9 +71,25 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
             console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
           }
           if (${edit}) {
-            require("node:fs").appendFileSync("claude-stop.txt", "edited once\\n");
+            const request = require("node:http").request(
+              { socketPath: "/mnt/vibestar-tool/tool.sock", method: "POST", path: "/" },
+              response => {
+                let text = "";
+                response.on("data", chunk => text += chunk);
+                response.on("end", () => {
+                  const reply = JSON.parse(text);
+                  if (!reply.ok || reply.result.code !== 0) {
+                    console.error(text);
+                    process.exit(1);
+                  }
+                  setInterval(() => {}, 1000);
+                });
+              },
+            );
+            request.end(JSON.stringify({ name: "run_shell", arguments: { script: ${JSON.stringify(writeScript)} } }));
+          } else {
+            setInterval(() => {}, 1000);
           }
-          setInterval(() => {}, 1000);
         } else if (!${fail}) {
           console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
           console.log(JSON.stringify({ type: "complete", summary: "Acknowledged" }));
@@ -95,6 +121,18 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
 
   let engine: Engine = await openEngine();
   let rpc = new Rpc(engine);
+  const desktopCommands: string[] = [];
+
+  const desktop = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) {
+      chunks.push(chunk);
+    }
+
+    desktopCommands.push(`${request.method} ${request.url} ${Buffer.concat(chunks).toString()}`);
+    response.end("Desktop command accepted");
+  });
+
   try {
     const codex = { provider: "codex", model: "next-model", effort: "high" };
     const claude = { ...codex, provider: "claude" };
@@ -109,7 +147,12 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     const scope = { profile_id, session_id: session.id };
     const detail = () => rpc.call("viber.session.detail", scope) as Promise<ViberSessionDetail>;
 
-    const send = async (content: string, selection?: typeof claude, previous?: string) => {
+    const send = async (
+      content: string,
+      selection?: typeof claude,
+      previous?: string,
+      shared = false,
+    ) => {
       const request_id = randomUUID();
 
       await rpc.call("viber.session.send", {
@@ -119,6 +162,7 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
         history_ids: [],
         selection,
         acknowledge_uncertain: true,
+        ...(shared ? { shared_computer: true } : {}),
         ...(previous ? { continue_message_id: previous } : {}),
       });
 
@@ -172,8 +216,20 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     expect((await detail()).session.threads.claude.thread_id).toBe(native);
 
     const inspect = () => rpc.call("viber.session.inspect", { ...scope, path: "claude-stop.txt" });
-    const stoppedClaude = await send("apply edit and stop");
+    const files = join(root, "shared-computer", "files");
+    const socket = join(root, "desktop.sock");
+    await mkdir(files, { recursive: true });
+    desktop.listen(socket);
+    await once(desktop, "listening");
+    engine.db.saveSettings({ ...engine.db.settings(), allow_viber_communication: true });
+
+    vi.spyOn(engine.computers, "withTurn").mockImplementation((_readOnly, _signal, run) =>
+      run({ files, socket }),
+    );
+
+    const stoppedClaude = await send("apply edit and stop", undefined, undefined, true);
     await expect.poll(() => inspect().catch(() => null)).toMatchObject({ text: "edited once\n" });
+    expect(desktopCommands).toEqual(["POST /exec scrot desktop.png"]);
     await expect.poll(async () => (await detail()).session.thread?.status).toBe("uncertain");
     await rpc.call("viber.session.cancel", scope);
     await status(stoppedClaude).toBe("cancelled");
@@ -220,6 +276,12 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
       },
     ]);
   } finally {
+    if (desktop.listening) {
+      const closed = once(desktop, "close");
+      desktop.close();
+      await closed;
+    }
+
     await rpc.close();
     await engine.close();
     await rm(root, { recursive: true, force: true });

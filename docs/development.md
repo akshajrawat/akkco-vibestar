@@ -75,7 +75,9 @@ For Claude Code, install the official CLI in the Linux or WSL account running Vi
 Core. Open **Settings → Providers → Connect Claude Code** to sign in with your Claude
 subscription through the CLI. Vibestar uses a dedicated Claude configuration directory
 for this sign-in. Once connected, choose a Claude model in chat. Claude can read or edit
-the workspace according to the Viber's access setting and use its attached Vibestar tools.
+the workspace according to the Viber's access setting. Its shell tool runs commands in
+a separate workspace sandbox and can reach the Shared Computer command endpoint when
+the turn has access.
 
 Run `npm run build` followed by `npm run test:claude:live` in the same environment to
 check streaming, workspace editing, and native session resume. The smoke check uses

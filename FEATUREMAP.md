@@ -329,6 +329,8 @@ sequenceDiagram
     SDK-->>Core: Session opened
     SDK-->>Core: Confirm input accepted, then stream text and scoped tool events
     Note over SDK: Claude persists and compacts the native transcript
+    SDK->>Core: Run a shell command
+    Core-->>SDK: Return workspace sandbox output or Shared Computer command output
     Core->>Core: Mask credentials in worker frames while preserving JSON
     Core-->>Chat: Save native session ID and handoff progress after acceptance
     User->>Chat: Stop response

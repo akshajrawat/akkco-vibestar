@@ -115,12 +115,8 @@ export const claudeSdkOptions = (
     settingSources: [],
     strictMcpConfig: true,
     tools,
-    allowedTools: [...tools, ...nativeTools],
-    permissionMode: "default",
-    canUseTool: async () => ({
-      behavior: "deny",
-      message: "This Viber cannot authorize additional tool permissions.",
-    }),
+    allowedTools: [...tools, ...nativeTools, ...(turn?.schema ? ["StructuredOutput"] : [])],
+    permissionMode: "dontAsk",
     hooks: {
       PreToolUse: [
         {

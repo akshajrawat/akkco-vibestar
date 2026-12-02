@@ -39,6 +39,7 @@ it("uses native sign-in and denies extra permissions and ambient settings", asyn
       resume: turn.resume,
       settingSources: [],
       strictMcpConfig: true,
+      permissionMode: "dontAsk",
       systemPrompt: {
         type: "preset",
         preset: "claude_code",
@@ -49,6 +50,7 @@ it("uses native sign-in and denies extra permissions and ambient settings", asyn
       allowedTools: ["Read", "Glob", "Grep", "mcp__vibestar__check"],
     });
 
+    expect(api).not.toHaveProperty("canUseTool");
     expect(api.env).not.toHaveProperty("ANTHROPIC_API_KEY");
     expect(api.env).not.toHaveProperty("ANTHROPIC_BASE_URL");
     expect(api.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
