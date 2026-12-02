@@ -191,6 +191,19 @@ export const taskRoot = async (
   return path;
 };
 
+export const openCodeStatePaths = (home: string) => [
+  join(home, ".local", "share", "opencode"),
+  join(home, ".config", "opencode"),
+  join(home, ".cache", "opencode"),
+  join(home, ".local", "state", "opencode"),
+];
+
+export const assertOpenCodeStateOutsideRoot = (root: string, state: string) => {
+  if (root === state || inside(root, state) || inside(state, root)) {
+    throw new AdeError("isolation", "OpenCode state overlaps the Vibestar data directory.");
+  }
+};
+
 export const createLayout = async (root: string) => {
   const protectedRoot = (candidate: string) =>
     candidate === homedir() ||
@@ -210,14 +223,9 @@ export const createLayout = async (root: string) => {
       "/var",
       "/mnt",
     ].includes(candidate) ||
-    [
-      join(homedir(), ".codex"),
-      join(homedir(), ".gemini"),
-      join(homedir(), ".local", "share", "opencode"),
-      join(homedir(), ".config", "opencode"),
-      join(homedir(), ".local", "state", "opencode"),
-      join(homedir(), ".cache", "opencode"),
-    ].some((state) => candidate === state || inside(state, candidate));
+    [join(homedir(), ".codex"), join(homedir(), ".gemini"), ...openCodeStatePaths(homedir())].some(
+      (state) => candidate === state || inside(state, candidate),
+    );
 
   if (!isAbsolute(root) || protectedRoot(resolve(root))) {
     throw new AdeError(
@@ -230,6 +238,20 @@ export const createLayout = async (root: string) => {
   root = await realpath(root);
   if (protectedRoot(root)) {
     throw new AdeError("invalid_input", "Data directory resolves to a protected root");
+  }
+
+  for (const state of openCodeStatePaths(homedir())) {
+    const canonicalState = await realpath(state).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+        return null;
+      }
+
+      throw error;
+    });
+
+    if (canonicalState) {
+      assertOpenCodeStateOutsideRoot(root, canonicalState);
+    }
   }
 
   for (const d of [

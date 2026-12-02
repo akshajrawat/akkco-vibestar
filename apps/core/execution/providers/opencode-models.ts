@@ -3,6 +3,8 @@ import { object, parseLine, providerCapability, type ProviderDetection } from ".
 
 type Model = ProviderDetection["models"][number];
 
+const deleteRequestId = -1;
+
 interface Discovery {
   models: Model[];
   defaultModel?: string;
@@ -18,7 +20,11 @@ const efforts = (result: Record<string, unknown>) => {
     .map(object)
     .find((entry) => entry.id === "effort");
 
-  return Array.isArray(option?.options)
+  if (!option) {
+    return ["default"];
+  }
+
+  return Array.isArray(option.options)
     ? option.options
         .map((value) => object(value).value)
         .filter((value): value is string => typeof value === "string")
@@ -35,27 +41,37 @@ export const discoverOpenCodeModels = async (
 ): Promise<Discovery> => {
   let send: ((message: unknown) => void) | undefined;
   let end: (() => void) | undefined;
-  let phase: "initialize" | "session" | "models" | "done" = "initialize";
+  let phase: "initialize" | "session" | "models" | "deleting" | "done" = "initialize";
   let sessionId: string | undefined;
+  let deletionConfirmed = false;
   let defaultModel: string | undefined;
   let queue: string[] = [];
-  let current = "";
   let index = 0;
   let discovered: Discovery | undefined;
   let failure: Error | undefined;
+  let probeError: string | undefined;
   const names = new Map<string, string>();
 
+  const close = () => {
+    phase = "done";
+    end?.();
+  };
+
   const finish = () => {
-    if (phase === "done") {
+    if (sessionId) {
+      phase = "deleting";
+
+      send?.({
+        jsonrpc: "2.0",
+        id: deleteRequestId,
+        method: "session/delete",
+        params: { sessionId },
+      });
+
       return;
     }
 
-    phase = "done";
-    if (sessionId) {
-      send?.({ jsonrpc: "2.0", id: 10000, method: "session/delete", params: { sessionId } });
-    }
-
-    end?.();
+    close();
   };
 
   const inputProtocol = {
@@ -75,11 +91,25 @@ export const discoverOpenCodeModels = async (
       });
     },
     receive: (line: string) => {
-      if (phase === "done" || failure) {
+      if (phase === "done") {
         return;
       }
 
       const raw = parseLine(line);
+      if (phase === "deleting") {
+        if (raw.jsonrpc === "2.0" && raw.method === undefined && raw.id === deleteRequestId) {
+          deletionConfirmed = "result" in raw && !("error" in raw);
+          if (!deletionConfirmed) {
+            const detail = object(raw.error).message ?? "invalid response";
+            failure ??= new Error(`OpenCode discovery session cleanup failed: ${String(detail)}`);
+          }
+
+          close();
+        }
+
+        return;
+      }
+
       try {
         if (raw.id === 1 && phase === "initialize") {
           const result = object(raw.result);
@@ -137,55 +167,67 @@ export const discoverOpenCodeModels = async (
           }
 
           phase = "models";
-          current = queue[index]!;
+          discovered = { models: [], defaultModel };
 
           send?.({
             jsonrpc: "2.0",
             id: 3,
             method: "session/set_config_option",
-            params: { sessionId, configId: "model", value: current },
+            params: { sessionId, configId: "model", value: queue[index] },
           });
 
           return;
         }
 
-        if (phase === "models" && typeof raw.id === "number" && raw.id >= 3) {
+        if (
+          phase === "models" &&
+          raw.jsonrpc === "2.0" &&
+          raw.method === undefined &&
+          raw.id === 3 + index &&
+          discovered
+        ) {
+          const current = queue[index]!;
           const result = object(raw.result);
-          const supported = "error" in raw ? [] : efforts(result);
+          const model = modelOptions(result);
+          const supported = efforts(result);
 
-          const label = (() => {
-            const options = modelOptions(result)?.options;
-
-            const option = Array.isArray(options)
-              ? options.map(object).find((entry) => entry.value === current)
+          if ("error" in raw) {
+            probeError ??= `${current}: ${String(object(raw.error).message ?? "probe rejected")}`;
+          } else if (model?.currentValue !== current) {
+            probeError ??= `${current}: OpenCode did not select the requested model`;
+          } else if (!supported.length) {
+            probeError ??= `${current}: OpenCode returned no supported efforts`;
+          } else {
+            const option = Array.isArray(model.options)
+              ? model.options.map(object).find((entry) => entry.value === current)
               : undefined;
 
-            return typeof option?.name === "string" ? option.name : names.get(current);
-          })();
+            const label = typeof option?.name === "string" ? option.name : names.get(current);
 
-          discovered ||= { models: [], defaultModel };
-
-          discovered.models.push({
-            id: current,
-            ...(label ? { label } : {}),
-            supportedEfforts: "error" in raw ? [] : supported.length ? supported : ["default"],
-            ...(current === defaultModel ? { isDefault: true } : {}),
-          });
+            discovered.models.push({
+              id: current,
+              ...(label ? { label } : {}),
+              supportedEfforts: supported,
+              ...(current === defaultModel ? { isDefault: true } : {}),
+            });
+          }
 
           index++;
           const next = queue[index];
           if (!next) {
+            if (!discovered.models.length) {
+              throw new Error(`OpenCode model discovery failed: ${probeError}`);
+            }
+
             finish();
             return;
           }
-
-          current = next;
 
           send?.({
             jsonrpc: "2.0",
             id: 3 + index,
             method: "session/set_config_option",
-            params: { sessionId, configId: "model", value: current },
+            params: { sessionId, configId: "model", value: next },
           });
         }
       } catch (error) {
@@ -212,6 +254,10 @@ export const discoverOpenCodeModels = async (
     throw new Error(
       `OpenCode ACP exited ${output.code}: ${output.stderr.trim().slice(-2000) || "no diagnostics"}`,
     );
+  }
+
+  if (sessionId && !deletionConfirmed) {
+    throw new Error("OpenCode exited before confirming discovery session cleanup.");
   }
 
   return discovered ?? { models: [] };

@@ -187,68 +187,90 @@ describe("openCodeAcpConversation", () => {
     expect(completed[0]).toMatchObject({ kind: "run.completed" });
   });
 
-  it("resumes a saved session and does not recall memory before confirmation", () => {
-    const sent: unknown[] = [];
-    const recalled: string[] = [];
+  it.each(["resume", "load"] as const)(
+    "uses session/%s and ignores historical updates before the prompt",
+    (method) => {
+      const sent: unknown[] = [];
+      const recalled: string[] = [];
+      const accepted: string[] = [];
 
-    const invocation = openCodeAcpConversation({
-      ...baseRequest,
-      conversation: { threadId: "saved-session", confirmResume: true },
-      viberMemory: {
-        recall: (id) => {
-          if (id) {
-            recalled.push(id);
-          }
+      const invocation = openCodeAcpConversation({
+        ...baseRequest,
+        conversation: { threadId: "saved-session", confirmResume: true },
+        viberMemory: {
+          onInputAccepted: (id) => accepted.push(id),
+          recall: (id) => {
+            if (id) {
+              recalled.push(id);
+            }
 
-          return ["Use TypeScript."];
+            return ["Use TypeScript."];
+          },
         },
-      },
-    });
+      });
 
-    invocation.inputProtocol.start(
-      (message) => sent.push(message),
-      () => {},
-    );
+      invocation.inputProtocol.start(
+        (message) => sent.push(message),
+        () => {},
+      );
 
-    const receive = (message: unknown) => invocation.inputProtocol.receive(JSON.stringify(message));
+      const receive = (message: unknown) =>
+        invocation.inputProtocol.receive(JSON.stringify(message));
 
-    receive(initialize());
+      receive(initialize(method === "resume" ? { resume: {} } : {}));
 
-    expect(sent[2]).toMatchObject({
-      id: 2,
-      method: "session/resume",
-      params: { sessionId: "saved-session", cwd: "/workspace", mcpServers: [] },
-    });
+      expect(sent[2]).toMatchObject({
+        id: 2,
+        method: `session/${method}`,
+        params: { sessionId: "saved-session", cwd: "/workspace", mcpServers: [] },
+      });
 
-    expect(recalled).toEqual([]);
+      expect(recalled).toEqual([]);
 
-    receive({
-      ...session("saved-session"),
-      result: {
-        ...session("saved-session").result,
-        sessionId: "saved-session",
-      },
-    });
+      const activity = {
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "saved-session",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi" } },
+        },
+      };
 
-    receive(modelReply("opencode-go/deepseek-v4.1-flash", "high"));
+      if (method === "load") {
+        expect(invocation.shouldObserveStdout(activity)).toBe(false);
+        receive(activity);
+        expect(accepted).toEqual([]);
+      }
 
-    receive({
-      jsonrpc: "2.0",
-      id: 4,
-      result: { configOptions: [{ id: "effort", currentValue: "high" }] },
-    });
+      const reply = session("saved-session");
+      expect(invocation.shouldObserveStdout(reply)).toBe(true);
+      expect(invocation.conversationId(reply)).toBe("saved-session");
+      receive(reply);
 
-    receive(modeReply("plan"));
+      receive(modelReply("opencode-go/deepseek-v4.1-flash", "high"));
 
-    expect(recalled).toEqual(["saved-session"]);
+      receive({
+        jsonrpc: "2.0",
+        id: 4,
+        result: { configOptions: [{ id: "effort", currentValue: "high" }] },
+      });
 
-    expect(sent[6]).toMatchObject({
-      method: "session/prompt",
-      params: {
-        prompt: [{ type: "text", text: expect.stringContaining("Use TypeScript.") }],
-      },
-    });
-  });
+      receive(modeReply("plan"));
+
+      expect(recalled).toEqual(["saved-session"]);
+
+      expect(sent[6]).toMatchObject({
+        method: "session/prompt",
+        params: {
+          prompt: [{ type: "text", text: expect.stringContaining("Use TypeScript.") }],
+        },
+      });
+
+      expect(invocation.shouldObserveStdout(activity)).toBe(true);
+      receive(activity);
+      expect(accepted).toEqual(["saved-session"]);
+    },
+  );
 
   it("maps a confirmed missing session to thread_resume_rejected", () => {
     const invocation = openCodeAcpConversation({

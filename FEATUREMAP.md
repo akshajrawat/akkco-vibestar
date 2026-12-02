@@ -27,12 +27,18 @@ sequenceDiagram
     OC-->>Chat: Confirm the reported configuration values
     Chat->>OC: Dispatch prompt with gated recalled facts and scoped MCP tools
     OC-->>Chat: Stream message, thought and tool updates
-    Note over Chat,OC: OpenCode instruction schedules stay gated because V2 credentials and transcripts share one provider store
+    Note over Chat,OC: Creating or converting a schedule to an OpenCode instruction is blocked
     User->>Chat: Switch back to Codex and send
     Chat->>Codex: Resume thread with Antigravity exchange and new message
     Codex-->>Chat: Reply
     User->>Chat: Continue an OpenCode thread after restart
-    Chat->>OC: Resume the saved OpenCode session ID
+    alt OpenCode supports session resume
+        Chat->>OC: Resume the saved OpenCode session ID
+    else OpenCode supports session load
+        Chat->>OC: Load the saved OpenCode session ID
+        OC-->>Chat: Replay saved messages during setup
+        Note over Chat: Keep replay out of the new turn and its logs
+    end
     OC-->>Chat: Confirm the session and reported configuration
     Chat->>OC: Dispatch only the new instruction
     User->>Chat: Switch to Antigravity and resume

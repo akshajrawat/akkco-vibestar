@@ -410,18 +410,29 @@ export class Database {
   };
 
   settings = () => {
-    const row = this.all<{ value: string }>("SELECT value FROM settings WHERE key='pipeline'")[0];
-    return row
-      ? this.records.decode(
-          {
-            table: "settings",
-            id: "pipeline",
-            column: "value",
-            source: row.value,
-          },
-          SettingsSchema.parse,
-        )
-      : structuredClone(defaultSettings);
+    const row = this.all<{ value: string; opencode_consent: number }>(
+      "SELECT value, EXISTS(SELECT 1 FROM settings WHERE key='viber_memory_opencode_consent' AND value='true') AS opencode_consent FROM settings WHERE key='pipeline'",
+    )[0];
+
+    if (!row) {
+      return structuredClone(defaultSettings);
+    }
+
+    const settings = this.records.decode(
+      {
+        table: "settings",
+        id: "pipeline",
+        column: "value",
+        source: row.value,
+      },
+      SettingsSchema.parse,
+    );
+
+    if (row.opencode_consent) {
+      settings.viber_memory.share_with.opencode = true;
+    }
+
+    return settings;
   };
 
   displaySettings = () => {
@@ -436,11 +447,28 @@ export class Database {
     }
   };
 
-  saveSettings = (s: Settings) =>
-    this.run(
-      "INSERT INTO settings VALUES('pipeline',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      JSON.stringify(SettingsSchema.parse(s)),
-    );
+  saveSettings = (s: Settings) => {
+    const { viber_memory, ...settings } = SettingsSchema.parse(s);
+    const { opencode, ...share_with } = viber_memory.share_with;
+    // Older releases strictly validate the provider keys inside the pipeline record.
+    const value = JSON.stringify({ ...settings, viber_memory: { ...viber_memory, share_with } });
+    return this.transaction(() => {
+      const result = this.run(
+        "INSERT INTO settings VALUES('pipeline',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        value,
+      );
+
+      if (opencode) {
+        this.run(
+          "INSERT INTO settings VALUES('viber_memory_opencode_consent','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        );
+      } else {
+        this.run("DELETE FROM settings WHERE key='viber_memory_opencode_consent'");
+      }
+
+      return result;
+    });
+  };
 
   recover = () => {
     this.connection.transaction(() => {

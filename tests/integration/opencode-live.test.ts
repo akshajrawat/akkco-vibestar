@@ -11,6 +11,24 @@ import { execute } from "../../apps/core/execution/runtime/process";
 
 const live = process.env.OPENCODE_LIVE === "1" ? it : it.skip;
 
+const liveConfig = async (directory: string): Promise<AgentRunRequest["config"]> => {
+  const detection = await detectOpenCode(directory);
+  if (!detection.connected) {
+    throw new Error(`OpenCode live smoke requires an authenticated Go account: ${detection.error}`);
+  }
+
+  const model = detection.models.find(
+    (entry) => entry.id.startsWith("opencode-go/") && entry.supportedEfforts?.length,
+  );
+
+  const effort = model?.supportedEfforts?.includes("high") ? "high" : model?.supportedEfforts?.[0];
+  if (!model || !effort) {
+    throw new Error("OpenCode live smoke requires an available Go model with a supported effort.");
+  }
+
+  return { model: model.id, effort, timeout_secs: 120 };
+};
+
 describe("OpenCode live ACP smoke", () => {
   live(
     "detects an authenticated Go catalog, streams a turn, and resumes the same session",
@@ -23,18 +41,7 @@ describe("OpenCode live ACP smoke", () => {
       }
 
       try {
-        const detection = await detectOpenCode(directory);
-        expect(detection.installed).toBe(true);
-        expect(detection.connected, detection.error ?? "").toBe(true);
-        expect(detection.models.some((model) => model.id.startsWith("opencode-go/"))).toBe(true);
-
-        const model = detection.models.find(
-          (entry) => entry.id === "opencode-go/deepseek-v4.1-flash",
-        );
-
-        if (!model) {
-          return;
-        }
+        const config = await liveConfig(directory);
 
         const run = async (request: AgentRunRequest) => {
           const invocation = openCodeAcpConversation(request);
@@ -64,7 +71,7 @@ describe("OpenCode live ACP smoke", () => {
           cwd: directory,
           stage: 1,
           access: "read-only",
-          config: { model: model.id, effort: "high", timeout_secs: 120 },
+          config,
           prompt: "Reply with exactly: OPENCODE-OK",
           schemaPath: join(directory, "schema.json"),
           schema: { type: "object" },
@@ -75,21 +82,19 @@ describe("OpenCode live ACP smoke", () => {
         expect(first.thread).toMatch(/^ses_/);
         expect(first.events.some((event) => event.kind === "run.completed")).toBe(true);
 
-        expect(
-          first.events.some(
-            (event) =>
-              event.kind === "message" &&
-              typeof (event.data as { text_delta?: string }).text_delta === "string" &&
-              (event.data as { text_delta: string }).text_delta.includes("OPENCODE-OK"),
-          ),
-        ).toBe(true);
+        const message = first.events
+          .filter((event) => event.kind === "message")
+          .map((event) => (event.data as { text_delta?: string }).text_delta ?? "")
+          .join("");
+
+        expect(message).toContain("OPENCODE-OK");
 
         const second = await run({
           runId: "live-2",
           cwd: directory,
           stage: 1,
           access: "read-only",
-          config: { model: model.id, effort: "high", timeout_secs: 120 },
+          config,
           prompt: "Reply with exactly: RESUME-OK",
           schemaPath: join(directory, "schema.json"),
           schema: { type: "object" },
@@ -117,25 +122,14 @@ describe("OpenCode live ACP smoke", () => {
       }
 
       try {
-        const detection = await detectOpenCode(directory);
-        if (!detection.connected) {
-          return;
-        }
-
-        const model = detection.models.find(
-          (entry) => entry.id === "opencode-go/deepseek-v4.1-flash",
-        );
-
-        if (!model) {
-          return;
-        }
+        const config = await liveConfig(directory);
 
         const invocation = openCodeAcpConversation({
           runId: "live-stop",
           cwd: directory,
           stage: 1,
           access: "read-only",
-          config: { model: model.id, effort: "high", timeout_secs: 120 },
+          config,
           prompt: "Count slowly from 1 to 500, one number per line.",
           schemaPath: join(directory, "schema.json"),
           schema: { type: "object" },
@@ -143,30 +137,47 @@ describe("OpenCode live ACP smoke", () => {
         });
 
         const events: NormalizedEvent[] = [];
-        let cancelled = false;
+        const cancellations: unknown[] = [];
+        let thread: string | null = null;
         const cancel = invocation.inputProtocol.cancel;
 
         invocation.inputProtocol.cancel = (send) => {
-          cancelled = true;
-          cancel?.(send);
+          cancel?.((message) => {
+            cancellations.push(message);
+            send(message);
+          });
         };
 
         const controller = new AbortController();
-        setTimeout(() => controller.abort(), 1000);
 
-        await execute({
-          ...invocation,
-          cwd: directory,
-          signal: controller.signal,
-          timeoutMs: 120_000,
-          onLine: (stream, line) => {
-            if (stream === "stdout") {
-              events.push(...invocation.normalize(JSON.parse(line)));
-            }
-          },
-        }).catch(() => undefined);
+        await expect(
+          execute({
+            ...invocation,
+            cwd: directory,
+            signal: controller.signal,
+            timeoutMs: 120_000,
+            onLine: (stream, line) => {
+              if (stream !== "stdout") {
+                return;
+              }
 
-        expect(cancelled).toBe(true);
+              const raw = JSON.parse(line);
+              thread = invocation.conversationId(raw) ?? thread;
+              const updates = invocation.normalize(raw);
+              events.push(...updates);
+              if (updates.some((event) => event.kind === "message")) {
+                controller.abort();
+              }
+            },
+          }),
+        ).rejects.toMatchObject({ kind: "cancelled", message: "Run cancelled" });
+
+        expect(thread).toMatch(/^ses_/);
+
+        expect(cancellations).toEqual([
+          { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: thread } },
+        ]);
+
         expect(events.some((event) => event.kind === "run.completed")).toBe(false);
       } finally {
         await rm(directory, { recursive: true, force: true });

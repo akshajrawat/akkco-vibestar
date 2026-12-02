@@ -35,12 +35,12 @@ export const schedulingTools = (
       assertAvailable();
       const input = TriggerInput.parse(raw);
       if (
-        input.action === "create" &&
+        (input.action === "create" || input.action === "update") &&
         input.task === "instruction" &&
         !supportsInstructionSchedules
       ) {
         throw new Error(
-          "OpenCode cannot create instruction schedules because its credentials and chat history share one provider store. Use Codex or Antigravity for this instruction, or create a reminder instead.",
+          "OpenCode cannot create or update instruction schedules because its credentials and chat history share one provider store. Use Codex or Antigravity for this instruction, or create a reminder instead.",
         );
       }
 

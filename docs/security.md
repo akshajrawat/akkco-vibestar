@@ -40,8 +40,10 @@ not claim complete credential isolation from a malicious provider executable. Pr
 sandboxes and official account restrictions remain separate requirements.
 
 OpenCode V2 stores its credentials and conversation transcripts in the same SQLite
-provider database. Foreground OpenCode sessions therefore keep that provider-owned state
-inside the same Bubblewrap boundary as other providers, and Vibestar never parses it.
+provider database. Foreground OpenCode sessions have writable access to that shared
+provider store, including when the assigned workspace is read-only. Vibestar never
+parses the store. OpenCode provider mounts must stay outside Vibestar’s managed data
+root after resolving symlinks.
 Because a detached scheduled instruction could read foreground OpenCode history,
 OpenCode instruction schedules are rejected with an explicit limitation. ACP is a
 transport, not a sandbox: Vibestar applies the selected model and effort from the ACP

@@ -12,7 +12,10 @@ vi.mock("../../apps/core/execution/runtime/process", () => ({
   capture: vi.fn(),
 }));
 
-const acpDiscovery = () => {
+const acpDiscovery = (
+  probes?: (id: number, model?: string) => Record<string, unknown>,
+  deletion: Record<string, unknown> = { result: {} },
+) => {
   vi.mocked(execute).mockImplementation(async (request) => {
     const send = (message: unknown) => {
       const value = message as {
@@ -21,7 +24,6 @@ const acpDiscovery = () => {
         params?: { value?: string };
       };
 
-      console.error("MOCK SEND", value.method, value.id, value.params?.value);
       if (value.method === "initialize") {
         request.inputProtocol?.receive(
           JSON.stringify({
@@ -53,27 +55,38 @@ const acpDiscovery = () => {
             },
           }),
         );
-      } else if (value.method === "session/set_config_option" && value.id && value.id >= 3) {
+      } else if (value.method === "session/set_config_option" && value.id) {
         const model = value.params?.value;
 
-        request.inputProtocol?.receive(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: value.id,
+        const reply = (id: number, body: Record<string, unknown>) => {
+          request.inputProtocol?.receive(JSON.stringify({ jsonrpc: "2.0", id, ...body }));
+        };
+
+        reply(value.id + 100, {
+          error: { message: "unrelated response" },
+        });
+
+        reply(
+          value.id,
+          probes?.(value.id, model) ?? {
             result: {
               configOptions: [
                 { id: "model", currentValue: model },
-                {
-                  id: "effort",
-                  currentValue: "default",
-                  options:
-                    model === "opencode-go/deepseek-v4.1-flash"
-                      ? [{ value: "low" }, { value: "high" }, { value: "max" }]
-                      : [],
-                },
+                ...(model === "opencode-go/deepseek-v4.1-flash"
+                  ? [
+                      {
+                        id: "effort",
+                        options: [{ value: "low" }, { value: "high" }, { value: "max" }],
+                      },
+                    ]
+                  : []),
               ],
             },
-          }),
+          },
+        );
+      } else if (value.method === "session/delete" && value.id) {
+        request.inputProtocol?.receive(
+          JSON.stringify({ jsonrpc: "2.0", id: value.id, ...deletion }),
         );
       }
     };
@@ -144,6 +157,42 @@ describe("OpenCode discovery", () => {
     expect(detection.models).toHaveLength(2);
     expect(detection.capabilities).toContain("official-cli");
     expect(detection.capabilities).toContain("acp");
+  });
+
+  it("keeps successful probes when a catalog entry has no valid effort", async () => {
+    acpDiscovery((id, model) => ({
+      result: {
+        configOptions: [
+          { id: "model", currentValue: model },
+          ...(id === 3 ? [{ id: "effort", options: [] }] : []),
+        ],
+      },
+    }));
+
+    const detection = await detectOpenCode("/tmp");
+    expect(detection.connected).toBe(true);
+    expect(detection.models.map((model) => model.id)).toEqual(["opencode-go/deepseek-v4.1-flash"]);
+  });
+
+  it("reports disconnection when all probes are rejected or select a different model", async () => {
+    acpDiscovery((id) =>
+      id === 3
+        ? { error: { message: "model unavailable" } }
+        : { result: { configOptions: [{ id: "model", currentValue: "unexpected-model" }] } },
+    );
+
+    const detection = await detectOpenCode("/tmp");
+    expect(detection).toMatchObject({ connected: false, models: [] });
+    expect(detection.error).toContain("OpenCode model discovery failed");
+    expect(detection.error).toContain("model unavailable");
+  });
+
+  it("reports a discovery session deletion failure", async () => {
+    acpDiscovery(undefined, { error: { message: "delete rejected" } });
+
+    const detection = await detectOpenCode("/tmp");
+    expect(detection).toMatchObject({ connected: false, models: [] });
+    expect(detection.error).toContain("discovery session cleanup failed: delete rejected");
   });
 
   it("distinguishes a missing binary", async () => {

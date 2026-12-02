@@ -88,7 +88,34 @@ it("persists an OpenCode selection and gates detached instruction schedules", as
         },
         new AbortController().signal,
       ),
-    ).toThrowError(/OpenCode cannot create instruction schedules/);
+    ).toThrowError(/OpenCode cannot create or update instruction schedules/);
+
+    const signal = new AbortController().signal;
+
+    const { schedules } = (await trigger!.run(
+      {
+        action: "create",
+        name: "Allowed reminder",
+        instructions: "Check status.",
+        task: "reminder",
+        cadence: "interval",
+        minutes: 5,
+      },
+      signal,
+    )) as { schedules: ViberSchedule[] };
+
+    expect(() =>
+      trigger!.run({ action: "update", targets: [schedules[0]!.id], task: "instruction" }, signal),
+    ).toThrowError(/OpenCode cannot create or update instruction schedules/);
+
+    const updated = await trigger!.run(
+      { action: "update", targets: [schedules[0]!.id], name: "Renamed reminder" },
+      signal,
+    );
+
+    expect(updated).toMatchObject({
+      schedules: [{ name: "Renamed reminder", task: { kind: "reminder" } }],
+    });
   } finally {
     await engine.close();
   }

@@ -103,6 +103,17 @@ describe("domain and persistence", () => {
         concurrency: 3,
         viber_workspace_permission: "full-permission",
         allow_viber_communication: false,
+        viber_memory: {
+          ...defaultSettings.viber_memory,
+          share_with: { codex: false, antigravity: true, opencode: true },
+        },
+      });
+
+      const [row] = db.all<{ value: string }>("SELECT value FROM settings WHERE key='pipeline'");
+
+      expect(JSON.parse(row!.value).viber_memory.share_with).toEqual({
+        codex: false,
+        antigravity: true,
       });
 
       expect(db.all("SELECT version FROM schema_migrations")).toEqual([{ version: 0 }]);
@@ -114,6 +125,17 @@ describe("domain and persistence", () => {
       expect(reopened.settings().concurrency).toBe(3);
       expect(reopened.settings().viber_workspace_permission).toBe("full-permission");
       expect(reopened.settings().allow_viber_communication).toBe(false);
+      const settings = reopened.settings();
+
+      expect(settings.viber_memory.share_with).toEqual({
+        codex: false,
+        antigravity: true,
+        opencode: true,
+      });
+
+      settings.viber_memory.share_with.opencode = false;
+      reopened.saveSettings(settings);
+      expect(reopened.settings().viber_memory.share_with.opencode).toBe(false);
       expect(() => reopened.saveSettings({ ...defaultSettings, concurrency: 5 })).toThrow();
       reopened.close();
     } finally {

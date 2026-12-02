@@ -11,7 +11,8 @@ import { execute } from "../../apps/core/execution/runtime/process";
 const server = String.raw`
 const readline = require("node:readline").createInterface({ input: process.stdin });
 const emit = (message) => process.stdout.write(JSON.stringify(message) + "\n");
-let session = "opencode-session-1";
+const session = "opencode-session-1";
+const expectedResumeId = process.argv[1];
 let model = "opencode-go/deepseek-v4.1-flash";
 let effort = "high";
 let mode = "plan";
@@ -53,13 +54,17 @@ readline.on("line", (line) => {
     });
   } else if (request.method === "session/new" || request.method === "session/resume") {
     const requested = request.params.sessionId;
-    if (requested && requested !== session) {
+    if (
+      expectedResumeId
+        ? request.method !== "session/resume" || requested !== expectedResumeId
+        : request.method !== "session/new"
+    ) {
       emit({
         jsonrpc: "2.0",
         id: request.id,
         error: {
           code: -32602,
-          message: "Invalid params: session not found: " + requested,
+          message: "Unexpected session setup request: " + request.method,
           data: { sessionId: requested },
         },
       });
@@ -138,14 +143,14 @@ readline.on("line", (line) => {
 });
 `;
 
-const run = async (request: AgentRunRequest) => {
+const run = async (request: AgentRunRequest, expectedResumeId?: string) => {
   const invocation = openCodeAcpConversation(request);
   const events: NormalizedEvent[] = [];
   let thread: string | null = null;
 
   const output = await execute({
     program: process.execPath,
-    args: ["-e", server],
+    args: ["-e", server, ...(expectedResumeId ? [expectedResumeId] : [])],
     cwd: request.cwd,
     inputProtocol: invocation.inputProtocol,
     onLine: (stream, line) => {
@@ -201,12 +206,15 @@ describe("OpenCode ACP stdio integration", () => {
 
       expect(first.events.some((event) => event.kind === "run.completed")).toBe(true);
 
-      const second = await run({
-        ...request,
-        runId: "turn-2",
-        prompt: "Continue",
-        conversation: { threadId: "opencode-session-1", confirmResume: true },
-      });
+      const second = await run(
+        {
+          ...request,
+          runId: "turn-2",
+          prompt: "Continue",
+          conversation: { threadId: first.thread!, confirmResume: true },
+        },
+        first.thread!,
+      );
 
       expect(second.output.code).toBe(0);
       expect(second.thread).toBe("opencode-session-1");

@@ -4,7 +4,14 @@ import { homedir } from "node:os";
 import { dirname, join, isAbsolute, resolve } from "node:path";
 import { mkdir, realpath, lstat, readlink, readFile, writeFile } from "node:fs/promises";
 import { AdeError, type WorkspaceAssignment } from "../../domain";
-import { exists, taskRoot, inside, managedPath } from "../../workspace/paths";
+import {
+  assertOpenCodeStateOutsideRoot,
+  exists,
+  inside,
+  managedPath,
+  openCodeStatePaths,
+  taskRoot,
+} from "../../workspace/paths";
 import type { Database } from "../../storage/database";
 import { sqliteFilePaths, VIBESTAR_DB_NAME } from "../../storage/contracts";
 import { viberSnapshotKeyPath } from "../../storage/viber-snapshots";
@@ -270,14 +277,12 @@ export const sandboxInvocation = async (
       );
     }
 
-    for (const path of [
-      join(home, ".local", "share", "opencode"),
-      join(home, ".config", "opencode"),
-      join(home, ".cache", "opencode"),
-      join(home, ".local", "state", "opencode"),
-    ]) {
+    for (const path of openCodeStatePaths(home)) {
       if (await exists(path)) {
-        args.push("--bind", await realpath(path), path);
+        const source = await realpath(path);
+        assertOpenCodeStateOutsideRoot(root, source);
+        assertOpenCodeStateOutsideRoot(root, path);
+        args.push("--bind", source, path);
       }
     }
   } else if (provider) {

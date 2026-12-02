@@ -11,6 +11,7 @@ import { sandboxInvocation } from "../../apps/core/execution/runtime/sandbox";
 import { execute } from "../../apps/core/execution/runtime/process";
 import { viberSnapshotKeyPath } from "../../apps/core/storage/viber-snapshots";
 import { openNativeTools } from "../../apps/core/tools/transport";
+import { createLayout } from "../../apps/core/workspace/paths";
 import { createFixtureEngine, fixtureRepository, prepareFixtureTask } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
 
@@ -351,6 +352,28 @@ it("mounts only OpenCode provider state for OpenCode executions", async () => {
     const output = await execute({ ...invocation, cwd: task.worktree_path });
     expect(output.code, output.stderr).toBe(0);
     expect(output.stdout).toBe("opencode-owned state");
+
+    await rm(state, { recursive: true });
+    await symlink(join(engine.root, "logs"), state);
+
+    const overlap = {
+      kind: "isolation",
+      message: "OpenCode state overlaps the Vibestar data directory.",
+    };
+
+    await expect(createLayout(engine.root)).rejects.toMatchObject(overlap);
+
+    await expect(
+      sandboxInvocation(
+        engine.root,
+        engine.db,
+        task,
+        { program: "cat", args: [join(data, "fixture")] },
+        true,
+        undefined,
+        "opencode",
+      ),
+    ).rejects.toMatchObject(overlap);
   } finally {
     await engine.close();
     fixture.home = "";

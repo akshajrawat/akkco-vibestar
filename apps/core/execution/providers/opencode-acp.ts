@@ -160,7 +160,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
     raw.jsonrpc === "2.0" && object(raw.params).sessionId === threadId;
 
   const shouldObserveStdout = (raw: Record<string, unknown>) =>
-    raw.method !== "session/update" || matchesActiveSession(raw);
+    raw.method !== "session/update" || (phase === "turn_active" && matchesActiveSession(raw));
 
   const nativeTool = (name: unknown) => {
     if (typeof name !== "string") {
@@ -473,7 +473,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
       }
 
       if (response.method === "session/update") {
-        if (!matchesActiveSession(response)) {
+        if (phase !== "turn_active" || !matchesActiveSession(response)) {
           return;
         }
 
