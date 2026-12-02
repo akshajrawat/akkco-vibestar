@@ -3,7 +3,13 @@ import { sharedFilesMount, sharedServicesMount } from "../../../computers/contra
 import { AdeError } from "../../../domain";
 import { memorySuggestionInstructions } from "../../../vibers/memory-local";
 import type { ProcessInputProtocol } from "../../runtime/process";
-import { object, type AgentRunRequest } from "../contracts";
+import {
+  contextReading,
+  contextReset,
+  object,
+  type AgentRunRequest,
+  type ContextTelemetry,
+} from "../contracts";
 
 const saveMemoryTool = {
   type: "function",
@@ -409,4 +415,26 @@ export const codexSessionEvent = (raw: Record<string, unknown>): Record<string, 
   }
 
   return raw;
+};
+
+/** The last model request's tokens are the thread's occupancy of Codex's effective window. */
+export const codexContextTelemetry = (raw: Record<string, unknown>): ContextTelemetry | null => {
+  const params = object(raw.params);
+  if (raw.method === "thread/tokenUsage/updated") {
+    const usage = object(params.tokenUsage);
+    return contextReading(
+      params.threadId,
+      object(usage.last).totalTokens,
+      usage.modelContextWindow,
+    );
+  }
+
+  if (
+    raw.method === "thread/compacted" ||
+    (raw.method === "item/completed" && object(params.item).type === "contextCompaction")
+  ) {
+    return contextReset(params.threadId);
+  }
+
+  return null;
 };

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   continueLabel,
   pendingViberMessage,
+  threadContextUsage,
   type ViberMessage,
   type AgentProfile,
   type ViberSessionDetail,
@@ -18,6 +19,7 @@ import { AgentTimeline } from "../chat/AgentTimeline";
 import { TypingBubble } from "../chat/TypingBubble";
 import { RunError } from "../chat/RunError";
 import { ViberModelPicker } from "./ViberModelPicker";
+import { ContextMeter } from "./ContextMeter";
 import { ViberRecoveryDialog } from "./ViberRecoveryDialog";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
@@ -124,6 +126,11 @@ const SessionChat = ({
 
   const active = data?.messages.some((message) => message.status === "pending");
   const provider = providers.find((provider) => provider.provider === selection.provider);
+
+  const contextUsage = threadContextUsage(
+    data?.session.threads?.[selection.provider],
+    selection.model || provider?.models.find((model) => model.isDefault)?.id || "",
+  );
 
   const invalid = provider
     ? !selection.model && !provider.models.some((model) => model.isDefault)
@@ -422,11 +429,14 @@ const SessionChat = ({
             disabled={!data || !!composerInvalid}
             stop={active || submitted ? () => void stop() : undefined}
             model={
-              <ViberModelPicker
-                execution={{ ...profile.execution, ...selection }}
-                disabled={!!busy || active}
-                change={(execution) => void changeModel(execution)}
-              />
+              <div className="flex items-center gap-2 min-w-0">
+                <ContextMeter usage={contextUsage} />
+                <ViberModelPicker
+                  execution={{ ...profile.execution, ...selection }}
+                  disabled={!!busy || active}
+                  change={(execution) => void changeModel(execution)}
+                />
+              </div>
             }
             hint="Message your Viber."
           />

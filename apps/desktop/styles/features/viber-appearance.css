@@ -460,6 +460,10 @@
   @apply min-w-0 max-w-[calc(100%_-_80px)];
 }
 
+.viber-chat-page .context-meter {
+  @apply truncate text-[12px] text-ink-muted tabular-nums;
+}
+
 .select-trigger-chip {
   @apply min-h-8 bg-transparent px-2.5 py-1 text-[13px] font-semibold;
 }

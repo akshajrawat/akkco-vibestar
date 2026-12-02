@@ -309,3 +309,16 @@ flowchart LR
     Panel --> Schedules["Schedules dropdown · every member's schedules with owner"]
     Team --> Colors["Sender names and mentions in avatar colors · face added when colors match"]
 ```
+
+```mermaid
+flowchart LR
+    Provider["Native session telemetry · Codex token usage · ACP usage_update"] --> Reading["Used tokens / effective window"]
+    Provider -- "compaction or missing window" --> Cleared["Reading cleared until the provider reports again"]
+    Reading -- "running turn · bound native session" --> Saved[("Latest reading per Viber, provider session and model")]
+    Late["Late or other-session telemetry"] -. "ignored" .-> Saved
+    Saved --> Composer["Composer meter · 20% · 51.2K / 256K"]
+    Picker["Provider and model picker"] --> Composer
+    Composer -- "other provider · other model · no reading" --> Unavailable["Context usage unavailable"]
+    Clear["/clear"] --> Fresh["Fresh sessions start without a reading"]
+    Fresh --> Unavailable
+```

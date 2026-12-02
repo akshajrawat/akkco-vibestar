@@ -8,6 +8,7 @@ import { redact } from "../execution/runtime/process";
 import { ConversationOutputSchema, type AgentExecution } from "../execution/contracts";
 import {
   AgentProfileSchema,
+  ContextUsageSchema,
   ConversationSelectionSchema,
   ViberMessageSchema,
   ViberMessageSnapshotSchema,
@@ -20,6 +21,7 @@ import {
   agentPrompt,
   continueLabel,
   type AgentProfile,
+  type ContextUsage,
   type ViberContinuationPrepareSchema,
   type ViberMessagePreview,
   type ViberSessionDetail,
@@ -1236,6 +1238,10 @@ export class ViberSessionStore {
       prepared_for:
         savedThread?.prepared_for ??
         (snapshot.referenceOnly ? snapshot.request.continue_message_id : undefined),
+      context:
+        savedThread?.thread_id === threadId && savedThread.context?.model === model
+          ? savedThread.context
+          : undefined,
     });
 
     const threads = {
@@ -1245,6 +1251,45 @@ export class ViberSessionStore {
 
     this.saveThreads(sessionId, thread, threads);
   };
+
+  /** Saves a reading only from the running turn bound to the session's current native thread. */
+  recordContext = (
+    sessionId: string,
+    messageId: string,
+    runId: string,
+    threadId: string,
+    context: ContextUsage | null,
+  ) =>
+    this.db.transaction(() => {
+      const row = this.db.all<{ profile_id: string; provider: string }>(
+        `SELECT s.profile_id,r.provider FROM viber_messages m
+         JOIN utility_runs r ON r.id=m.run_id
+         JOIN viber_sessions s ON s.id=m.session_id
+         WHERE m.id=? AND m.session_id=? AND m.status='pending' AND r.id=? AND r.status='running' AND r.conversation_id=?`,
+        messageId,
+        sessionId,
+        runId,
+        threadId,
+      )[0];
+
+      const session = row && this.session(sessionId, row.profile_id);
+      const saved = session?.threads[row.provider];
+      if (!session || saved?.thread_id !== threadId) {
+        return;
+      }
+
+      const update = (thread: z.infer<typeof ViberThreadSchema>) => ({
+        ...thread,
+        context: context ? ContextUsageSchema.parse(context) : undefined,
+      });
+
+      const active =
+        session.thread?.provider === row.provider && session.thread.thread_id === threadId
+          ? update(session.thread)
+          : session.thread;
+
+      this.saveThreads(sessionId, active, { ...session.threads, [row.provider]: update(saved) });
+    });
 
   finish = (
     messageId: string,

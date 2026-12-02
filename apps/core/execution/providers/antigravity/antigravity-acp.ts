@@ -2,7 +2,14 @@ import { dirname } from "node:path";
 import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
 import { AdeError, type NormalizedEvent } from "../../../domain";
 import type { ProcessInputProtocol } from "../../runtime/process";
-import { object, parseLine, withSystemInstructions, type AgentRunRequest } from "../contracts";
+import {
+  contextReading,
+  object,
+  parseLine,
+  withSystemInstructions,
+  type AgentRunRequest,
+  type ContextTelemetry,
+} from "../contracts";
 
 export const antigravitySharedDirectories = (
   request: Pick<AgentRunRequest, "sharedComputer" | "access">,
@@ -538,6 +545,21 @@ export const acpNormalize = (
   return result.stopReason === "end_turn"
     ? [{ kind: "run.completed", data: result }]
     : [{ kind: "run.failed", data: { stopReason: result.stopReason ?? "missing stop reason" } }];
+};
+
+/** ACP `usage_update` reports tokens in context (`used`) and the context window (`size`). */
+export const acpContextTelemetry = (raw: Record<string, unknown>): ContextTelemetry | null => {
+  const params = object(raw.params);
+  const update = object(params.update);
+  if (
+    raw.method !== "session/update" ||
+    update.sessionUpdate !== "usage_update" ||
+    (update.used === undefined && update.size === undefined)
+  ) {
+    return null;
+  }
+
+  return contextReading(params.sessionId, update.used, update.size);
 };
 
 /** Historical name retained for the Antigravity adapter and its tests. */

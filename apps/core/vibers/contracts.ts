@@ -124,6 +124,16 @@ export const ViberContinuationPrepareSchema = ViberSessionScopeSchema.extend({
   selection: ConversationSelectionSchema,
 }).strict();
 
+/** The latest provider-reported context reading for one native thread and model. */
+export const ContextUsageSchema = z.object({
+  model: z.string().min(1),
+  used_tokens: z.number().int().nonnegative(),
+  context_window: z.number().int().positive(),
+  observed_at: z.string(),
+});
+
+export type ContextUsage = z.infer<typeof ContextUsageSchema>;
+
 export const ViberThreadSchema = z.object({
   thread_id: z.string().min(1).max(500),
   provider: AgentExecutionSchema.shape.provider,
@@ -133,7 +143,14 @@ export const ViberThreadSchema = z.object({
   status: z.enum(["ready", "uncertain"]),
   history_rowid: z.number().int().positive().optional(),
   prepared_for: identity.optional(),
+  context: ContextUsageSchema.optional(),
 });
+
+/** A reading applies only to the bound native thread while its model is still selected. */
+export const threadContextUsage = (
+  thread: z.infer<typeof ViberThreadSchema> | undefined,
+  model: string,
+) => (thread?.context && thread.context.model === model ? thread.context : null);
 
 export const ViberSessionSchema = z.object({
   id: identity,

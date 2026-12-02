@@ -130,6 +130,39 @@ export interface AgentRunRequest {
   };
 }
 
+/**
+ * Provider-reported occupancy of a native session's context window. A reset means the provider
+ * compacted the session or reported telemetry without a usable occupancy and effective window.
+ */
+export type ContextTelemetry =
+  | { kind: "reading"; threadId?: string; usedTokens: number; contextWindow: number }
+  | { kind: "reset"; threadId?: string };
+
+const telemetryThread = (threadId: unknown) =>
+  typeof threadId === "string" && threadId ? { threadId } : {};
+
+export const contextReset = (threadId: unknown): ContextTelemetry => ({
+  kind: "reset",
+  ...telemetryThread(threadId),
+});
+
+export const contextReading = (
+  threadId: unknown,
+  usedTokens: unknown,
+  contextWindow: unknown,
+): ContextTelemetry =>
+  Number.isSafeInteger(usedTokens) &&
+  Number.isSafeInteger(contextWindow) &&
+  (usedTokens as number) >= 0 &&
+  (contextWindow as number) > 0
+    ? {
+        kind: "reading",
+        ...telemetryThread(threadId),
+        usedTokens: usedTokens as number,
+        contextWindow: contextWindow as number,
+      }
+    : contextReset(threadId);
+
 export const withSystemInstructions = (prompt: string, instructions?: string) =>
   instructions ? `${instructions}\n\n${prompt}` : prompt;
 
@@ -150,6 +183,8 @@ export interface AgentProvider {
   shouldObserveStdout?: (raw: Record<string, unknown>) => boolean;
   result: (raw: Record<string, unknown>, conversation?: boolean) => unknown;
   conversationId: (raw: Record<string, unknown>) => string | null;
+  /** Context-window telemetry for native conversations; absent when the provider reports none. */
+  contextTelemetry?: (raw: Record<string, unknown>) => ContextTelemetry | null;
   outputSchema?: (schema: Record<string, unknown>) => Record<string, unknown>;
   parseStructuredOutput?: (schema: Record<string, unknown>, value: unknown) => unknown;
 }

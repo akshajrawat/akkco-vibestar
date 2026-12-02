@@ -12,7 +12,7 @@ import {
 import type { NormalizedEvent } from "../../../domain";
 import { discoverCodexModels } from "./codex-models";
 import { codexSchema, codexResult } from "./codex-schema";
-import { codexConversation, codexSessionEvent } from "./codex-conversation";
+import { codexContextTelemetry, codexConversation, codexSessionEvent } from "./codex-conversation";
 
 export class CodexProvider implements AgentProvider {
   readonly name = "codex";
@@ -231,6 +231,8 @@ export class CodexProvider implements AgentProvider {
 
     return undefined;
   };
+
+  contextTelemetry = codexContextTelemetry;
 
   conversationId = (raw: Record<string, unknown>) => {
     if (typeof raw.method === "string" || raw.result) {

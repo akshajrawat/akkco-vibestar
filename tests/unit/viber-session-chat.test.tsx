@@ -925,3 +925,65 @@ it("clears a stopped send cleanly when Electron rejects with a serialized cancel
   expect(screen.queryByText("The message was stopped.")).toBeNull();
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
 });
+
+it("shows the selected native session's context reading without issuing session requests", async () => {
+  const thread = (provider: string, context?: object) => ({
+    thread_id: `${provider}-thread`,
+    provider,
+    model: "",
+    configuration: "configuration",
+    status: "ready",
+    ...(context ? { context } : {}),
+  });
+
+  rpc.mockImplementation(async (method: string) =>
+    method === "viber.session.detail"
+      ? {
+          ...stored,
+          session: {
+            ...stored.session,
+            thread: thread("codex"),
+            threads: {
+              codex: thread("codex", {
+                model: "persisted-model",
+                used_tokens: 51200,
+                context_window: 256000,
+                observed_at: createdAt,
+              }),
+              antigravity: thread("antigravity"),
+            },
+          },
+        }
+      : {},
+  );
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
+
+  const reading = await screen.findByRole("meter", { name: "Context usage" });
+  expect(reading.textContent).toBe("20% · 51.2K / 256K");
+  expect(reading.getAttribute("aria-valuenow")).toBe("20");
+
+  const picker = screen.getByRole("combobox", { name: "Model" });
+
+  const choose = (provider: string, model: string, effort: string) => {
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("button", { name: provider }));
+    fireEvent.click(screen.getByRole("option", { name: model }));
+    fireEvent.click(screen.getByRole("button", { name: effort }));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
+  };
+
+  choose("Antigravity", "Gemini 3.8 Flash", "High");
+  expect(screen.queryByRole("meter")).toBeNull();
+  expect(screen.getByText("Context usage unavailable")).toBeTruthy();
+
+  choose("Codex", "Persisted Model", "Low");
+
+  expect(screen.getByRole("meter", { name: "Context usage" }).textContent).toBe(
+    "20% · 51.2K / 256K",
+  );
+
+  fireEvent.click(screen.getByRole("meter", { name: "Context usage" }));
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual(["viber.session.detail"]);
+});

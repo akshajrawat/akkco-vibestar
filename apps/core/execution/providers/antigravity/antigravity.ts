@@ -10,7 +10,11 @@ import {
   type ProviderDetection,
 } from "../contracts";
 import { AdeError, type NormalizedEvent } from "../../../domain";
-import { antigravityAcpConversation, antigravitySharedDirectories } from "./antigravity-acp";
+import {
+  acpContextTelemetry,
+  antigravityAcpConversation,
+  antigravitySharedDirectories,
+} from "./antigravity-acp";
 
 // The CLI exposes these models with provider-managed reasoning and rejects --effort.
 // Unknown unsuffixed models stay unavailable until their capabilities are known.
@@ -419,6 +423,10 @@ export class AntigravityProvider implements AgentProvider {
 
     return plan;
   };
+
+  /** Print mode reports billing totals only, never context occupancy. */
+  contextTelemetry = (raw: Record<string, unknown>) =>
+    this.activeAcp ? acpContextTelemetry(raw) : null;
 
   conversationId = (raw: Record<string, unknown>) => {
     if (this.activeAcp) {
