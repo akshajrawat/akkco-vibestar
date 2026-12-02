@@ -1,8 +1,8 @@
 import { dirname } from "node:path";
-import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
-import { AdeError, type NormalizedEvent } from "../../domain";
-import type { ProcessInputProtocol } from "../runtime/process";
-import { object, parseLine, withSystemInstructions, type AgentRunRequest } from "./contracts";
+import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
+import { AdeError, type NormalizedEvent } from "../../../domain";
+import type { ProcessInputProtocol } from "../../runtime/process";
+import { object, parseLine, withSystemInstructions, type AgentRunRequest } from "../contracts";
 
 export const antigravitySharedDirectories = (
   request: Pick<AgentRunRequest, "sharedComputer" | "access">,

@@ -1,9 +1,9 @@
 import { dirname } from "node:path";
-import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
-import { AdeError } from "../../domain";
-import { memorySuggestionInstructions } from "../../vibers/memory-local";
-import type { ProcessInputProtocol } from "../runtime/process";
-import { object, type AgentRunRequest } from "./contracts";
+import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
+import { AdeError } from "../../../domain";
+import { memorySuggestionInstructions } from "../../../vibers/memory-local";
+import type { ProcessInputProtocol } from "../../runtime/process";
+import { object, type AgentRunRequest } from "../contracts";
 
 const saveMemoryTool = {
   type: "function",

@@ -6,8 +6,8 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { NormalizedEvent } from "../../apps/core/domain";
-import { antigravityAcpConversation } from "../../apps/core/execution/providers/antigravity-acp";
-import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity";
+import { antigravityAcpConversation } from "../../apps/core/execution/providers/antigravity/antigravity-acp";
+import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity/antigravity";
 import { Rpc } from "../../apps/core/rpc";
 import { createFixtureEngine, detectFixtureProvider } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";

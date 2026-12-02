@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 
-import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
+import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity/antigravity";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 import { Rpc } from "../../apps/core/rpc";
 import type { ViberSession, ViberSessionDetail } from "../../apps/core/vibers/contracts";

@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { Rpc } from "../../apps/core/rpc";
-import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
+import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity/antigravity";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import type { Settings } from "../../apps/core/domain";
 import type { ViberSession } from "../../apps/core/vibers/contracts";
 import { localMemoryModels } from "../../apps/core/vibers/memory-local";

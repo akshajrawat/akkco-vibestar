@@ -5,7 +5,7 @@ import { configurationError } from "../../apps/core/execution/providers/contract
 import {
   detectOpenCode,
   discoverOpenCodeModels,
-} from "../../apps/core/execution/providers/opencode-models";
+} from "../../apps/core/execution/providers/opencode/opencode-models";
 
 vi.mock("../../apps/core/execution/runtime/sandbox", () => ({
   openCodeProbeInvocation: async (_cwd: string, args: string[], setupDeadline?: number) => ({

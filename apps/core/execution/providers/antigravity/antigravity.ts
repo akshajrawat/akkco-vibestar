@@ -1,4 +1,4 @@
-import { capture, checked, type ProcessInputProtocol } from "../runtime/process";
+import { capture, checked, type ProcessInputProtocol } from "../../runtime/process";
 import {
   object,
   parseLine,
@@ -8,8 +8,8 @@ import {
   type AgentProvider,
   type AgentRunRequest,
   type ProviderDetection,
-} from "./contracts";
-import { AdeError, type NormalizedEvent } from "../../domain";
+} from "../contracts";
+import { AdeError, type NormalizedEvent } from "../../../domain";
 import { antigravityAcpConversation, antigravitySharedDirectories } from "./antigravity-acp";
 
 // The CLI exposes these models with provider-managed reasoning and rejects --effort.

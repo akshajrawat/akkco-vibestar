@@ -1,7 +1,7 @@
-import { execute } from "../runtime/process";
-import { object, parseLine, providerCapability, type ProviderDetection } from "./contracts";
+import { execute } from "../../runtime/process";
+import { object, parseLine, providerCapability, type ProviderDetection } from "../contracts";
 
-import { openCodeProbeInvocation } from "../runtime/sandbox";
+import { openCodeProbeInvocation } from "../../runtime/sandbox";
 
 type Model = ProviderDetection["models"][number];
 

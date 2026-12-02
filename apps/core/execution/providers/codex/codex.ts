@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
-import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
-import { capture, checked } from "../runtime/process";
+import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
+import { capture, checked } from "../../runtime/process";
 import {
   object,
   providerCapability,
@@ -8,8 +8,8 @@ import {
   type AgentProvider,
   type AgentRunRequest,
   type ProviderDetection,
-} from "./contracts";
-import type { NormalizedEvent } from "../../domain";
+} from "../contracts";
+import type { NormalizedEvent } from "../../../domain";
 import { discoverCodexModels } from "./codex-models";
 import { codexSchema, codexResult } from "./codex-schema";
 import { codexConversation, codexSessionEvent } from "./codex-conversation";

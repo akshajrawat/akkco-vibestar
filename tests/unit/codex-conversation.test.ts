@@ -5,8 +5,8 @@ import { sharedFilesMount, sharedServicesMount } from "../../apps/core/computers
 import {
   codexConversation,
   codexMemoryEvent,
-} from "../../apps/core/execution/providers/codex-conversation";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
+} from "../../apps/core/execution/providers/codex/codex-conversation";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import { execute } from "../../apps/core/execution/runtime/process";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 

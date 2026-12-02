@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode-acp";
+import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode/opencode-acp";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 
 const baseRequest: AgentRunRequest = {

@@ -3,11 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { sharedFilesMount, sharedServicesMount } from "../../apps/core/computers/contracts";
 import { AdeError } from "../../apps/core/domain";
-import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity";
+import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity/antigravity";
 import {
   antigravityAcpConversation,
   antigravityAcpNormalize,
-} from "../../apps/core/execution/providers/antigravity-acp";
+} from "../../apps/core/execution/providers/antigravity/antigravity-acp";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 
 const baseRequest: AgentRunRequest = {

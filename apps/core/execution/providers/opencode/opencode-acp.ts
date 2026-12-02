@@ -1,10 +1,10 @@
 import { dirname } from "node:path";
 
-import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
-import { AdeError, type NormalizedEvent } from "../../domain";
-import type { ProcessInputProtocol } from "../runtime/process";
-import { object, parseLine, withSystemInstructions, type AgentRunRequest } from "./contracts";
-import { antigravityAcpNormalize } from "./antigravity-acp";
+import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
+import { AdeError, type NormalizedEvent } from "../../../domain";
+import type { ProcessInputProtocol } from "../../runtime/process";
+import { object, parseLine, withSystemInstructions, type AgentRunRequest } from "../contracts";
+import { antigravityAcpNormalize } from "../antigravity/antigravity-acp";
 
 type OpenCodePhase =
   | "initialize"

@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import type { NormalizedEvent } from "../../apps/core/domain";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
-import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode-acp";
-import { detectOpenCode } from "../../apps/core/execution/providers/opencode-models";
+import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode/opencode-acp";
+import { detectOpenCode } from "../../apps/core/execution/providers/opencode/opencode-models";
 import { execute } from "../../apps/core/execution/runtime/process";
 
 const live = process.env.OPENCODE_LIVE === "1" ? it : it.skip;

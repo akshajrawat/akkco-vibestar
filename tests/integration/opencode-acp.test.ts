@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import type { NormalizedEvent } from "../../apps/core/domain";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
-import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode-acp";
+import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode/opencode-acp";
 import { execute } from "../../apps/core/execution/runtime/process";
 
 const server = String.raw`

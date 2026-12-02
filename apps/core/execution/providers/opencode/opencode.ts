@@ -1,5 +1,5 @@
-import { AdeError, type NormalizedEvent } from "../../domain";
-import type { AgentProvider, AgentRunRequest, ProviderDetection } from "./contracts";
+import { AdeError, type NormalizedEvent } from "../../../domain";
+import type { AgentProvider, AgentRunRequest, ProviderDetection } from "../contracts";
 import { detectOpenCode } from "./opencode-models";
 import { openCodeAcpConversation } from "./opencode-acp";
 

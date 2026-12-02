@@ -2,7 +2,7 @@ import { sharedFilesMount } from "../../computers/contracts";
 import { sharedComputerInstructions } from "../../tools/computer/instructions";
 import { z } from "zod";
 import { Usage } from "../output/usage";
-import { discoverCodexModels } from "../providers/codex-models";
+import { discoverCodexModels } from "../providers/codex/codex-models";
 import { sandboxInvocation } from "../runtime/sandbox";
 import { mkdir, open, readdir, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ import { executionSchema } from "./execution-output";
 import { ViberSessionStore } from "../../vibers/store";
 import type { ViberMemory } from "../../vibers/memory";
 import type { MemoryTurnScope } from "../../vibers/memory";
-import { codexMemoryEvent } from "../providers/codex-conversation";
+import { codexMemoryEvent } from "../providers/codex/codex-conversation";
 import {
   object,
   providerCapability,

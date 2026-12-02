@@ -29,7 +29,7 @@ import type {
 import { sharedFilesMount } from "../../apps/core/computers/contracts";
 import { AgentRunner } from "../../apps/core/execution/agents/agent-runner";
 import { createFixtureEngine, detectFixtureProvider } from "../helpers/fixtures";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import { VIBESTAR_DB_NAME } from "../../apps/core/storage/contracts";
 import { viberSnapshotKeyPath } from "../../apps/core/storage/viber-snapshots";
 
