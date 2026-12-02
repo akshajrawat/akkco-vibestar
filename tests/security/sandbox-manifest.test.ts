@@ -102,6 +102,33 @@ const fs=require('node:fs/promises');const net=require('node:net');
     expect(await readFile(join(state, "new-session-fixture"), "utf8")).toBe("provider update");
     expect(await readFile(join(task.worktree_path, "source.txt"), "utf8")).toBe("base\n");
 
+    // npm global installs link ~/.local/bin to another bin directory, which links to the package.
+    const globalBin = join(fixture.home, ".npm-global", "bin");
+    await mkdir(globalBin, { recursive: true });
+
+    await symlink(
+      join("..", "..", ".local", "share", "node_modules", "fixture-cli", "bin", "fixture.cjs"),
+      join(globalBin, "vibestar-global-cli"),
+    );
+
+    await symlink(join(globalBin, "vibestar-global-cli"), join(localBin, "vibestar-global-cli"));
+
+    const linked = await execute({
+      ...(await sandboxInvocation(
+        engine.root,
+        engine.db,
+        task,
+        { program: "vibestar-global-cli", args: [] },
+        true,
+        undefined,
+        "codex",
+      )),
+      cwd: task.worktree_path,
+    });
+
+    expect(linked.code, linked.stderr).toBe(0);
+    expect(linked.stdout).toContain("TOOLCHAIN_OK");
+
     for (const program of [activeDatabase, snapshotKey]) {
       await expect(
         sandboxInvocation(engine.root, engine.db, task, { program, args: [] }, true),
