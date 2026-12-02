@@ -12,9 +12,11 @@ import {
   sandboxInvocation,
 } from "../../apps/core/execution/runtime/sandbox";
 import { execute } from "../../apps/core/execution/runtime/process";
+import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode-acp";
 import { viberSnapshotKeyPath } from "../../apps/core/storage/viber-snapshots";
 import { openNativeTools } from "../../apps/core/tools/transport";
 import { createLayout } from "../../apps/core/workspace/paths";
+import type { WorkspaceAssignment } from "../../apps/core/domain";
 import { createFixtureEngine, fixtureRepository, prepareFixtureTask } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
 
@@ -417,6 +419,212 @@ it("persists sandbox OpenCode sessions without changing live provider files", as
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+const signal = () => {
+  let resolve = () => {};
+
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+
+  return { promise, resolve };
+};
+
+it("overlaps OpenCode Viber and team sandboxes and resumes each private native session", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-concurrent-"));
+  fixture.home = join(dir, "home");
+  const data = join(fixture.home, ".local", "share", "opencode");
+  await mkdir(data, { recursive: true });
+  await writeFile(join(data, "host-session"), "host state");
+  const engine = await createFixtureEngine(join(dir, "data"));
+  const release = signal();
+  const active: Promise<unknown>[] = [];
+
+  try {
+    const model = "opencode-go/fixture";
+
+    const viber = async (profileId: string) => {
+      const session = engine.viberSessions.store.create({
+        request_id: randomUUID(),
+        profile_id: profileId,
+        selection: { provider: "opencode", model, effort: "default" },
+      });
+
+      const cwd = await engine.viberSessions.prepareWorkspace(session.id, session.profile_id);
+      return prepare(engine.viberSessions.store.workspace(session.id), cwd, session.id);
+    };
+
+    // Team participants run in their own workspace without a Viber session.
+    const { repo } = await fixtureRepository(engine, dir);
+
+    const team = async (id: string) => {
+      const workspace = await prepareFixtureTask(engine, repo, id);
+      return prepare(workspace, workspace.worktree_path);
+    };
+
+    const prepare = (workspace: WorkspaceAssignment, cwd: string, sessionId?: string) => {
+      const nativeId = randomUUID();
+
+      return async (threadId?: string) => {
+        const acp = openCodeAcpConversation({
+          runId: randomUUID(),
+          cwd,
+          stage: 0,
+          access: "read-only",
+          config: { model, effort: "default", timeout_secs: 10 },
+          prompt: "Fixture turn",
+          conversation: { threadId },
+          schema: {},
+          schemaPath: "",
+        });
+
+        const invocation = await sandboxInvocation(
+          engine.root,
+          engine.db,
+          workspace,
+          {
+            program: "node",
+            args: ["-e", openCodeSessionFixture, data, nativeId, model],
+            inputProtocol: {
+              ...acp.inputProtocol,
+              start: (send, end) => {
+                acp.inputProtocol.start(send, end);
+                void release.promise.then(() => send({ method: "fixture/release" }));
+              },
+            },
+          },
+          true,
+          undefined,
+          "opencode",
+          cwd,
+          [],
+          sessionId,
+        );
+
+        const ready = signal();
+        const confirmed: string[] = [];
+
+        const done = execute({
+          ...invocation,
+          cwd,
+          timeoutMs: 10000,
+          onLine: (stream, line) => {
+            if (stream === "stderr" && line === "fixture ready") {
+              ready.resolve();
+            } else if (stream === "stdout") {
+              const id = acp.conversationId(JSON.parse(line));
+              if (id) {
+                confirmed.push(id);
+              }
+            }
+          },
+        });
+
+        active.push(done);
+        return { ready: ready.promise, done, confirmed, nativeId };
+      };
+    };
+
+    const starters = await Promise.all([
+      viber(testProfileIds.implementer),
+      viber(testProfileIds.reviewer),
+      team("opencode-team-a"),
+      team("opencode-team-b"),
+    ]);
+
+    const runs = await Promise.all(starters.map((start) => start()));
+
+    await Promise.all(
+      runs.map(({ ready, done }) =>
+        Promise.race([
+          ready,
+          done.then((result) => {
+            throw new Error(`Sandbox exited before reaching the prompt: ${result.stderr}`);
+          }),
+        ]),
+      ),
+    );
+
+    const duplicate = await starters[0]();
+    const busy = await duplicate.done;
+    expect(busy.code).not.toBe(0);
+    expect(busy.stderr).toContain("OpenCode session storage is already in use");
+    expect(duplicate.confirmed).toEqual([]);
+
+    release.resolve();
+    for (const run of runs) {
+      const result = await run.done;
+      expect(result.code, result.stderr).toBe(0);
+      expect(run.confirmed).toEqual([run.nativeId]);
+    }
+
+    const resumed = await Promise.all(starters.map((start, index) => start(runs[index].nativeId)));
+
+    for (const run of resumed) {
+      const result = await run.done;
+      expect(result.code, result.stderr).toBe(0);
+      expect(run.confirmed).toEqual([run.nativeId]);
+    }
+
+    expect(await readFile(join(data, "host-session"), "utf8")).toBe("host state");
+    await expect(readFile(join(data, "session"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    release.resolve();
+    await Promise.allSettled(active);
+    await engine.close();
+    fixture.home = "";
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20000);
+
+const openCodeSessionFixture = `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const readline = require("node:readline");
+const [data, sessionId, model] = process.argv.slice(1);
+const saved = data + "/session";
+const configOptions = [
+  { id: "model", currentValue: model },
+  { id: "mode", currentValue: "plan", options: [{ value: "plan" }] },
+];
+let promptId;
+let released = false;
+const reply = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  switch (method) {
+    case "initialize":
+      reply(id, { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
+      break;
+    case "session/new":
+      assert.equal(fs.readFileSync(data + "/host-session", "utf8"), "host state");
+      fs.writeFileSync(saved, sessionId, { flag: "wx" });
+      fs.writeFileSync(data + "/host-session", sessionId);
+      reply(id, { sessionId, configOptions });
+      break;
+    case "session/resume":
+      assert.equal(params.sessionId, sessionId);
+      assert.equal(fs.readFileSync(saved, "utf8"), sessionId);
+      assert.equal(fs.readFileSync(data + "/host-session", "utf8"), sessionId);
+      reply(id, { sessionId, configOptions });
+      break;
+    case "session/set_config_option":
+      reply(id, { configOptions });
+      break;
+    case "session/prompt":
+      assert.throws(() => fs.writeFileSync("forbidden", "write"), { code: "EROFS" });
+      console.error("fixture ready");
+      promptId = id;
+      break;
+    case "fixture/release":
+      released = true;
+      break;
+  }
+  if (released && promptId !== undefined) {
+    reply(promptId, { stopReason: "end_turn" });
+  }
+});
+`;
 
 it("discards discovery provider writes after process failure and cancellation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-probe-"));

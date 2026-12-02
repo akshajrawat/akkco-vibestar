@@ -30,7 +30,7 @@ sequenceDiagram
     Chat->>OC: Dispatch prompt with gated recalled facts and scoped MCP tools
     Note over Chat,OC: Only attached Vibestar tools can be approved during this prompt
     OC-->>Chat: Stream message, thought and tool updates
-    Note over OC: Vibestar keeps resume data in a private sandbox layer
+    Note over OC: Each Viber session or team workspace keeps resume data in its own sandbox layer
     Note over Chat,OC: Creating or converting a schedule to an OpenCode instruction is blocked
     User->>Chat: Switch back to Codex and send
     Chat->>Codex: Resume thread with Antigravity exchange and new message

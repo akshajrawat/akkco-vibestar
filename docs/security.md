@@ -41,8 +41,11 @@ sandboxes and official account restrictions remain separate requirements.
 
 OpenCode V2 stores its credentials and conversation transcripts together. Vibestar
 uses read-only lower layers for the live provider directories and keeps conversation
-writes in a private copy-on-write layer under its data root. This lets foreground
-conversations resume with either workspace access mode. Configuration, cache and
+writes in a private copy-on-write layer per Viber session or team workspace under
+its data root. Concurrent conversations use separate writable layers, and each
+layer has an exclusive lock for the life of its sandbox. Runs without either
+scope use a temporary layer. Foreground conversations can resume
+with either workspace access mode. Configuration, cache and
 runtime state writes are discarded when the sandbox exits. Discovery uses only
 temporary in-memory write layers and sends no prompts. Live provider directories
 must resolve outside Vibestar’s managed data root.

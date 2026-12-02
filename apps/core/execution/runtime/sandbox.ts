@@ -1,6 +1,7 @@
 import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
 import { gitChecked } from "../../workspace/git-command";
 import { homedir } from "node:os";
+import { createHash } from "node:crypto";
 import { dirname, join, isAbsolute, resolve } from "node:path";
 import { mkdir, realpath, lstat, readlink, readFile, writeFile } from "node:fs/promises";
 import { AdeError, type WorkspaceAssignment } from "../../domain";
@@ -333,6 +334,7 @@ export const sandboxInvocation = async (
   }
 
   const configurationMounts: string[] = [];
+  let openCodeStorage: string | undefined;
   if (provider === "opencode") {
     if (background) {
       throw new AdeError(
@@ -342,17 +344,30 @@ export const sandboxInvocation = async (
     }
 
     const [{ source, target }, ...temporary] = await openCodeSources(root, home, cwd);
-    const storage = await managedPath(root, join(root, "state", "opencode"));
-    const data = join(storage, "data");
-    const work = join(storage, "overlay-work");
-    for (const directory of [data, work]) {
-      await mkdir(await managedPath(root, directory), { recursive: true, mode: 0o700 });
-    }
 
-    if (source) {
-      args.push("--overlay-src", source, "--overlay", data, work, target);
+    // Each conversation owns its writable layer; OverlayFS refuses shared upper and work directories.
+    const scope = viberSessionId
+      ? join("vibers", createHash("sha256").update(viberSessionId).digest("hex"))
+      : task
+        ? join("workspaces", createHash("sha256").update(task.id).digest("hex"))
+        : null;
+
+    if (scope) {
+      const storage = await managedPath(root, join(root, "state", "opencode", scope));
+      openCodeStorage = storage;
+      const data = join(storage, "data");
+      const work = join(storage, "overlay-work");
+      for (const directory of [data, work]) {
+        await mkdir(await managedPath(root, directory), { recursive: true, mode: 0o700 });
+      }
+
+      if (source) {
+        args.push("--overlay-src", source, "--overlay", data, work, target);
+      } else {
+        args.push("--bind", data, target);
+      }
     } else {
-      args.push("--bind", data, target);
+      args.push(...temporaryOpenCodeMount(source, target));
     }
 
     for (const { source, target } of temporary) {
@@ -702,8 +717,23 @@ exec "$@"`,
 
   args.push(invocation.program, ...invocation.args);
   return {
-    program: "bwrap",
-    args,
+    program: openCodeStorage ? "/bin/sh" : "bwrap",
+    args: openCodeStorage
+      ? [
+          "-ec",
+          // Bubblewrap keeps the locked descriptor open for the sandbox lifetime.
+          `exec 9<"$1"
+if ! flock --nonblock 9; then
+  echo "OpenCode session storage is already in use or could not be locked." >&2
+  exit 1
+fi
+shift
+exec bwrap --sync-fd 9 "$@"`,
+          "vibestar-opencode",
+          openCodeStorage,
+          ...args,
+        ]
+      : args,
     input: invocation.input,
     inputProtocol: invocation.inputProtocol,
   };
