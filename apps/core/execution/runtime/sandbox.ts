@@ -343,35 +343,23 @@ export const sandboxInvocation = async (
       );
     }
 
-    const [{ source, target }, ...temporary] = await openCodeSources(root, home, cwd);
+    // Every turn sees the current host login; provider writes are discarded with the sandbox.
+    for (const { source, target } of await openCodeSources(root, home, cwd)) {
+      args.push(...temporaryOpenCodeMount(source, target));
+    }
 
-    // Each conversation owns its writable layer; OverlayFS refuses shared upper and work directories.
     const scope = viberSessionId
       ? join("vibers", createHash("sha256").update(viberSessionId).digest("hex"))
       : task
         ? join("workspaces", createHash("sha256").update(task.id).digest("hex"))
         : null;
 
+    // Only this conversation's exported native session persists between turns.
     if (scope) {
-      const storage = await managedPath(root, join(root, "state", "opencode", scope));
-      openCodeStorage = storage;
-      const data = join(storage, "data");
-      const work = join(storage, "overlay-work");
-      for (const directory of [data, work]) {
-        await mkdir(await managedPath(root, directory), { recursive: true, mode: 0o700 });
-      }
-
-      if (source) {
-        args.push("--overlay-src", source, "--overlay", data, work, target);
-      } else {
-        args.push("--bind", data, target);
-      }
-    } else {
-      args.push(...temporaryOpenCodeMount(source, target));
-    }
-
-    for (const { source, target } of temporary) {
-      args.push(...temporaryOpenCodeMount(source, target));
+      openCodeStorage = await managedPath(root, join(root, "state", "opencode", scope));
+      const sessions = await managedPath(root, join(openCodeStorage, "session"));
+      await mkdir(sessions, { recursive: true, mode: 0o700 });
+      args.push("--bind", sessions, openCodeSessionMount);
     }
   } else if (provider) {
     const state = join(home, provider === "antigravity" ? ".gemini" : ".codex");
@@ -715,26 +703,80 @@ exec "$@"`,
     );
   }
 
+  if (openCodeStorage) {
+    args.push("/bin/sh", "-ec", openCodeSessionScript, "vibestar-opencode-session");
+  }
+
   args.push(invocation.program, ...invocation.args);
   return {
     program: openCodeStorage ? "/bin/sh" : "bwrap",
     args: openCodeStorage
-      ? [
-          "-ec",
-          // Bubblewrap keeps the locked descriptor open for the sandbox lifetime.
-          `exec 9<"$1"
-if ! flock --nonblock 9; then
-  echo "OpenCode session storage is already in use or could not be locked." >&2
-  exit 1
-fi
-shift
-exec bwrap --sync-fd 9 "$@"`,
-          "vibestar-opencode",
-          openCodeStorage,
-          ...args,
-        ]
+      ? ["-ec", openCodeLockScript, "vibestar-opencode", openCodeStorage, ...args]
       : args,
     input: invocation.input,
     inputProtocol: invocation.inputProtocol,
   };
 };
+
+const openCodeSessionMount = "/mnt/vibestar-opencode-session";
+
+/**
+ * Restores and saves one conversation through OpenCode's session import/export
+ * commands, so credentials and unrelated sessions never enter Vibestar storage.
+ */
+const openCodeSessionScript = `umask 077
+store=${openCodeSessionMount}
+opencode=$1
+shift
+sessions() {
+  "$opencode" session list --standalone --format json </dev/null >/tmp/vibestar-session-list
+  sed -n 's/^ *"id": "\\(ses_[A-Za-z0-9_-]*\\)",\\{0,1\\}$/\\1/p' /tmp/vibestar-session-list
+}
+if [ -s "$store/session.json" ]; then
+  "$opencode" session import "$store/session.json" --standalone </dev/null >&2
+fi
+sessions >/tmp/vibestar-sessions-before
+trap : HUP INT TERM
+status=0
+"$opencode" "$@" || status=$?
+sessions >/tmp/vibestar-sessions-after
+created=$(grep -vxFf /tmp/vibestar-sessions-before /tmp/vibestar-sessions-after || true)
+if [ "$(printf '%s' "$created" | grep -c .)" -gt 1 ]; then
+  echo "OpenCode created more than one session in a single turn." >&2
+  exit 1
+fi
+id=$created
+if [ -z "$id" ] && [ -s "$store/session.id" ]; then
+  id=$(cat "$store/session.id")
+fi
+if [ -n "$id" ]; then
+  if ! "$opencode" session export "$id" --standalone </dev/null >"$store/session.json.next"; then
+    echo "OpenCode session could not be saved." >&2
+    exit 1
+  fi
+  printf '%s\\n' "$id" >"$store/session.id.next"
+  mv -f "$store/session.json.next" "$store/session.json"
+  mv -f "$store/session.id.next" "$store/session.id"
+fi
+exit "$status"`;
+
+/**
+ * Admits one sandbox per conversation and returns only after the previous one fully exits.
+ * Bubblewrap's monitor exits with the payload while its init still holds the sandbox open.
+ */
+const openCodeLockScript = `storage=$1
+shift
+exec 8<"$storage"
+if ! flock --nonblock 8; then
+  echo "OpenCode session storage is already in use or could not be locked." >&2
+  exit 1
+fi
+exec 9<"$storage/session"
+flock 9
+trap : HUP INT TERM
+status=0
+bwrap --sync-fd 9 "$@" 8<&- || status=$?
+exec 9<&-
+exec 9<"$storage/session"
+flock 9
+exit "$status"`;

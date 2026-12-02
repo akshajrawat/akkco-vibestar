@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   baselineSchema,
   openCodeCompatibilitySchema,
+  openCodeRollbackRepair,
   openCodeSessionMigration,
   schemaVersion,
   sharedComputerSchema,
@@ -473,6 +474,8 @@ export class Database {
           ).length
         ) {
           this.connection.exec(openCodeSessionMigration);
+        } else {
+          this.connection.exec(openCodeRollbackRepair);
         }
       });
 

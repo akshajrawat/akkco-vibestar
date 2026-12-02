@@ -29,6 +29,7 @@ export class AntigravityProvider implements AgentProvider {
     memory: true,
     systemInstructionsOnce: true,
     schedules: true,
+    fixedSessionDirectory: false,
   } as const;
 
   private activeAcp?: ReturnType<typeof antigravityAcpConversation>;

@@ -279,6 +279,36 @@ ${viberSchedulesSchema}
 `;
 
 // These extensions retain the schema-0 representation consumed by older binaries.
+// Older binaries reject this unknown Codex model instead of silently switching providers.
+export const openCodeRollbackModel = "opencode (requires a newer Vibestar)";
+
+const rollbackSelection = JSON.stringify({
+  provider: "codex",
+  model: openCodeRollbackModel,
+  effort: "high",
+});
+
+const legacySelectionTrigger = `
+CREATE TRIGGER viber_legacy_selection AFTER UPDATE OF selection ON viber_sessions
+BEGIN
+  UPDATE viber_sessions SET opencode_selection=NULL, opencode_active_thread=NULL WHERE id=NEW.id;
+END;
+`;
+
+// Records written before the rollback model existed carried a dispatchable CLI default.
+export const openCodeRollbackRepair = `
+DROP TRIGGER viber_legacy_selection;
+UPDATE viber_sessions SET selection='${rollbackSelection}'
+WHERE opencode_selection IS NOT NULL
+  AND json_extract(selection,'$.provider')='codex' AND json_extract(selection,'$.model')='';
+UPDATE agent_profile_revisions
+SET data=json_set(data,'$.execution.model','${openCodeRollbackModel}')
+WHERE json_extract(data,'$.execution.provider')='codex' AND json_extract(data,'$.execution.model')=''
+  AND EXISTS(SELECT 1 FROM viber_opencode_profiles o
+    WHERE o.profile_id=agent_profile_revisions.profile_id
+      AND o.revision=agent_profile_revisions.revision);
+${legacySelectionTrigger}`;
+
 export const openCodeCompatibilitySchema = `
 CREATE TABLE IF NOT EXISTS viber_opencode_profiles(
   profile_id TEXT NOT NULL,
@@ -300,7 +330,7 @@ INSERT INTO viber_opencode_profiles(profile_id,revision,execution)
 SELECT profile_id,revision,json_extract(data,'$.execution') FROM agent_profile_revisions
 WHERE json_extract(data,'$.execution.provider')='opencode';
 UPDATE agent_profile_revisions
-SET data=json_set(data,'$.execution.provider','codex','$.execution.model','','$.execution.effort','high')
+SET data=json_set(data,'$.execution.provider','codex','$.execution.model','${openCodeRollbackModel}','$.execution.effort','high')
 WHERE json_extract(data,'$.execution.provider')='opencode';
 
 UPDATE viber_sessions SET
@@ -309,16 +339,13 @@ UPDATE viber_sessions SET
     CASE WHEN json_extract(thread,'$.provider')='opencode' THEN thread END),
   opencode_active_thread=CASE WHEN json_extract(thread,'$.provider')='opencode' THEN thread END,
   selection=CASE WHEN json_extract(selection,'$.provider')='opencode'
-    THEN '{"provider":"codex","model":"","effort":"high"}' ELSE selection END,
+    THEN '${rollbackSelection}' ELSE selection END,
   thread=CASE WHEN json_extract(thread,'$.provider')='opencode' THEN NULL ELSE thread END,
   threads=json_remove(threads,'$.opencode')
 WHERE json_extract(selection,'$.provider')='opencode' OR
   json_extract(thread,'$.provider')='opencode' OR json_type(threads,'$.opencode') IS NOT NULL;
 
-CREATE TRIGGER viber_legacy_selection AFTER UPDATE OF selection ON viber_sessions
-BEGIN
-  UPDATE viber_sessions SET opencode_selection=NULL, opencode_active_thread=NULL WHERE id=NEW.id;
-END;
+${legacySelectionTrigger}
 CREATE TRIGGER viber_opencode_clear AFTER INSERT ON viber_messages
 WHEN NEW.role='user' AND NEW.content='/clear' AND NEW.configuration IS NULL AND NEW.status='completed'
 BEGIN

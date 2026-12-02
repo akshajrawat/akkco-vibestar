@@ -30,7 +30,8 @@ sequenceDiagram
     Chat->>OC: Dispatch prompt with scoped MCP tools
     Note over Chat,OC: Only attached Vibestar tools can be approved during this prompt
     OC-->>Chat: Stream message, thought and tool updates
-    Note over OC: Each Viber session or team workspace keeps resume data in its own sandbox layer
+    Note over OC: Each turn starts from the current OpenCode login<br/>Only this conversation's exported session is kept between turns
+    Note over Chat,OC: The session stays in the private workspace<br/>Shared Computer files are attached only when shared
     Note over Chat,OC: Creating or converting a schedule to an OpenCode instruction is blocked
     User->>Chat: Switch back to Codex and send
     Chat->>Codex: Resume thread with Antigravity exchange and new message
@@ -86,9 +87,15 @@ sequenceDiagram
         User->>Chat: Stop response
         Chat->>Codex: Interrupt process
     else OpenCode
+        Chat->>OC: Dispatch prompt
+        User->>Chat: Stop response
         Chat->>OC: Send session/cancel
-        OC-->>Chat: Reply to prompt with cancelled
-        Chat->>OC: Close stdin after bounded grace period
+        alt ACP acknowledges within grace period
+            OC-->>Chat: Reply to prompt with cancelled
+            Chat->>OC: Close stdin
+        else ACP process stays open past grace period
+            Chat->>OC: Interrupt process without an acknowledgment
+        end
     end
     Chat-->>User: Show Continue where you left off
     opt User selects another provider for the stopped turn

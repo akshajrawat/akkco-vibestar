@@ -404,7 +404,10 @@ export class AgentRunner {
 
       const sharedComputer = options.sharedComputer && {
         ...options.sharedComputer,
-        useAsCwd: viberWorkspace?.workspace_kind === "managed" && (await readdir(cwd)).length === 0,
+        useAsCwd:
+          !provider.traits.fixedSessionDirectory &&
+          viberWorkspace?.workspace_kind === "managed" &&
+          (await readdir(cwd)).length === 0,
       };
 
       const providerCwd = sharedComputer?.useAsCwd ? sharedFilesMount : cwd;
@@ -427,7 +430,8 @@ export class AgentRunner {
       if (!detection.connected) {
         throw new AdeError(
           "authentication",
-          `Connect ${provider.name} on the Providers page using the official CLI.`,
+          detection.error ||
+            `Connect ${provider.name} on the Providers page using the official CLI.`,
         );
       }
 

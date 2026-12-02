@@ -27,6 +27,7 @@ export class CodexProvider implements AgentProvider {
     memory: true,
     systemInstructionsOnce: false,
     schedules: true,
+    fixedSessionDirectory: false,
   } as const;
 
   outputSchema = codexSchema;

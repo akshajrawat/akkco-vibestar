@@ -16,6 +16,7 @@ export class OpenCodeProvider implements AgentProvider {
     memory: true,
     systemInstructionsOnce: false,
     schedules: false,
+    fixedSessionDirectory: true,
   } as const;
 
   private activeAcp?: ReturnType<typeof openCodeAcpConversation>;

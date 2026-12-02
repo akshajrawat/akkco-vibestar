@@ -29,6 +29,8 @@ export interface ProviderTraits {
   systemInstructionsOnce: boolean;
   /** Detached scheduled instructions can run without exposing foreground state. */
   schedules: boolean;
+  /** Native sessions are bound to their directory, so shared files are only attached. */
+  fixedSessionDirectory: boolean;
 }
 
 export interface NativeToolAttachment {
@@ -86,6 +88,10 @@ export const supportedEfforts = (d: ProviderDetection | undefined, model: string
 export const configurationError = (d: ProviderDetection, config: StageConfig) => {
   if (config.model && !d.models.some((m) => m.id === config.model)) {
     return `${d.provider} model '${config.model}' is not available from the official CLI. Refresh model discovery.`;
+  }
+
+  if (!config.model && d.models.length && !d.models.some((m) => m.isDefault) && !d.efforts.length) {
+    return `Choose a model. The ${d.provider} CLI did not report its default model.`;
   }
 
   const efforts = supportedEfforts(d, config.model);

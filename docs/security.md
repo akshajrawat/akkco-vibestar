@@ -39,16 +39,18 @@ that boundary. Vibestar does not read, deserialize or copy OAuth credentials, an
 not claim complete credential isolation from a malicious provider executable. Provider
 sandboxes and official account restrictions remain separate requirements.
 
-OpenCode V2 stores its credentials and conversation transcripts together. Vibestar
-uses read-only lower layers for the live provider directories and keeps conversation
-writes in a private copy-on-write layer per Viber session or team workspace under
-its data root. Concurrent conversations use separate writable layers, and each
-layer has an exclusive lock for the life of its sandbox. Runs without either
-scope use a temporary layer. Foreground conversations can resume
-with either workspace access mode. Configuration, cache and
-runtime state writes are discarded when the sandbox exits. Discovery uses only
-temporary in-memory write layers and sends no prompts. Live provider directories
-must resolve outside Vibestar’s managed data root.
+OpenCode V2 stores its credentials and conversation transcripts together. Every
+OpenCode sandbox mounts the live provider directories as read-only lower layers under
+temporary in-memory write layers, so each turn sees the current host login and all
+provider writes are discarded when it exits. Vibestar persists only the conversation's
+own native session, through OpenCode's `session export` and `session import` commands,
+in a private directory per Viber session or team workspace under its data root.
+Credentials and unrelated sessions never enter that directory. Each directory admits
+one sandbox at a time and is released only after that sandbox has fully shut down.
+Other conversations run concurrently. Runs without either scope keep nothing. The
+session directory is always the private workspace, and Shared Computer files are
+attached only on turns that are granted them. Discovery sends no prompts. Live
+provider directories must resolve outside Vibestar’s managed data root.
 
 OpenCode supports plain reminders. Detached instruction schedules are blocked
 because the foreground store contains credentials and chat history. ACP allows a

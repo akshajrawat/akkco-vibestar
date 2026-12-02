@@ -1,4 +1,4 @@
-import { execute, checked, capture } from "../runtime/process";
+import { execute } from "../runtime/process";
 import { object, parseLine, providerCapability, type ProviderDetection } from "./contracts";
 
 import { openCodeProbeInvocation } from "../runtime/sandbox";
@@ -38,6 +38,7 @@ const efforts = (result: Record<string, unknown>) => {
 export const discoverOpenCodeModels = async (
   cwd: string,
   signal?: AbortSignal,
+  deadline = Date.now() + 20000,
 ): Promise<Discovery> => {
   let send: ((message: unknown) => void) | undefined;
   let end: (() => void) | undefined;
@@ -242,7 +243,7 @@ export const discoverOpenCodeModels = async (
     ...(await openCodeProbeInvocation(cwd, ["acp", "--log-level", "error"])),
     cwd,
     signal,
-    timeoutMs: 20000,
+    deadline,
     inputProtocol,
   });
 
@@ -265,6 +266,9 @@ export const discoverOpenCodeModels = async (
 
 const version = (value: string) => value.match(/(\d+)\.(\d+)\./);
 
+/** Bounds every OpenCode probe so a hung CLI cannot hold up other providers' detection. */
+const detectionBudgetMs = 30000;
+
 export const detectOpenCode = async (
   cwd: string,
   signal?: AbortSignal,
@@ -280,18 +284,32 @@ export const detectOpenCode = async (
     error: null,
   };
 
+  const deadline = Date.now() + detectionBudgetMs;
+
+  const probe = async (command: string[]) => ({
+    ...(await openCodeProbeInvocation(cwd, command)),
+    cwd,
+    signal,
+    deadline,
+  });
+
   try {
-    const lookup = await capture("which", ["opencode"], cwd, signal);
+    const lookup = await execute({ program: "which", args: ["opencode"], cwd, signal, deadline });
     if (lookup.code !== 0) {
       return detection;
     }
 
-    const versionProbe = await openCodeProbeInvocation(cwd, ["--version"]);
-    detection.version = await checked(versionProbe.program, versionProbe.args, cwd, signal);
+    const versionOutput = await execute(await probe(["--version"]));
+    if (versionOutput.code !== 0) {
+      throw new Error(
+        `OpenCode --version exited ${versionOutput.code}: ${versionOutput.stderr.trim().slice(-1000)}`,
+      );
+    }
+
+    detection.version = versionOutput.stdout.trim();
     detection.installed = true;
 
-    const helpProbe = await openCodeProbeInvocation(cwd, ["--help"]);
-    const help = await capture(helpProbe.program, helpProbe.args, cwd, signal);
+    const help = await execute(await probe(["--help"]));
     if (!/\bacp\b/.test(help.stdout + help.stderr)) {
       detection.error = "Installed OpenCode has no ACP server. Update OpenCode.";
       return detection;
@@ -303,12 +321,7 @@ export const detectOpenCode = async (
       return detection;
     }
 
-    const auth = await execute({
-      ...(await openCodeProbeInvocation(cwd, ["auth", "list", "--standalone", "--format", "json"])),
-      cwd,
-      signal,
-      timeoutMs: 20000,
-    });
+    const auth = await execute(await probe(["auth", "list", "--standalone", "--format", "json"]));
 
     if (auth.code !== 0) {
       detection.error = `OpenCode authentication could not be read: ${auth.stderr.trim().slice(-1000)}`;
@@ -334,15 +347,15 @@ export const detectOpenCode = async (
       return detection;
     }
 
+    const discovery = await discoverOpenCodeModels(cwd, signal, deadline);
+    detection.models = discovery.models;
+    detection.connected = true;
+
     detection.capabilities = [
       providerCapability.officialCli,
       providerCapability.acp,
       providerCapability.nativeConversations,
     ];
-
-    const discovery = await discoverOpenCodeModels(cwd, signal);
-    detection.models = discovery.models;
-    detection.connected = true;
 
     detection.accountLabel = connected
       .flatMap((account) => {
@@ -360,8 +373,8 @@ export const detectOpenCode = async (
       detection.connected = false;
     }
 
-    const selected = detection.models.find((model) => model.isDefault) || detection.models[0];
-    detection.efforts = selected?.supportedEfforts ?? [];
+    // Without a reported CLI default, the user must choose a model explicitly.
+    detection.efforts = detection.models.find((model) => model.isDefault)?.supportedEfforts ?? [];
   } catch (error) {
     detection.error = String(error instanceof Error ? error.message : error);
   }

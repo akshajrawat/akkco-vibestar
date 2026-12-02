@@ -22,16 +22,43 @@ login flows. Discoverable models/efforts come from those CLIs, not hardcoded tie
 Unit/integration/security fixtures do not require logged-in providers.
 
 For OpenCode, install the official CLI (v2 or newer) so `opencode acp` is available,
-then run `opencode auth login` and select the OpenCode Go account. OpenCode also needs
-Bubblewrap with overlay support (`--overlay` and `--tmp-overlay`). Vibestar detects the
+then run `opencode auth login` and select the OpenCode Go account. Vibestar detects the
 binary, reads the exact model and effort controls from the ACP session, and never
 substitutes another model. OpenCode V2 keeps credentials and conversation history in
 one provider store, so detached instruction schedules are intentionally unavailable for
 OpenCode until that store can be isolated. Use Codex or Antigravity for scheduled
-instructions. A live smoke is opt-in:
+instructions.
+
+OpenCode sandboxes and the security tests that `npm run verify` and the pre-push hook run
+need Bubblewrap 0.11.0 or newer, which adds `--overlay` and `--tmp-overlay`. The Ubuntu
+22.04 (0.6.1) and 24.04 (0.9.0) packages are too old; Ubuntu 26.04 packages 0.11.1. On
+older releases, build the same pinned release that CI uses and put it first on `PATH`:
 
 ```bash
-OPENCODE_LIVE=1 OPENCODE_LIVE_HOME="$HOME" npm exec -- vitest run --project integration tests/integration/opencode-live.test.ts
+sudo apt install libcap-dev meson ninja-build pkg-config
+curl -fLO https://github.com/containers/bubblewrap/releases/download/v0.11.1/bubblewrap-0.11.1.tar.xz
+echo 'c1b7455a1283b1295879a46d5f001dfd088c0bb0f238abb5e128b3583a246f71  bubblewrap-0.11.1.tar.xz' | sha256sum --check
+tar -xf bubblewrap-0.11.1.tar.xz
+meson setup build bubblewrap-0.11.1 -Dtests=false -Dman=disabled
+meson compile -C build
+install -D build/bwrap "$HOME/.local/bin/bwrap"
+```
+
+Confirm that the `bwrap` on `PATH` accepts both overlay options:
+
+```bash
+bwrap --version && bwrap --help | grep -E -- '--overlay |--tmp-overlay'
+```
+
+The live smoke is opt-in and sends real prompts. Run it against a dedicated OpenCode home
+so its test conversations stay out of your normal OpenCode store. Sign in there once,
+then pass that home to the test:
+
+```bash
+export OPENCODE_LIVE_HOME="$HOME/.local/share/vibestar-opencode-smoke"
+mkdir -p "$OPENCODE_LIVE_HOME"
+HOME="$OPENCODE_LIVE_HOME" opencode auth login
+OPENCODE_LIVE=1 npm exec -- vitest run --project integration tests/integration/opencode-live.test.ts
 ```
 
 ## Run the checkout

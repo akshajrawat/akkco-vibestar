@@ -7,9 +7,25 @@ import { afterEach, expect, it } from "vitest";
 import type { ViberSchedule } from "../../apps/core/vibers/schedule-contracts";
 import { schedulingTools } from "../../apps/core/tools/scheduling/tools";
 import { createFixtureEngine } from "../helpers/fixtures";
+import {
+  configurationError,
+  type ProviderDetection,
+} from "../../apps/core/execution/providers/contracts";
+import { openCodeRollbackModel } from "../../apps/core/storage/schema";
 import { testProfileIds } from "../helpers/viber-fixtures";
 
 let root: string | undefined;
+
+const codexDetection: ProviderDetection = {
+  provider: "codex",
+  installed: true,
+  version: "1",
+  connected: true,
+  models: [],
+  efforts: ["high"],
+  capabilities: [],
+  error: null,
+};
 
 afterEach(async () => {
   if (root) {
@@ -196,7 +212,20 @@ it("keeps the legacy session and profile records readable alongside OpenCode sta
       session.id,
     );
 
-    expect(JSON.parse(legacy!.selection)).toEqual({ provider: "codex", model: "", effort: "high" });
+    expect(JSON.parse(legacy!.selection)).toEqual({
+      provider: "codex",
+      model: openCodeRollbackModel,
+      effort: "high",
+    });
+
+    // An older core validates this model against Codex discovery and refuses the send.
+    expect(
+      configurationError(
+        { ...codexDetection, models: [{ id: "gpt-5.5", supportedEfforts: ["high"] }] },
+        JSON.parse(legacy!.selection),
+      ),
+    ).toMatch(/is not available from the official CLI/);
+
     expect(legacy!.thread).toBeNull();
 
     expect(JSON.parse(legacy!.threads)).toEqual({
@@ -221,6 +250,54 @@ it("keeps the legacy session and profile records readable alongside OpenCode sta
 
     store.clearContext(session.id, profile.id, randomUUID());
     expect(store.session(session.id, profile.id).threads).toEqual({});
+  } finally {
+    await engine.close();
+  }
+});
+
+it("repairs rollback records that an earlier OpenCode build left dispatchable", async () => {
+  root = await mkdtemp(join(tmpdir(), "vibestar-opencode-repair-"));
+  let engine = await createFixtureEngine(join(root, "data"));
+  const selection = { provider: "opencode", model: "opencode-go/test", effort: "high" } as const;
+
+  const session = engine.viberSessions.store.create({
+    request_id: randomUUID(),
+    profile_id: testProfileIds.implementer,
+    selection,
+  });
+
+  engine.db.run(
+    "UPDATE viber_sessions SET selection=? WHERE id=?",
+    JSON.stringify({ provider: "codex", model: "", effort: "high" }),
+    session.id,
+  );
+
+  engine.db.run(
+    "UPDATE viber_sessions SET opencode_selection=? WHERE id=?",
+    JSON.stringify(selection),
+    session.id,
+  );
+
+  await engine.close();
+  engine = await createFixtureEngine(join(root, "data"));
+
+  try {
+    const [row] = engine.db.all<{ selection: string }>(
+      "SELECT selection FROM viber_sessions WHERE id=?",
+      session.id,
+    );
+
+    expect(JSON.parse(row!.selection)).toMatchObject({ model: openCodeRollbackModel });
+
+    expect(
+      engine.viberSessions.store.session(session.id, testProfileIds.implementer).selection,
+    ).toEqual(selection);
+
+    expect(
+      engine.db.all(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='viber_legacy_selection'",
+      ),
+    ).toHaveLength(1);
   } finally {
     await engine.close();
   }

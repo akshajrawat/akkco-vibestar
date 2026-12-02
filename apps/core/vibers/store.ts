@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { AdeError, now, providerIds, type WorkspaceAssignment } from "../domain";
 import type { Database } from "../storage/database";
+import { openCodeRollbackModel } from "../storage/schema";
 import { redact } from "../execution/runtime/process";
 import { ConversationOutputSchema, type AgentExecution } from "../execution/contracts";
 import {
@@ -116,7 +117,11 @@ export const threadConfiguration = (
     )
     .digest("hex");
 
-const rollbackSelection = { provider: "codex", model: "", effort: "high" } as const;
+const rollbackSelection = {
+  provider: "codex",
+  model: openCodeRollbackModel,
+  effort: "high",
+} as const;
 
 /** Viber profiles and appearances store. */
 export class ViberStore {

@@ -22,7 +22,11 @@ import type {
   ViberSession,
   ViberSessionDetail,
 } from "../../apps/core/vibers/contracts";
-import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
+import type {
+  AgentRunRequest,
+  ProviderTraits,
+} from "../../apps/core/execution/providers/contracts";
+import { sharedFilesMount } from "../../apps/core/computers/contracts";
 import { AgentRunner } from "../../apps/core/execution/agents/agent-runner";
 import { createFixtureEngine, detectFixtureProvider } from "../helpers/fixtures";
 import { CodexProvider } from "../../apps/core/execution/providers/codex";
@@ -1079,4 +1083,60 @@ it("finishes a captured message when queue admission cannot read concurrency", a
 
   await send(session);
   await settled(session);
+});
+
+it("keeps a fixed-directory provider's session in its private workspace while attaching shared files", async () => {
+  const files = await sharedFiles();
+
+  vi.spyOn(engine.computers, "withTurn").mockImplementation((_readOnly, _signal, run) =>
+    run({ files }),
+  );
+
+  const shared = await create();
+  await send(shared, { shared_computer: true });
+  await settled(shared);
+  expect(provider.requests[0]).toMatchObject({ cwd: sharedFilesMount, sharedComputer: true });
+
+  (provider as { traits: ProviderTraits }).traits = {
+    ...provider.traits,
+    fixedSessionDirectory: true,
+  };
+
+  const fixed = await create(builtInProfiles.reviewer);
+  await send(fixed, { shared_computer: true });
+  await settled(fixed);
+  expect(provider.requests[1].sharedComputer).toBe(true);
+  expect(provider.requests[1].cwd).not.toBe(sharedFilesMount);
+
+  await send(fixed);
+  await settled(fixed);
+
+  expect(provider.requests[2]).toMatchObject({
+    cwd: provider.requests[1].cwd,
+    sharedComputer: false,
+    conversation: { threadId: provider.requests[1].runId },
+  });
+});
+
+it("reports a disconnected provider's discovery error instead of a generic sign-in prompt", async () => {
+  provider.detect = async () => ({
+    ...(await detectFixtureProvider()),
+    connected: false,
+    error: "Model discovery session cleanup failed: delete rejected",
+  });
+
+  const failing = await create();
+  await send(failing);
+  const failed = await settled(failing, "failed");
+
+  expect(failed.messages.at(-1)?.error).toContain(
+    "Model discovery session cleanup failed: delete rejected",
+  );
+
+  provider.detect = async () => ({ ...(await detectFixtureProvider()), connected: false });
+  const signedOut = await create(builtInProfiles.reviewer);
+  await send(signedOut);
+  const prompt = await settled(signedOut, "failed");
+  expect(prompt.messages.at(-1)?.error).toContain("Connect codex on the Providers page");
+  expect(provider.requests).toHaveLength(0);
 });
