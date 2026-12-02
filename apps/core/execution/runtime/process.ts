@@ -57,7 +57,7 @@ const quotedCredential = new RegExp(
 );
 
 const credentials = new RegExp(
-  String.raw`(\b${credentialField}[\\\s"':=]+(?:(?:bearer|basic|token|digest)[\\\s]+)?)[^\s"',;}]+|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9_.-]+)`,
+  String.raw`(\b${credentialField}["']?[ \t]*[:=][\\ \t]*(?:(?:bearer|basic|token|digest)[\\\s]+)?)[^\s"',;}]+|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9_.-]+)`,
   "gi",
 );
 
@@ -78,27 +78,44 @@ const redactJsonLine = (line: string) => {
     throw new AdeError("provider_output", "Provider emitted an invalid JSON frame.");
   }
 
-  return JSON.stringify(frame, (_key, value: unknown) => {
+  const sanitize = (value: unknown, structured = false, sensitive = false): unknown => {
     if (typeof value === "string") {
-      return redact(
-        value.replace(quotedCredential, (_match, prefix: string, quoted: string) => {
-          const quote = quoted[0];
-          return `${prefix}${quote}[REDACTED]${quote}`;
+      return sensitive
+        ? "[REDACTED]"
+        : redact(
+            value.replace(quotedCredential, (_match, prefix: string, quoted: string) => {
+              const quote = quoted[0];
+              return `${prefix}${quote}[REDACTED]${quote}`;
+            }),
+          );
+    }
+
+    if (Array.isArray(value)) {
+      return value.map((entry) => sanitize(entry, structured, sensitive));
+    }
+
+    if (value && typeof value === "object") {
+      return Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => {
+          const credential = credentialKey.test(key);
+          return [
+            redact(key),
+            credential && !structured
+              ? "[REDACTED]"
+              : sanitize(
+                  entry,
+                  structured || (value === frame && key === "structured_output"),
+                  sensitive || credential,
+                ),
+          ];
         }),
       );
     }
 
-    if (value && typeof value === "object" && !Array.isArray(value)) {
-      return Object.fromEntries(
-        Object.entries(value).map(([key, entry]) => [
-          redact(key),
-          credentialKey.test(key) ? "[REDACTED]" : entry,
-        ]),
-      );
-    }
-
     return value;
-  });
+  };
+
+  return JSON.stringify(sanitize(frame));
 };
 
 export const cleanEnvironment = () => {

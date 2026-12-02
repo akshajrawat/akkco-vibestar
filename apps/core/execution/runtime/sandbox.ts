@@ -6,6 +6,8 @@ import { mkdir, realpath, lstat, readlink, readFile, writeFile } from "node:fs/p
 import { AdeError, type WorkspaceAssignment } from "../../domain";
 import {
   assertOpenCodeStateOutsideRoot,
+  claudeProjectsPath,
+  claudeProjectsRoot,
   exists,
   inside,
   managedPath,
@@ -248,24 +250,16 @@ const mountClaudeWorker = async (args: string[], workerArg: string) => {
   args.push("--ro-bind", worker, worker, "--ro-bind", runtime, runtime);
 };
 
-const mountClaudeLogin = async (args: string[], executable: string, discovery = false) => {
+const mountClaudeLogin = async (args: string[], executable: string) => {
   const login = await claudeLoginDirectory();
 
-  args.push(
-    ...(discovery
-      ? ["--overlay-src", login, "--tmp-overlay", claudeConfig]
-      : ["--bind", login, claudeConfig]),
-    "--setenv",
-    "VIBESTAR_CLAUDE_EXECUTABLE",
-    executable,
-  );
+  args.push("--bind", login, claudeConfig, "--setenv", "VIBESTAR_CLAUDE_EXECUTABLE", executable);
 
   return login;
 };
 
 export const claudeProbeInvocation = async (
   cwd: string,
-  invocation: { program: string; args: string[] },
   deadline: number,
   signal?: AbortSignal,
 ) => {
@@ -279,19 +273,8 @@ export const claudeProbeInvocation = async (
   }
 
   const { args, mountExecutable } = await sandboxBase(cwd, await realpath(homedir()));
-  await mountExecutable(invocation.program);
-  await mountClaudeWorker(args, invocation.args[0]);
-  await mountClaudeLogin(args, await mountExecutable(cli), true);
-
-  args.push(
-    "--tmpfs",
-    join(claudeConfig, "projects"),
-    "--chdir",
-    "/tmp",
-    "--",
-    invocation.program,
-    ...invocation.args,
-  );
+  const executable = await mountExecutable(cli);
+  args.push("--unshare-net", "--chdir", "/tmp", "--", executable, "--version");
 
   return { program: "bwrap", args };
 };
@@ -421,16 +404,15 @@ export const sandboxInvocation = async (
     }
   }
 
-  const claudeSessions = join(root, "state", "claude-sessions");
   let claudeProjects: string | undefined;
   let claudeLogin: string | undefined;
   if (invocation.claudeSdk) {
     await mountClaudeWorker(args, invocation.args[0]);
     claudeLogin = await mountClaudeLogin(args, await mountExecutable("claude"));
     if (task && !background) {
-      const projects = await managedPath(root, join(claudeSessions, task.id));
+      const projects = await claudeProjectsPath(root, task.id);
       await mkdir(projects, { recursive: true, mode: 0o700 });
-      if ((await realpath(projects)) !== projects || !inside(claudeSessions, projects)) {
+      if ((await realpath(projects)) !== projects) {
         throw new AdeError("sandbox", "Claude sessions require a private managed directory.");
       }
 
@@ -774,6 +756,7 @@ export const sandboxInvocation = async (
   args.push(...configurationMounts);
   const databasePath = join(root, "state", VIBESTAR_DB_NAME);
   const keyPath = join(home, ".config", "akkco-vibestar", "claude-api-key");
+  const claudeSessions = claudeProjectsRoot(root);
   const claudeLoginPathname = claudeLoginPath(home);
   const keyDirectory = await realpath(dirname(keyPath)).catch(() => dirname(keyPath));
 

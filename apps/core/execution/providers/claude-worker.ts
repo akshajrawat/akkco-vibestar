@@ -10,8 +10,9 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { sharedFilesMount } from "../../computers/contracts";
+import { StreamRedactor } from "../output/stream-redactor";
 import { inside } from "../../workspace/paths";
-import { claudeConfig, type ClaudeTurn } from "./claude";
+import { assertClaudeSubscriptionSupported, claudeConfig, type ClaudeTurn } from "./claude";
 import type { ProviderDetection } from "./contracts";
 
 const write = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
@@ -180,8 +181,20 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
   let accepted = false;
   let assistantError: string | undefined;
   const structuredCalls = new Set<string>();
+  let redactor = new StreamRedactor();
 
-  return (message: SDKMessage) => {
+  const emitText = (text: string) => {
+    if (text) {
+      emit({ type: "text", call_id: answerId, text_delta: text });
+    }
+  };
+
+  const finish = () => {
+    emitText(redactor.finish(true));
+    redactor = new StreamRedactor();
+  };
+
+  const observe = (message: SDKMessage) => {
     if (message.type === "system" && message.subtype === "init") {
       emit({ type: "session", session_id: message.session_id, model: message.model });
     }
@@ -201,11 +214,14 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
     if (message.type === "stream_event" && !message.parent_tool_use_id) {
       const event = message.event;
       if (event.type === "message_start") {
+        finish();
         answerId = event.message.id;
         streamed = false;
       } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-        emit({ type: "text", call_id: answerId, text_delta: event.delta.text });
+        emitText(redactor.push(event.delta.text));
         streamed = true;
+      } else if (event.type === "message_stop") {
+        finish();
       }
     }
 
@@ -215,9 +231,12 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
         return;
       }
 
+      finish();
+      const useFullText = !streamed || answerId !== message.message.id;
+      answerId = message.message.id;
       for (const block of message.message.content) {
-        if (block.type === "text" && (!streamed || answerId !== message.message.id)) {
-          emit({ type: "text", call_id: message.message.id, text_delta: block.text });
+        if (block.type === "text" && useFullText) {
+          emitText(redactor.push(block.text));
         } else if (block.type === "tool_use") {
           if (block.name === "StructuredOutput") {
             structuredCalls.add(block.id);
@@ -242,6 +261,7 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
     }
 
     if (message.type === "result") {
+      finish();
       const { usage } = message;
       const cached = usage?.cache_read_input_tokens ?? 0;
 
@@ -274,6 +294,8 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
       });
     }
   };
+
+  return Object.assign(observe, { finish });
 };
 
 export const usesClaudeSubscription = (account: AccountInfo) =>
@@ -282,6 +304,8 @@ export const usesClaudeSubscription = (account: AccountInfo) =>
   (!account.apiKeySource || account.apiKeySource === "none" || account.apiKeySource === "oauth");
 
 export const runClaudeWorker = async () => {
+  assertClaudeSubscriptionSupported();
+
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const abortController = new AbortController();
   const reader = lines[Symbol.asyncIterator]();
@@ -375,15 +399,19 @@ export const runClaudeWorker = async () => {
 
       const observe = claudeEvents(write, promptId);
       release(true);
-      for await (const message of session) {
-        if ("session_id" in message && message.session_id !== sessionId) {
-          throw new Error("Claude returned an unexpected native session ID.");
-        }
+      try {
+        for await (const message of session) {
+          if ("session_id" in message && message.session_id !== sessionId) {
+            throw new Error("Claude returned an unexpected native session ID.");
+          }
 
-        observe(message);
-        if (message.type === "result") {
-          break;
+          observe(message);
+          if (message.type === "result") {
+            break;
+          }
         }
+      } finally {
+        observe.finish();
       }
     } finally {
       release(false);

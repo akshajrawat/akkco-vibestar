@@ -48,6 +48,7 @@ export const ProvidersPage = () => {
                     : "Google Antigravity";
 
           const connected = p.connected;
+          const claude = p.provider === "claude";
 
           return (
             <section
@@ -64,9 +65,11 @@ export const ProvidersPage = () => {
                   {connected && <CheckCircle2 size={12} />}{" "}
                   {connected
                     ? "Connected"
-                    : p.installed
-                      ? "Not connected"
-                      : "Provider runtime unavailable"}
+                    : claude
+                      ? "Unavailable"
+                      : p.installed
+                        ? "Not connected"
+                        : "Provider runtime unavailable"}
                 </p>
                 {p.accountLabel && <p className="subtle">{p.accountLabel}</p>}
                 {p.error && <p className="warning">{p.error}</p>}
@@ -92,7 +95,7 @@ export const ProvidersPage = () => {
                 </details>
               </div>
 
-              {connected ? (
+              {claude ? null : connected ? (
                 <button
                   type="button"
                   className="ghost-action-button inline-flex items-center gap-1.5 [border:0] px-2.5 py-1.5 text-[12px] font-medium [transition:background_var(--motion-fast),_color_var(--motion-fast)] disabled:opacity-50 focus-visible:[outline:1px_solid_var(--focus-ring)] focus-visible:outline-offset-[2px]"
@@ -109,11 +112,9 @@ export const ProvidersPage = () => {
                       ? "GitHub"
                       : p.provider === "codex"
                         ? "Codex"
-                        : p.provider === "claude"
-                          ? "Claude Code"
-                          : p.provider === "opencode"
-                            ? "OpenCode"
-                            : "Antigravity"
+                        : p.provider === "opencode"
+                          ? "OpenCode"
+                          : "Antigravity"
                   }`}
                 </Button>
               )}

@@ -1,5 +1,7 @@
 import { it, expect, vi } from "vitest";
 
+import { z } from "zod";
+import { ClaudeProvider } from "../../apps/core/execution/providers/claude";
 import { tmpdir } from "node:os";
 
 import { execute, cleanEnvironment, redact } from "../../apps/core/execution/runtime/process";
@@ -101,6 +103,49 @@ it.each(["another private value", "\\u0061nother private value"])(
     expect(output.stdout).toBe(safe + "\n");
   },
 );
+
+it("validates typed Claude results and masks synthetic credentials before exposing worker output", async () => {
+  const frame = {
+    type: "complete",
+    structured_output: {
+      authorization: false,
+      count: 2,
+      access_token: "synthetic-private-value",
+      nested: { cookie: ["synthetic-private-cookie", null] },
+    },
+  };
+
+  const onLine = vi.fn();
+
+  const output = await execute({
+    program: process.execPath,
+    args: ["-e", "console.log(process.argv[1])", JSON.stringify(frame)],
+    cwd: tmpdir(),
+    inputProtocol: { stdoutFormat: "jsonl", start: (_send, end) => end(), receive: () => {} },
+    onLine,
+  });
+
+  const schema = z.object({
+    authorization: z.boolean(),
+    count: z.number(),
+    access_token: z.string(),
+    nested: z.object({ cookie: z.array(z.string().nullable()) }),
+  });
+
+  const provider = new ClaudeProvider();
+  const safe = JSON.parse(output.stdout);
+
+  expect(schema.parse(provider.result(safe))).toEqual({
+    authorization: false,
+    count: 2,
+    access_token: "[REDACTED]",
+    nested: { cookie: ["[REDACTED]", null] },
+  });
+
+  expect(provider.normalize(safe)).toEqual([{ kind: "run.completed", data: null }]);
+  expect(onLine).toHaveBeenCalledExactlyOnceWith("stdout", output.stdout.trim());
+  expect(output.stdout).not.toContain("synthetic-private");
+});
 
 it("cancels process groups without waiting for full timeout", async () => {
   const controller = new AbortController();

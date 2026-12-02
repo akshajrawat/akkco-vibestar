@@ -311,32 +311,10 @@ flowchart LR
 ```
 
 ```mermaid
-sequenceDiagram
-    actor User
-    participant Providers as Providers and model picker
-    participant Chat as Viber chat
-    participant Core as Vibestar Core in Linux or WSL
-    participant SDK as Sandboxed Claude Agent SDK
-    participant CLI as Claude Code CLI
-    User->>Providers: Connect Claude Code
-    Providers->>CLI: Open native subscription sign-in
-    Core->>SDK: Discover models in a temporary sandbox
-    SDK-->>Providers: Available models and reasoning effort
-    User->>Chat: Select Claude Code and send
-    Chat->>Core: Capture the turn and existing provider handoff
-    Core->>SDK: Start or resume with current instructions and workspace access
-    SDK->>CLI: Run the turn through the signed-in CLI
-    SDK-->>Core: Session opened
-    SDK-->>Core: Confirm input accepted, then stream text and scoped tool events
-    Note over SDK: Claude persists and compacts the native transcript
-    SDK->>Core: Run a shell command
-    Core-->>SDK: Return workspace sandbox output or Shared Computer command output
-    Core->>Core: Mask credentials in worker frames while preserving JSON
-    Core-->>Chat: Save native session ID and handoff progress after acceptance
-    User->>Chat: Stop response
-    Core->>SDK: Cancel the active query
-    User->>Chat: Continue where you left off
-    Core->>SDK: Resume the saved session with current workspace permissions and continue remaining work
-    User->>Chat: Send /clear
-    Chat->>Core: Drop the saved session reference
+flowchart LR
+    Providers["Providers"] --> Probe["Detect Claude Code version in sandbox"]
+    Probe --> Blocked["Claude unavailable pending supported subscription flow"]
+    Probe --> Error["Installation or sandbox diagnostic"]
+    Transcript[("Vibestar-owned Claude transcript")] --> Removal["Remove with Viber or Team"]
+    Clear["/clear"] --> Session["Start a fresh session"]
 ```

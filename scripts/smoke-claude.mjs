@@ -3,18 +3,13 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const core = fileURLToPath(new URL("../out/core/core.cjs", import.meta.url));
-const login = join(homedir(), ".config", "akkco-vibestar", "claude-code");
-
-await access(login).catch(() => {
-  throw new Error("Connect Claude Code in Providers before running the live smoke.");
-});
 
 await access(core).catch(() => {
   throw new Error("Build Vibestar Core before running the live Claude smoke.");

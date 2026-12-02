@@ -33,6 +33,8 @@ export class StreamRedactor {
 
   private separated = false;
 
+  private quote = "";
+
   private scheme = "";
 
   private firstWord = true;
@@ -85,7 +87,11 @@ export class StreamRedactor {
 
       this.afterScheme = false;
       const cookie = this.field === "cookie" || this.field === "set-cookie";
-      if (/^[\r\n"']$/.test(value) || (!cookie && /^[\s,;}\]]$/.test(value))) {
+      if (
+        this.quote
+          ? raw === this.quote
+          : /^[\r\n"']$/.test(value) || (!cookie && /^[\s,;}\]]$/.test(value))
+      ) {
         if (
           this.field.endsWith("authorization") &&
           this.firstWord &&
@@ -108,14 +114,21 @@ export class StreamRedactor {
     }
 
     if (this.mode === "separator") {
-      if (/^[ \t"':=]$/.test(value)) {
-        this.separated = true;
+      if (this.quote ? raw === this.quote : /^[ \t"':=]$/.test(value)) {
+        if (this.quote) {
+          this.mode = "plain";
+        } else if (value === ":" || value === "=") {
+          this.separated = true;
+        } else if (this.separated && (value === '"' || value === "'")) {
+          this.quote = raw;
+        }
+
         this.output += raw;
         this.previous = value;
         return;
       }
 
-      if (this.separated && !/^[\r\n,;}\]]$/.test(value)) {
+      if (this.separated && (this.quote || !/^[\r\n,;}\]]$/.test(value))) {
         this.output += "[REDACTED]";
         this.mode = "value";
         this.scheme = value;
@@ -134,7 +147,7 @@ export class StreamRedactor {
         .join("")
         .toLowerCase();
 
-      const candidates = /[a-z0-9_]/i.test(this.previous) ? fields : prefixes;
+      const candidates = /[a-z0-9_]/i.test(this.previous) ? [] : prefixes;
       if (candidates.includes(text) && tokens.includes(text)) {
         this.output += "[REDACTED]";
         this.pending = [];
@@ -142,12 +155,13 @@ export class StreamRedactor {
         return;
       }
 
-      if (fields.includes(text)) {
+      if (candidates.includes(text) && fields.includes(text)) {
         this.output += this.pending.map((unit) => unit.raw).join("");
         this.pending = [];
         this.field = text;
         this.previous = text.at(-1)!;
         this.separated = false;
+        this.quote = "";
         this.mode = "separator";
         return;
       }

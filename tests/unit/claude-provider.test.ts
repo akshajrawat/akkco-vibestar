@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 
 import {
   ClaudeProvider,
+  claudeSubscriptionBlocked,
   claudeLoginDirectory,
   type ClaudeTurn,
 } from "../../apps/core/execution/providers/claude";
@@ -13,6 +14,7 @@ import {
   claudeEvents,
   claudeSdkOptions,
   findClaudeTranscript,
+  runClaudeWorker,
   usesClaudeSubscription,
 } from "../../apps/core/execution/providers/claude-worker";
 
@@ -175,15 +177,56 @@ it("normalizes typed SDK streaming messages and counts only the current turn's t
   expect(JSON.stringify(frames)).not.toContain("Private prompt");
 });
 
-it("creates a private native login directory without using the regular Claude configuration", async () => {
+it("blocks the SDK before accessing sign-in and diagnoses a failed discovery sandbox", async () => {
+  await expect(runClaudeWorker()).rejects.toMatchObject({ message: claudeSubscriptionBlocked });
+  const home = await mkdtemp(join(tmpdir(), "vibestar-claude-discovery-"));
+  try {
+    vi.stubEnv("HOME", home);
+    const bin = join(home, ".local", "bin");
+    await mkdir(bin, { recursive: true });
+    await mkdir(join(home, ".claude"), { recursive: true });
+
+    await writeFile(
+      join(bin, "claude"),
+      '#!/bin/sh\n[ "$1" = --version ] && [ "$PWD" = /tmp ] && [ ! -e "$HOME/.claude" ] && printf "Claude fixture\\n"\n',
+      { mode: 0o700 },
+    );
+
+    const provider = new ClaudeProvider();
+
+    expect(await provider.detect(home)).toMatchObject({
+      installed: true,
+      connected: false,
+      version: "Claude fixture",
+      models: [],
+      error: claudeSubscriptionBlocked,
+    });
+
+    await writeFile(
+      join(bin, "bwrap"),
+      '#!/bin/sh\nprintf "bwrap: synthetic private diagnostic\\n" >&2\nexit 1\n',
+      { mode: 0o700 },
+    );
+
+    const failed = await provider.detect(home);
+    expect(failed).toMatchObject({ installed: false, connected: false });
+    expect(failed.error).toContain("discovery sandbox could not start");
+    expect(failed.error).not.toMatch(/sign-in|synthetic private diagnostic/i);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("requires a private app-owned login directory and ignores the regular Claude configuration", async () => {
   const home = await mkdtemp(join(tmpdir(), "vibestar-claude-auth-"));
   try {
     vi.stubEnv("HOME", home);
     await mkdir(join(home, ".claude"));
     await expect(claudeLoginDirectory()).rejects.toMatchObject({ kind: "authentication" });
 
-    const directory = await claudeLoginDirectory(true);
-    expect(directory).toBe(join(home, ".config", "akkco-vibestar", "claude-code"));
+    const directory = join(home, ".config", "akkco-vibestar", "claude-code");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
     await expect(claudeLoginDirectory()).resolves.toBe(directory);
     await chmod(directory, 0o755);
     await expect(claudeLoginDirectory()).rejects.toMatchObject({ kind: "authentication" });

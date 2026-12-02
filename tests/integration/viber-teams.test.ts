@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -29,6 +29,21 @@ const implementer = testProfileIds.implementer;
 const reviewer = testProfileIds.reviewer;
 const planner = testProfileIds.planner;
 const selection = { provider: "codex" as const, model: "next-model", effort: "high" as const };
+
+const seedTeamTranscript = async (teamId: string, profileId: string) => {
+  const participant = engine.teams.store.participants(teamId, profileId)[0];
+
+  const directory = join(
+    engine.root,
+    "state",
+    "claude-sessions",
+    JSON.parse(participant.workspace).id,
+  );
+
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "synthetic.jsonl"), "synthetic team transcript");
+  return directory;
+};
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "vibestar-teams-"));
@@ -109,7 +124,9 @@ it("creates a team with explicit members without dispatching a provider and keep
     }),
   ).rejects.toThrow(/logo|data:image/i);
 
+  const transcript = await seedTeamTranscript(team.id, implementer);
   expect(await rpc.call("viber.team.delete", { team_id: team.id })).toBeNull();
+  await expect(stat(transcript)).rejects.toMatchObject({ code: "ENOENT" });
   expect(await rpc.call("viber.team.list", {})).toEqual([]);
   await expect(teamDetail(rpc, team.id)).rejects.toThrow(/not found/i);
 });
@@ -849,7 +866,11 @@ it("leaves the Chief of Staff asleep when another member is mentioned and drops 
   const settled = await waitForResponses(rpc, team.id, 1);
   expect(responses(settled).map(({ profile_id }) => profile_id)).toEqual([reviewer]);
 
+  const transcript = await seedTeamTranscript(team.id, planner);
+  const siblingTranscript = await seedTeamTranscript(team.id, reviewer);
   await rpc.call("profile.delete", { profile_id: planner, confirmed: true });
+  await expect(stat(transcript)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(siblingTranscript)).resolves.toBeDefined();
   expect((await teamDetail(rpc, team.id)).team.chief_id).toBeNull();
 
   const detail = await sendTeamMessage(rpc, team.id, { content: "Anyone there?" });

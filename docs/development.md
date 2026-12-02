@@ -71,17 +71,18 @@ HOME="$OPENCODE_LIVE_HOME" opencode auth login
 OPENCODE_LIVE=1 npm exec -- vitest run --project integration tests/integration/opencode-live.test.ts
 ```
 
-For Claude Code, install the official CLI in the Linux or WSL account running Vibestar
-Core. Open **Settings → Providers → Connect Claude Code** to sign in with your Claude
-subscription through the CLI. Vibestar uses a dedicated Claude configuration directory
-for this sign-in. Once connected, choose a Claude model in chat. Claude can read or edit
-the workspace according to the Viber's access setting. Its shell tool runs commands in
-a separate workspace sandbox and can reach the Shared Computer command endpoint when
-the turn has access.
+Claude Code is gated pending an Anthropic-supported third-party subscription flow.
+Providers can check the installed Claude Code version in a sandbox. Model discovery,
+sign-in, and live turns are unavailable. The live smoke reports the provider's discovery
+error and requires a supported subscription flow to exercise native sessions and workspace edits.
+See [Anthropic's authentication and credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
 
-Run `npm run build` followed by `npm run test:claude:live` in the same environment to
-check streaming, workspace editing, and native session resume. The smoke check uses
-two turns from your Claude subscription in a disposable workspace.
+### Downgrading a build with Claude session data
+
+The previous build at `0e1a0dca` rejects chat records with saved Claude session metadata,
+including chats currently using another provider that still have a Claude thread.
+Preserve the Vibestar data directory and reopen those chats with a build that understands
+Claude metadata.
 
 ## Run the checkout
 

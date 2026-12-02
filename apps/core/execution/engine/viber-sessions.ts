@@ -519,8 +519,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                     assignment,
                     {
                       program: "/bin/bash",
-                      args: ["--noprofile", "--norc", "-s"],
-                      input: script + "\n",
+                      args: ["--noprofile", "--norc", "-c", script],
                     },
                     readOnly,
                     undefined,

@@ -147,7 +147,9 @@ const claudeWorker = process.argv[2] === "--claude-agent";
 void (claudeWorker ? runClaudeWorker() : main()).catch((e) => {
   process.stderr.write(
     claudeWorker
-      ? "Claude Agent SDK failed. Check Claude Code sign-in and the runtime.\n"
+      ? e instanceof AdeError && e.kind === "provider_unavailable"
+        ? `${e.message}\n`
+        : "Claude Agent SDK failed to start.\n"
       : `${redact(String(e))}\n`,
   );
 

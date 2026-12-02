@@ -1,4 +1,4 @@
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -18,18 +18,19 @@ export const claudeConfig = "/tmp/vibestar-claude";
 export const claudeLoginPath = (home: string) =>
   join(home, ".config", "akkco-vibestar", "claude-code");
 
-export const claudeLoginInstructions =
-  "Connect Claude Code in Settings → Providers with your Claude subscription.";
+export const claudeSubscriptionBlocked =
+  "Claude Code is unavailable in Vibestar pending an Anthropic-supported third-party subscription flow.";
 
-export const claudeLoginDirectory = async (create = false) => {
+export const assertClaudeSubscriptionSupported = () => {
+  throw new AdeError("provider_unavailable", claudeSubscriptionBlocked);
+};
+
+export const claudeLoginDirectory = async () => {
   const directory = claudeLoginPath(await realpath(homedir()));
-  if (create) {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-  }
 
   const entry = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") {
-      throw new AdeError("authentication", claudeLoginInstructions);
+      throw new AdeError("authentication", "Claude Code sign-in is missing.");
     }
 
     throw error;
@@ -99,56 +100,34 @@ export class ClaudeProvider implements AgentProvider {
     };
 
     try {
+      const deadline = Date.now() + 5000;
+
       const cli = await execute({
-        program: "claude",
-        args: ["--version"],
+        ...(await claudeProbeInvocation(cwd, deadline, signal)),
         cwd,
         signal,
-        timeoutMs: 5000,
+        deadline,
       });
 
       if (cli.code !== 0 || !cli.stdout.trim()) {
         throw new AdeError(
-          "provider_unavailable",
-          "Install Claude Code in the Vibestar Core environment.",
+          "sandbox",
+          /^bwrap:/m.test(cli.stderr)
+            ? "The Claude Code discovery sandbox could not start. Check Bubblewrap and Linux user namespaces."
+            : "Claude Code could not report its version inside the discovery sandbox.",
         );
       }
 
       detection.version = cli.stdout.trim();
       detection.installed = true;
-
-      const deadline = Date.now() + 12000;
-
-      const output = await execute({
-        ...(await claudeProbeInvocation(cwd, worker, deadline, signal)),
-        cwd,
-        signal,
-        deadline,
-        input: JSON.stringify({ kind: "detect" }) + "\n",
-      });
-
-      if (output.code !== 0) {
-        throw new AdeError("authentication", claudeLoginInstructions);
-      }
-
-      const models: ProviderDetection["models"] = JSON.parse(output.stdout);
-      detection.models = models;
-      detection.efforts = models.find((model) => model.isDefault)?.supportedEfforts ?? [];
-      detection.connected = models.length > 0;
-      detection.capabilities = ["official-cli", "native-conversations"];
-      detection.accountLabel = "Claude subscription";
-      if (!detection.connected) {
-        detection.error = "Claude Agent SDK did not report any models.";
-      }
+      detection.error = claudeSubscriptionBlocked;
     } catch (error) {
       signal?.throwIfAborted();
 
       detection.error =
         error instanceof AdeError
           ? error.message
-          : detection.installed
-            ? "Claude Code model discovery failed. Refresh Providers."
-            : "Install Claude Code in the Vibestar Core environment.";
+          : "The Claude Code discovery sandbox could not start. Check Bubblewrap in the Vibestar Core environment.";
     }
 
     return detection;

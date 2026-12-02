@@ -7,7 +7,7 @@ import type { AgentRunner } from "../execution/agents/agent-runner";
 import type { EngineScheduling } from "../execution/engine/scheduling";
 import { ConversationOutputSchema } from "../execution/contracts";
 import { prepareManagedWorkspace, removeManagedWorkspace } from "../workspace/managed";
-import { managedPath } from "../workspace/paths";
+import { managedPath, removeClaudeProjects } from "../workspace/paths";
 import { ViberWorkspaceSchema, type ViberWorkspace } from "../vibers/contracts";
 import type { TeamInput, TeamSaveInput } from "./contracts";
 import { fitTeamHistory, teamPrompt } from "./context";
@@ -368,6 +368,8 @@ export class TeamExecution {
     if (workspace.worktree_path) {
       await removeManagedWorkspace(this.engine.root, workspace, () => save(workspace));
     }
+
+    await removeClaudeProjects(this.engine.root, workspace.id);
 
     const logs = await managedPath(this.engine.root, join("logs", `team-${workspace.id}`));
     await rm(logs, { recursive: true, force: true });

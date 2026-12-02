@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
+import type { CoreEvent } from "../../apps/core/domain";
 import { sharedCommandUrl, sharedServicesMount } from "../../apps/core/computers/contracts";
 import { ClaudeProvider } from "../../apps/core/execution/providers/claude";
 import { claudeEvents } from "../../apps/core/execution/providers/claude-worker";
@@ -34,6 +35,36 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
         requests.push(request);
         const session_id = request.conversation?.threadId ?? request.runId;
         const frames = [{ type: "session", session_id, model: "next-model" }];
+        if (!request.conversation?.threadId && request.prompt.includes("Claude takes over")) {
+          const observe = claudeEvents(
+            (frame) => frames.push(frame as (typeof frames)[number]),
+            request.runId,
+          );
+
+          const stream = (event: Record<string, unknown>) =>
+            observe({
+              type: "stream_event",
+              session_id,
+              parent_tool_use_id: null,
+              uuid: randomUUID(),
+              event: event as unknown as Extract<
+                Parameters<typeof observe>[0],
+                { type: "stream_event" }
+              >["event"],
+            });
+
+          stream({ type: "message_start", message: { id: "answer" } });
+          for (const text of [
+            "The authorization check passed. s",
+            "k-synthetic",
+            "credential123 after",
+          ]) {
+            stream({ type: "content_block_delta", delta: { type: "text_delta", text } });
+          }
+
+          stream({ type: "message_stop" });
+        }
+
         const edit = request.prompt.includes("apply edit and stop");
         const hold = edit || request.prompt.endsWith("hold this turn");
         const fail = request.prompt.includes("fail this turn");
@@ -62,7 +93,7 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
           (request.sharedComputer
             ? ` && curl -fsS --noproxy '*' --unix-socket ${sharedServicesMount} --data-binary 'scrot desktop.png' ${sharedCommandUrl}`
             : "") +
-          " && printf 'edited once\\n' >> claude-stop.txt";
+          " && cat || exit\nprintf 'edited once\\n' >> claude-stop.txt\nexit 7";
 
         const code = `
         for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame));
@@ -78,7 +109,7 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
                 response.on("data", chunk => text += chunk);
                 response.on("end", () => {
                   const reply = JSON.parse(text);
-                  if (!reply.ok || reply.result.code !== 0) {
+                  if (!reply.ok || reply.result.code !== 7) {
                     console.error(text);
                     process.exit(1);
                   }
@@ -102,6 +133,7 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
           ...(provider === "claude" && request.preload?.onInjected
             ? {
                 inputProtocol: {
+                  stdoutFormat: "jsonl" as const,
                   start: (_send: (value: unknown) => void, end: () => void) => end(),
                   receive: (line: string) => {
                     const frame = JSON.parse(line);
@@ -184,7 +216,24 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     await status(await send("fail this turn", claude)).toBe("failed");
     await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
     expect((await detail()).session.threads.claude).toBeUndefined();
+    const liveDeltas: string[] = [];
+
+    engine.on("event", (event: CoreEvent) => {
+      if (event.event === "utility.event" && event.kind === "message") {
+        liveDeltas.push((event.data as { text_delta: string }).text_delta);
+      }
+    });
+
     await completed(await send("Claude takes over", claude));
+
+    const storedDeltas = engine.db.all<{ data: string; raw: string }>(
+      "SELECT data,raw FROM utility_events WHERE run_id=? AND kind='message' ORDER BY rowid",
+      requests.at(-1)?.runId,
+    );
+
+    expect(liveDeltas.join("")).toBe("The authorization check passed. [REDACTED] after");
+    expect(storedDeltas.map(({ data }) => JSON.parse(data).text_delta)).toEqual(liveDeltas);
+    expect(JSON.stringify(storedDeltas)).not.toMatch(/k-synthetic|credential123/);
     expect(requests.at(-1)?.prompt).toContain("Initial Codex handoff");
     const native = (await detail()).session.threads.claude.thread_id;
 
