@@ -47,7 +47,9 @@ install -D build/bwrap "$HOME/.local/bin/bwrap"
 Confirm that the `bwrap` on `PATH` accepts both overlay options:
 
 ```bash
-bwrap --version && bwrap --help | grep -E -- '--overlay |--tmp-overlay'
+bwrap --version &&
+  bwrap --help | grep -F -- '--overlay-src' &&
+  bwrap --help | grep -F -- '--tmp-overlay'
 ```
 
 The live smoke is opt-in and sends real prompts. Run it against a dedicated OpenCode home

@@ -16,7 +16,7 @@ import {
 import type { Database } from "../../storage/database";
 import { sqliteFilePaths, VIBESTAR_DB_NAME } from "../../storage/contracts";
 import { viberSnapshotKeyPath } from "../../storage/viber-snapshots";
-import { checked, cleanEnvironment, type ProcessInputProtocol } from "./process";
+import { checked, cleanEnvironment, execute, type ProcessInputProtocol } from "./process";
 import { taskRuntime } from "../../workspace/runtime";
 import { assertManagedWorkspace } from "../../workspace/managed";
 import { ViberSessionStore } from "../../vibers/store";
@@ -171,11 +171,26 @@ const openCodeSources = async (root: string, home: string, workspace?: string) =
 const temporaryOpenCodeMount = (source: string | null, target: string) =>
   source ? ["--overlay-src", source, "--tmp-overlay", target] : ["--tmpfs", target];
 
-export const openCodeProbeInvocation = async (cwd: string, command: string[]) => {
+export const openCodeProbeInvocation = async (
+  cwd: string,
+  command: string[],
+  deadline?: number,
+) => {
   const home = await realpath(homedir());
   const { args, mountExecutable } = await sandboxBase(cwd, home);
-  const executable = await mountExecutable("opencode");
-  const node = await checked("which", ["node"], cwd).catch(() => "");
+
+  const locate = async (program: string) => {
+    const lookup = await execute({ program: "which", args: [program], cwd, deadline });
+    return lookup.code === 0 ? lookup.stdout.trim() : "";
+  };
+
+  const opencode = await locate("opencode");
+  if (!opencode) {
+    throw new AdeError("provider_unavailable", "OpenCode CLI is not installed.");
+  }
+
+  const executable = await mountExecutable(opencode);
+  const node = await locate("node");
   if (node) {
     await mountExecutable(node);
   }

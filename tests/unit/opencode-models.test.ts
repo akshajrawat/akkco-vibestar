@@ -8,7 +8,11 @@ import {
 } from "../../apps/core/execution/providers/opencode-models";
 
 vi.mock("../../apps/core/execution/runtime/sandbox", () => ({
-  openCodeProbeInvocation: async (_cwd: string, args: string[]) => ({ program: "bwrap", args }),
+  openCodeProbeInvocation: async (_cwd: string, args: string[], setupDeadline?: number) => ({
+    program: "bwrap",
+    args,
+    setupDeadline,
+  }),
 }));
 
 vi.mock("../../apps/core/execution/runtime/process", () => ({
@@ -341,6 +345,11 @@ describe("OpenCode discovery", () => {
     expect(deadline).toBeLessThanOrEqual(Date.now() + 30000);
     for (const request of requests) {
       expect(request).toMatchObject({ deadline });
+      if (request.program === "bwrap") {
+        // Sandbox preparation shares the same deadline as the probe it prepares.
+        expect(request).toMatchObject({ setupDeadline: deadline });
+      }
+
       expect(request.timeoutMs).toBeUndefined();
     }
   });

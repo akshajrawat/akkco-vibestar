@@ -240,7 +240,7 @@ export const discoverOpenCodeModels = async (
   };
 
   const output = await execute({
-    ...(await openCodeProbeInvocation(cwd, ["acp", "--log-level", "error"])),
+    ...(await openCodeProbeInvocation(cwd, ["acp", "--log-level", "error"], deadline)),
     cwd,
     signal,
     deadline,
@@ -287,7 +287,7 @@ export const detectOpenCode = async (
   const deadline = Date.now() + detectionBudgetMs;
 
   const probe = async (command: string[]) => ({
-    ...(await openCodeProbeInvocation(cwd, command)),
+    ...(await openCodeProbeInvocation(cwd, command, deadline)),
     cwd,
     signal,
     deadline,
