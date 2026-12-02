@@ -367,7 +367,9 @@ if (command === "session") {
   }
   const session = fs.existsSync(file(id)) ? read(id) : { info: { id }, messages: [] };
   session.messages.push(text);
-  write(session);
+  if (text !== "no session") {
+    write(session);
+  }
   for (const state of [".config/opencode", ".cache/opencode", ".local/state/opencode"]) {
     fs.writeFileSync(path.join(process.env.HOME, state, "probe"), "provider write");
   }
@@ -678,7 +680,12 @@ it("keeps a saved OpenCode session when its import fails for another reason", as
     const scope = createHash("sha256").update(task.id).digest("hex");
     const saved = join(engine.root, "state", "opencode", "workspaces", scope, "session");
 
-    const turn = async (id: string, text: string, resume = false) => {
+    const turn = async (
+      id: string,
+      text: string,
+      resume = false,
+      native = resume ? id : undefined,
+    ) => {
       const invocation = await sandboxInvocation(
         engine.root,
         engine.db,
@@ -686,7 +693,7 @@ it("keeps a saved OpenCode session when its import fails for another reason", as
         {
           program: binary,
           args: ["turn", id, text, ...(resume ? ["resume"] : [])],
-          nativeSession: resume ? id : undefined,
+          nativeSession: native,
         },
         true,
         undefined,
@@ -712,6 +719,18 @@ it("keeps a saved OpenCode session when its import fails for another reason", as
     const resumed = await turn("ses_first", "again", true);
     expect(resumed.code, resumed.stderr).toBe(0);
     expect(JSON.parse(resumed.stdout)).toMatchObject({ messages: ["first", "again"] });
+    const kept = await readFile(join(saved, "ses_first.json"), "utf8");
+
+    // The saved export changes only when the turn used the session it was meant to.
+    const switched = await turn("ses_other", "switched", false, "ses_first");
+    expect(switched.code).not.toBe(0);
+    expect(switched.stderr).toContain("OpenCode started a different session");
+
+    const empty = await turn("ses_first", "no session", false, "ses_missing");
+    expect(empty.code).not.toBe(0);
+    expect(empty.stderr).toContain("OpenCode finished without a session to save");
+    expect(await readdir(saved)).toEqual(["ses_first.json"]);
+    expect(await readFile(join(saved, "ses_first.json"), "utf8")).toBe(kept);
   } finally {
     await engine.close();
     fixture.home = "";

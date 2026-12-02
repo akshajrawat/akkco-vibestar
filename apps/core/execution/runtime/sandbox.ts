@@ -780,9 +780,23 @@ if [ "$(printf '%s' "$created" | grep -c .)" -gt 1 ]; then
   echo "OpenCode created more than one session in a single turn." >&2
   exit 1
 fi
-id=$created
-if [ -z "$id" ] && [ -n "$resume" ] && grep -qxF "$resume" /tmp/vibestar-sessions-after; then
-  id=$resume
+# A resumed turn must keep its session, and a fresh turn must create exactly one.
+if [ -n "$resume" ]; then
+  if [ -n "$created" ]; then
+    echo "OpenCode started a different session instead of resuming the saved one." >&2
+    exit 1
+  fi
+  if grep -qxF "$resume" /tmp/vibestar-sessions-after; then
+    id=$resume
+  else
+    id=
+  fi
+else
+  id=$created
+fi
+if [ -z "$id" ] && [ "$status" -eq 0 ]; then
+  echo "OpenCode finished without a session to save." >&2
+  exit 1
 fi
 # The session ID is part of the file name, so one rename saves the transcript and its identity.
 if [ -n "$id" ]; then
