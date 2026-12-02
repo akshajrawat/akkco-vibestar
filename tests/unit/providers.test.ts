@@ -1,7 +1,7 @@
 import { it, expect } from "vitest";
 
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
-import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
+import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity/antigravity";
 
 const codex = new CodexProvider();
 const agy = new AntigravityProvider();

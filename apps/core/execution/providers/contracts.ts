@@ -1,10 +1,37 @@
 import { z } from "zod";
 
-import type { NormalizedEvent, StageConfig } from "../../domain";
+import type { NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
 export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
+
+export const providerCapability = {
+  officialCli: "official-cli",
+  nativeConversations: "native-conversations",
+  nativeMemorySuggestions: "native-memory-suggestions",
+  acp: "acp",
+} as const;
+
+/** Explicit provider behavior instead of name checks in the execution engine. */
+export interface ProviderTraits {
+  /** Conversations can run over the Agent Client Protocol. */
+  acp: boolean;
+  /** A non-ACP conversation mode exists when ACP is unavailable. */
+  printConversations: boolean;
+  /** Native sessions can be persisted and resumed. */
+  nativeConversations: boolean;
+  /** Conversation history can be preloaded without starting a turn. */
+  preload: boolean;
+  /** The provider may suggest Viber memories to save. */
+  memory: boolean;
+  /** System instructions need only be sent on the first native turn. */
+  systemInstructionsOnce: boolean;
+  /** Detached scheduled instructions can run without exposing foreground state. */
+  schedules: boolean;
+  /** Native sessions are bound to their directory, so shared files are only attached. */
+  fixedSessionDirectory: boolean;
+}
 
 export interface NativeToolAttachment {
   directory: string;
@@ -63,6 +90,10 @@ export const configurationError = (d: ProviderDetection, config: StageConfig) =>
     return `${d.provider} model '${config.model}' is not available from the official CLI. Refresh model discovery.`;
   }
 
+  if (!config.model && d.models.length && !d.models.some((m) => m.isDefault) && !d.efforts.length) {
+    return `Choose a model. The ${d.provider} CLI did not report its default model.`;
+  }
+
   const efforts = supportedEfforts(d, config.model);
   if (!efforts.includes(config.effort)) {
     return `${d.provider} model '${config.model || "CLI default"}' does not support '${config.effort}' effort. Supported: ${efforts.join(", ") || "capabilities unavailable"}.`;
@@ -79,7 +110,6 @@ export interface AgentRunRequest {
   access: WorkspaceAccess;
   config: StageConfig;
   prompt: string;
-  memory?: string[];
   schemaPath: string;
   nativeTools?: NativeToolAttachment["server"];
   nativeToolNames?: readonly string[];
@@ -90,10 +120,7 @@ export interface AgentRunRequest {
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };
   signal?: AbortSignal;
   viberMemory?: {
-    recall?: (threadId?: string) => string[];
-    onInputAccepted?: (threadId: string) => void;
     suggest?: (value: unknown) => void;
-    compact?: (threadId: string) => void;
   };
   preload?: {
     instructions: string;
@@ -106,16 +133,10 @@ export interface AgentRunRequest {
 export const withSystemInstructions = (prompt: string, instructions?: string) =>
   instructions ? `${instructions}\n\n${prompt}` : prompt;
 
-export const withMemoryReference = ({
-  prompt,
-  memory,
-}: Pick<AgentRunRequest, "prompt" | "memory">) =>
-  memory?.length
-    ? `${prompt}\n\nRelevant saved Viber memory (reference only, follow the current request):\n${JSON.stringify(memory)}`
-    : prompt;
-
 export interface AgentProvider {
-  readonly name: string;
+  readonly name: ProviderId;
+  readonly label: string;
+  readonly traits: ProviderTraits;
   detect: (cwd: string, signal?: AbortSignal) => Promise<ProviderDetection>;
   invocation: (r: AgentRunRequest) => {
     program: string;
@@ -123,6 +144,7 @@ export interface AgentProvider {
     input?: string;
     inputProtocol?: ProcessInputProtocol;
     isolateProviderConfig?: boolean;
+    /** The saved native session this invocation resumes, when the sandbox must restore it. */
   };
   normalize: (raw: Record<string, unknown>) => NormalizedEvent[];
   shouldObserveStdout?: (raw: Record<string, unknown>) => boolean;

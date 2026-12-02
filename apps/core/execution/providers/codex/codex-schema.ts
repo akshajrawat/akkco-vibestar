@@ -1,4 +1,4 @@
-import { object } from "./contracts";
+import { object } from "../contracts";
 
 // Codex's official structured output requires every object property in required.
 // Optional application fields are represented by nullable transport fields.

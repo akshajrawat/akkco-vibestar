@@ -50,23 +50,6 @@ describe("domain and persistence", () => {
     ).toBe("max");
   });
 
-  it("preserves each provider’s independent memory consent", () => {
-    const settings = SettingsSchema.parse({
-      ...defaultSettings,
-      viber_memory: {
-        ...defaultSettings.viber_memory,
-        recall: true,
-        share_with: { codex: false, antigravity: true },
-      },
-    });
-
-    expect(settings.viber_memory).toEqual({
-      ...defaultSettings.viber_memory,
-      recall: true,
-      share_with: { codex: false, antigravity: true },
-    });
-  });
-
   it("rejects traversal and symlink escape", async () => {
     const dir = await mkdtemp(join(tmpdir(), "vibestar-path-"));
     try {
@@ -114,6 +97,25 @@ describe("domain and persistence", () => {
       expect(reopened.settings().concurrency).toBe(3);
       expect(reopened.settings().viber_workspace_permission).toBe("full-permission");
       expect(reopened.settings().allow_viber_communication).toBe(false);
+
+      const legacy = {
+        ...reopened.settings(),
+        viber_memory: {
+          automatic_saving: true,
+          recall: true,
+          share_with: { codex: true, antigravity: false },
+          embedding_model: "nomic-embed-text",
+          suggestion_model: "qwen2.5:1.5b",
+        },
+      };
+
+      reopened.run("UPDATE settings SET value=? WHERE key='pipeline'", JSON.stringify(legacy));
+
+      expect(reopened.settings().viber_memory).toEqual({
+        automatic_saving: true,
+        suggestion_model: "qwen2.5:1.5b",
+      });
+
       expect(() => reopened.saveSettings({ ...defaultSettings, concurrency: 5 })).toThrow();
       reopened.close();
     } finally {

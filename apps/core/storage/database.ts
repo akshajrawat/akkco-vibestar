@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   baselineSchema,
+  openCodeCompatibilitySchema,
+  openCodeRollbackRepair,
+  openCodeSessionMigration,
+  openCodeThreadReconciliation,
   schemaVersion,
   sharedComputerSchema,
   viberSchedulesSchema,
@@ -24,6 +28,21 @@ import {
   type Repository,
   type Settings,
 } from "../domain";
+
+/** Records saved before memory recall was removed still carry its settings. */
+const withoutRecallSettings = (value: unknown) => {
+  const memory = (value as { viber_memory?: unknown } | null)?.viber_memory;
+  if (!memory || typeof memory !== "object") {
+    return value;
+  }
+
+  const current = { ...(memory as Record<string, unknown>) };
+  for (const key of ["recall", "share_with", "embedding_model"]) {
+    delete current[key];
+  }
+
+  return { ...(value as object), viber_memory: current };
+};
 
 export class Database {
   private readonly connection: BetterSqlite3.Database;
@@ -448,6 +467,21 @@ export class Database {
         }
       });
 
+      this.transaction(() => {
+        this.connection.exec(openCodeCompatibilitySchema);
+        if (
+          !this.all(
+            "SELECT 1 FROM pragma_table_info('viber_sessions') WHERE name='opencode_selection'",
+          ).length
+        ) {
+          this.connection.exec(openCodeSessionMigration);
+        } else {
+          this.connection.exec(openCodeRollbackRepair);
+        }
+
+        this.connection.exec(openCodeThreadReconciliation);
+      });
+
       this.records.initialize();
     } catch (error) {
       this.connection.close();
@@ -516,17 +550,20 @@ export class Database {
 
   settings = () => {
     const row = this.all<{ value: string }>("SELECT value FROM settings WHERE key='pipeline'")[0];
-    return row
-      ? this.records.decode(
-          {
-            table: "settings",
-            id: "pipeline",
-            column: "value",
-            source: row.value,
-          },
-          SettingsSchema.parse,
-        )
-      : structuredClone(defaultSettings);
+
+    if (!row) {
+      return structuredClone(defaultSettings);
+    }
+
+    return this.records.decode(
+      {
+        table: "settings",
+        id: "pipeline",
+        column: "value",
+        source: row.value,
+      },
+      (value) => SettingsSchema.parse(withoutRecallSettings(value)),
+    );
   };
 
   displaySettings = () => {
@@ -655,6 +692,16 @@ export class Database {
 
       this.run(
         "UPDATE viber_sessions SET thread=json_set(thread,'$.status','uncertain') WHERE thread IS NOT NULL AND id IN (SELECT session_id FROM viber_messages WHERE status='pending' AND effects<>'none')",
+      );
+
+      this.run(
+        `UPDATE viber_sessions
+         SET opencode_active_thread=json_set(opencode_active_thread,'$.status','uncertain'),
+             opencode_thread=CASE
+               WHEN json_extract(opencode_thread,'$.thread_id')=json_extract(opencode_active_thread,'$.thread_id')
+               THEN json_set(opencode_thread,'$.status','uncertain') ELSE opencode_thread END
+         WHERE opencode_active_thread IS NOT NULL AND id IN
+           (SELECT session_id FROM viber_messages WHERE status='pending' AND effects<>'none')`,
       );
 
       this.run(

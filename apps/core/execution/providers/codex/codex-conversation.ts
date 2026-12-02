@@ -1,9 +1,9 @@
 import { dirname } from "node:path";
-import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
-import { AdeError } from "../../domain";
-import { memorySuggestionInstructions } from "../../vibers/memory-local";
-import type { ProcessInputProtocol } from "../runtime/process";
-import { object, withMemoryReference, type AgentRunRequest } from "./contracts";
+import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
+import { AdeError } from "../../../domain";
+import { memorySuggestionInstructions } from "../../../vibers/memory-local";
+import type { ProcessInputProtocol } from "../../runtime/process";
+import { object, type AgentRunRequest } from "../contracts";
 
 const saveMemoryTool = {
   type: "function",
@@ -74,12 +74,7 @@ export const codexConversation = (request: AgentRunRequest) => {
         input: [
           {
             type: "text",
-            text: withMemoryReference({
-              prompt: request.prompt,
-              memory: request.viberMemory?.recall
-                ? request.viberMemory.recall(threadId)
-                : request.memory,
-            }),
+            text: request.prompt,
           },
         ],
       },
@@ -259,20 +254,8 @@ export const codexConversation = (request: AgentRunRequest) => {
       ) {
         const id = object(response.id === 2 ? object(response.result).turn : params.turn).id;
         if (typeof id === "string" && id) {
-          if (!turnId && threadId) {
-            request.viberMemory?.onInputAccepted?.(threadId);
-          }
-
           turnId = id;
         }
-      } else if (
-        phase === "turn" &&
-        response.method === "item/completed" &&
-        params.threadId === threadId &&
-        object(params.item).type === "contextCompaction" &&
-        threadId
-      ) {
-        request.viberMemory?.compact?.(threadId);
       } else if (response.method === "turn/completed" && phase === "turn") {
         const turn = object(object(response.params).turn);
         if (!["completed", "failed", "interrupted"].includes(String(turn.status))) {

@@ -25,6 +25,8 @@ const close = vi.fn();
 const closeWindow = vi.fn();
 
 beforeEach(() => {
+  // Toast removal timers outlive an unmounted Toaster and would remove a later test's toast.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   mockDialog();
 
   vi.mocked(useProviders).mockReturnValue({
@@ -74,6 +76,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   toast.remove();
+  vi.clearAllTimers();
+  vi.useRealTimers();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
@@ -124,7 +128,7 @@ it("saves setting changes automatically across categories", async () => {
 
 it("uses switches for Viber sharing and Memory under Viber Workspaces with independent provider memory controls", async () => {
   vi.mocked(useProviders).mockReturnValue({
-    providers: ["codex", "antigravity"].map((provider) => ({
+    providers: ["codex", "antigravity", "opencode"].map((provider) => ({
       provider,
       installed: true,
       connected: true,
@@ -177,10 +181,7 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces with indep
   expect(rpc).toHaveBeenLastCalledWith(
     "settings.save",
     expect.objectContaining({
-      viber_memory: expect.objectContaining({
-        automatic_saving: true,
-        recall: true,
-      }),
+      viber_memory: expect.objectContaining({ automatic_saving: true }),
     }),
   );
 
@@ -188,26 +189,7 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces with indep
 
   expect(screen.getByRole("heading", { name: "OpenAI Codex" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Google Antigravity" })).toBeTruthy();
-
-  const codex = screen.getByRole<HTMLInputElement>("checkbox", {
-    name: "Share recalled memories with OpenAI Codex",
-  });
-
-  const antigravity = screen.getByRole<HTMLInputElement>("checkbox", {
-    name: "Share recalled memories with Google Antigravity",
-  });
-
-  expect(codex.checked).toBe(false);
-  expect(antigravity.checked).toBe(false);
-  await act(async () => fireEvent.click(codex));
-  expect(antigravity.checked).toBe(false);
-
-  expect(rpc).toHaveBeenLastCalledWith(
-    "settings.save",
-    expect.objectContaining({
-      viber_memory: expect.objectContaining({ share_with: { codex: true, antigravity: false } }),
-    }),
-  );
+  expect(screen.queryByRole("checkbox", { name: /share recalled memories/i })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "General" }));
   await act(async () => fireEvent.click(memory));
@@ -216,10 +198,7 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces with indep
   expect(rpc).toHaveBeenLastCalledWith(
     "settings.save",
     expect.objectContaining({
-      viber_memory: expect.objectContaining({
-        automatic_saving: false,
-        recall: false,
-      }),
+      viber_memory: expect.objectContaining({ automatic_saving: false }),
     }),
   );
 });

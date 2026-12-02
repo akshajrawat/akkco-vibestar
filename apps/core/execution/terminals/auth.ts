@@ -21,9 +21,11 @@ export class AuthSessions {
         ? "codex"
         : provider === "antigravity"
           ? "agy"
-          : provider === "github"
-            ? "gh"
-            : null;
+          : provider === "opencode"
+            ? "opencode"
+            : provider === "github"
+              ? "gh"
+              : null;
 
     if (!program) {
       throw new AdeError("invalid_input", "Unknown provider");
@@ -42,9 +44,11 @@ export class AuthSessions {
       program,
       program === "codex"
         ? ["login"]
-        : program === "gh"
-          ? ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https"]
-          : [],
+        : program === "opencode"
+          ? ["auth", "login"]
+          : program === "gh"
+            ? ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https"]
+            : [],
       {
         cwd: this.cwd,
         env: cleanEnvironment() as Record<string, string>,

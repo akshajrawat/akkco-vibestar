@@ -12,6 +12,8 @@ export interface ProcessInputProtocol {
   validate?: (line: string) => void;
   receive: (line: string) => void;
   cancel?: (send: (message: unknown) => void) => void;
+  /** Time for protocol cancellation before falling back to a process signal. */
+  cancelGraceMs?: number;
   receiveCancellation?: (line: string, send: (message: unknown) => void) => void;
   validateExit?: (output: ProcessOutput) => void;
 }
@@ -338,7 +340,7 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
           if (!settled && child.pid) {
             interrupt(cancelError);
           }
-        }, 500);
+        }, r.inputProtocol?.cancelGraceMs ?? 500);
 
         graceTimer.unref();
       } else {

@@ -644,6 +644,13 @@ export const UsageView = ({
                   {row.provider === "antigravity" && (
                     <small className="subtle">Subscription allowance not exposed by CLI</small>
                   )}
+
+                  {row.provider === "opencode" && (
+                    <small className="subtle">
+                      OpenCode Go quota is managed by OpenCode · this run reports native token usage
+                      only
+                    </small>
+                  )}
                 </details>
               ))}
           </div>

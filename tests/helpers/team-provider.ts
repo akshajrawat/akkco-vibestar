@@ -1,5 +1,5 @@
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import { detectFixtureProvider } from "./fixtures";
 
 /** Deterministic Codex-compatible provider that can hold a team turn open for cancellation tests. */

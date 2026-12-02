@@ -14,7 +14,7 @@ import { join } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Engine } from "../../apps/core/execution/engine";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 import { Rpc } from "../../apps/core/rpc";
 import { VIBESTAR_DB_NAME } from "../../apps/core/storage/contracts";

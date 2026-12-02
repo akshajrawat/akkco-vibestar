@@ -19,6 +19,7 @@ import {
 import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
+import { providerTraits } from "../providers/registry";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
 
@@ -107,7 +108,7 @@ export class ViberSessions {
           if (preparation.execution.provider !== "codex") {
             throw new AdeError(
               "context",
-              "Antigravity cannot preload conversation history without starting a turn. Continue with the original provider.",
+              "This provider cannot prepare a stopped turn without starting one. Continue with the original provider, or start a new instruction with the selected provider.",
             );
           }
 
@@ -258,6 +259,14 @@ export class ViberSessions {
     const key = `viber:${sessionId}`;
     if (this.host.isActive(key) || this.operations.isQueued(key)) {
       throw new AdeError("busy", "This Viber is handling a chat request.");
+    }
+
+    const selection = this.store.writableSession(sessionId, profileId).selection;
+    if (!providerTraits(selection.provider).schedules) {
+      throw new AdeError(
+        "provider_unavailable",
+        "OpenCode scheduled instructions are not available because OpenCode's credentials and chat history share one provider store. Use Codex or Antigravity for this schedule.",
+      );
     }
 
     return this.operations.withExecutionSlot(
@@ -443,10 +452,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
           const suggestionSignal = userMessage ? memory.suggestionSignal(input.content) : undefined;
 
-          const recall = userMessage
-            ? await memory.prepareRecall(scope, input.content, signal)
-            : undefined;
-
           const suggestions: unknown[] = [];
 
           signal.throwIfAborted();
@@ -479,6 +484,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 },
                 (instructions) =>
                   assertScheduleEvidence(instructions, browser?.verified, evidence.files),
+                providerTraits(snapshot.execution.provider).schedules,
               ),
             ];
 
@@ -517,7 +523,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   memory: {
                     service: memory,
                     scope,
-                    recall,
                     suggest: suggestionSignal
                       ? (value) => {
                           if (!suggestionSignal.aborted && suggestions.length < 3) {

@@ -1,7 +1,7 @@
 import { it, expect } from "vitest";
 import { z } from "zod";
 
-import { codexSchema, codexResult } from "../../apps/core/execution/providers/codex-schema";
+import { codexSchema, codexResult } from "../../apps/core/execution/providers/codex/codex-schema";
 
 const TestSchema = z.object({
   summary: z.string(),

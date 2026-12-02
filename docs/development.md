@@ -21,6 +21,56 @@ Install official provider CLIs separately and authenticate through their support
 login flows. Discoverable models/efforts come from those CLIs, not hardcoded tier claims.
 Unit/integration/security fixtures do not require logged-in providers.
 
+For OpenCode, install the official CLI (v2 or newer) so `opencode acp` is available,
+then run `opencode auth login` and select the OpenCode Go account. Vibestar detects the
+binary, reads the exact model and effort controls from the ACP session, and never
+substitutes another model. OpenCode V2 keeps credentials and conversation history in
+one provider store, so detached instruction schedules are intentionally unavailable for
+OpenCode until that store can be isolated. Use Codex or Antigravity for scheduled
+instructions.
+
+OpenCode sandboxes and the security tests that `npm run verify` and the pre-push hook run
+need Bubblewrap 0.11.0 or newer for temporary overlays. The Ubuntu
+22.04 (0.6.1) and 24.04 (0.9.0) packages are too old; Ubuntu 26.04 packages 0.11.1. On
+older releases, build the same pinned release that CI uses and put it first on `PATH`:
+
+```bash
+sudo apt install libcap-dev meson ninja-build pkg-config
+curl -fLO https://github.com/containers/bubblewrap/releases/download/v0.11.1/bubblewrap-0.11.1.tar.xz
+echo 'c1b7455a1283b1295879a46d5f001dfd088c0bb0f238abb5e128b3583a246f71  bubblewrap-0.11.1.tar.xz' | sha256sum --check
+tar -xf bubblewrap-0.11.1.tar.xz
+meson setup build bubblewrap-0.11.1 -Dtests=false -Dman=disabled
+meson compile -C build
+install -D build/bwrap "$HOME/.local/bin/bwrap"
+```
+
+Confirm that the `bwrap` on `PATH` accepts both overlay options and can create a sandbox
+with an overlay of your home, where OpenCode keeps its state:
+
+```bash
+bwrap --version &&
+  bwrap --help | grep -F -- '--overlay-src' &&
+  bwrap --help | grep -F -- '--tmp-overlay' &&
+  bwrap --unshare-pid --ro-bind / / --overlay-src "$HOME" --tmp-overlay /mnt true
+```
+
+On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces by default, and
+the packaged Bubblewrap profile applies only to `/usr/bin/bwrap`. A self-built binary in
+`~/.local/bin` then fails the last command with `setting up uid map: Permission denied`.
+Add an AppArmor profile that grants `userns` to the installed path, or install the binary
+at a path an existing profile covers. WSL2 does not apply this restriction by default.
+
+The live smoke is opt-in and sends real prompts. Run it against a dedicated OpenCode home
+so its test conversations stay out of your normal OpenCode store. Sign in there once,
+then pass that home to the test:
+
+```bash
+export OPENCODE_LIVE_HOME="$HOME/.local/share/vibestar-opencode-smoke"
+mkdir -p "$OPENCODE_LIVE_HOME"
+HOME="$OPENCODE_LIVE_HOME" opencode auth login
+OPENCODE_LIVE=1 npm exec -- vitest run --project integration tests/integration/opencode-live.test.ts
+```
+
 ## Run the checkout
 
 ```bash
