@@ -144,6 +144,8 @@ export interface AgentProvider {
     input?: string;
     inputProtocol?: ProcessInputProtocol;
     isolateProviderConfig?: boolean;
+    /** The saved native session this invocation resumes, when the sandbox must restore it. */
+    nativeSession?: string;
   };
   normalize: (raw: Record<string, unknown>) => NormalizedEvent[];
   shouldObserveStdout?: (raw: Record<string, unknown>) => boolean;

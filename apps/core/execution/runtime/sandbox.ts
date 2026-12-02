@@ -235,6 +235,7 @@ export const sandboxInvocation = async (
     inputProtocol?: ProcessInputProtocol;
     isolateProviderConfig?: boolean;
     verificationEnvironment?: string;
+    nativeSession?: string;
   },
   readOnly: boolean,
   schemaPath?: string,
@@ -719,7 +720,12 @@ exec "$@"`,
   }
 
   if (openCodeStorage) {
-    args.push("/bin/sh", "-ec", openCodeSessionScript, "vibestar-opencode-session");
+    const session = invocation.nativeSession ?? "";
+    if (session && !/^ses_[A-Za-z0-9_-]+$/.test(session)) {
+      throw new AdeError("isolation", "The saved OpenCode session ID is invalid.");
+    }
+
+    args.push("/bin/sh", "-ec", openCodeSessionScript, "vibestar-opencode-session", session);
   }
 
   args.push(invocation.program, ...invocation.args);
@@ -741,24 +747,28 @@ const openCodeSessionMount = "/mnt/vibestar-opencode-session";
  */
 const openCodeSessionScript = `umask 077
 store=${openCodeSessionMount}
-opencode=$1
-shift
+resume=$1
+opencode=$2
+shift 2
 sessions() {
   "$opencode" session list --standalone --format json </dev/null >/tmp/vibestar-session-list
   sed -n 's/^ *"id": "\\(ses_[A-Za-z0-9_-]*\\)",\\{0,1\\}$/\\1/p' /tmp/vibestar-session-list
 }
+# A conversation keeps one native thread, so a turn without one abandons every saved export.
+if [ -z "$resume" ]; then
+  rm -f "$store"/*
+fi
 # Only an export OpenCode reports as invalid is set aside. Resume then fails as a missing session
 # and recovers with a new thread. Any other import failure keeps the export for the next turn.
-if [ -s "$store/session.json" ] &&
-  ! "$opencode" session import "$store/session.json" --standalone </dev/null >&2 2>/tmp/vibestar-import-error; then
+if [ -n "$resume" ] && [ -s "$store/$resume.json" ] &&
+  ! "$opencode" session import "$store/$resume.json" --standalone </dev/null >&2 2>/tmp/vibestar-import-error; then
   cat /tmp/vibestar-import-error >&2
   if ! grep -Eq '^(SchemaError: |Error: Failed to import session: Bad Request$)' /tmp/vibestar-import-error; then
     echo "OpenCode could not import the saved session. It was kept for the next turn." >&2
     exit 1
   fi
-  echo "OpenCode rejected the saved session. It was set aside as session.json.rejected." >&2
-  mv -f "$store/session.json" "$store/session.json.rejected"
-  rm -f "$store/session.id"
+  echo "OpenCode rejected the saved session. It was set aside as $resume.json.rejected." >&2
+  mv -f "$store/$resume.json" "$store/$resume.json.rejected"
 fi
 sessions >/tmp/vibestar-sessions-before
 trap : HUP INT TERM
@@ -771,17 +781,16 @@ if [ "$(printf '%s' "$created" | grep -c .)" -gt 1 ]; then
   exit 1
 fi
 id=$created
-if [ -z "$id" ] && [ -s "$store/session.id" ]; then
-  id=$(cat "$store/session.id")
+if [ -z "$id" ] && [ -n "$resume" ] && grep -qxF "$resume" /tmp/vibestar-sessions-after; then
+  id=$resume
 fi
+# The session ID is part of the file name, so one rename saves the transcript and its identity.
 if [ -n "$id" ]; then
-  if ! "$opencode" session export "$id" --standalone </dev/null >"$store/session.json.next"; then
+  if ! "$opencode" session export "$id" --standalone </dev/null >"$store/$id.json.next"; then
     echo "OpenCode session could not be saved." >&2
     exit 1
   fi
-  printf '%s\\n' "$id" >"$store/session.id.next"
-  mv -f "$store/session.json.next" "$store/session.json"
-  mv -f "$store/session.id.next" "$store/session.id"
+  mv -f "$store/$id.json.next" "$store/$id.json"
 fi
 exit "$status"`;
 

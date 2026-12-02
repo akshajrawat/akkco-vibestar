@@ -462,6 +462,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
   return {
     program: "opencode",
     args: ["acp", "--log-level", "error"],
+    nativeSession: request.conversation?.threadId,
     inputProtocol,
     shouldObserveStdout,
     conversationId: (raw: Record<string, unknown>) =>

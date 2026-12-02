@@ -30,7 +30,7 @@ sequenceDiagram
     Chat->>OC: Dispatch prompt with scoped MCP tools
     Note over Chat,OC: Only attached Vibestar tools can be approved during this prompt
     OC-->>Chat: Stream message, thought and tool updates
-    Note over OC: Each turn starts from the current OpenCode login<br/>Only this conversation's exported session is kept between turns
+    Note over OC: Each turn starts from the current OpenCode login<br/>Only this conversation's exported session is kept between turns<br/>A fresh thread or /clear discards the saved export
     Note over Chat,OC: The session stays in the private workspace<br/>Shared Computer files are attached only when shared
     Note over Chat,OC: Creating or converting a schedule to an OpenCode instruction is blocked
     User->>Chat: Switch back to Codex and send

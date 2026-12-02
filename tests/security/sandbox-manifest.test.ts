@@ -462,12 +462,16 @@ it("restores only the conversation's OpenCode session over the current host logi
     const scope = createHash("sha256").update(task.id).digest("hex");
     const storage = join(engine.root, "state", "opencode", "workspaces", scope);
 
-    const start = async (text: string) => {
+    const start = async (text: string, resume = true) => {
       const invocation = await sandboxInvocation(
         engine.root,
         engine.db,
         task,
-        { program: binary, args: ["turn", "ses_conversation", text] },
+        {
+          program: binary,
+          args: ["turn", "ses_conversation", text],
+          nativeSession: resume ? "ses_conversation" : undefined,
+        },
         true,
         undefined,
         "opencode",
@@ -480,8 +484,8 @@ it("restores only the conversation's OpenCode session over the current host logi
       return execute({ ...invocation, cwd: task.worktree_path });
     };
 
-    const turn = async (text: string) => {
-      const output = await start(text);
+    const turn = async (text: string, resume = true) => {
+      const output = await start(text, resume);
       expect(output.code, output.stderr).toBe(0);
       // The sandbox has fully shut down once its launcher reports completion.
       expect(lockIsFree(storage)).toBe(true);
@@ -493,7 +497,7 @@ it("restores only the conversation's OpenCode session over the current host logi
       };
     };
 
-    expect(await turn("first")).toEqual({
+    expect(await turn("first", false)).toEqual({
       credential: "first-login",
       messages: ["first"],
       released: false,
@@ -513,12 +517,9 @@ it("restores only the conversation's OpenCode session over the current host logi
       released: false,
     });
 
-    expect((await readdir(join(storage, "session"))).sort()).toEqual([
-      "session.id",
-      "session.json",
-    ]);
+    expect(await readdir(join(storage, "session"))).toEqual(["ses_conversation.json"]);
 
-    const saved = await readFile(join(storage, "session", "session.json"), "utf8");
+    const saved = await readFile(join(storage, "session", "ses_conversation.json"), "utf8");
     expect(saved).toContain("after login");
     expect(saved).not.toContain("HOST_TRANSCRIPT");
     expect(saved).not.toMatch(/first-login|second-login/);
@@ -604,7 +605,11 @@ it("sets aside a saved OpenCode session that the CLI rejects instead of blocking
         engine.root,
         engine.db,
         task,
-        { program: binary, args: ["turn", id, text, ...(resume ? ["resume"] : [])] },
+        {
+          program: binary,
+          args: ["turn", id, text, ...(resume ? ["resume"] : [])],
+          nativeSession: resume ? id : undefined,
+        },
         true,
         undefined,
         "opencode",
@@ -619,24 +624,30 @@ it("sets aside a saved OpenCode session that the CLI rejects instead of blocking
       ["{ truncated", "ses_second"],
       ["{}", "ses_third"],
     ]) {
-      await writeFile(join(saved, "session.json"), invalid);
+      await writeFile(join(saved, "ses_first.json"), invalid);
 
       const missing = await turn("ses_first", "resume", true);
       expect(missing.code).not.toBe(0);
       expect(missing.stderr).toContain("OpenCode rejected the saved session");
       expect(missing.stderr).toContain("Session ses_first not found");
-      expect(await readFile(join(saved, "session.json.rejected"), "utf8")).toBe(invalid);
+      expect(await readFile(join(saved, "ses_first.json.rejected"), "utf8")).toBe(invalid);
 
       const recovered = await turn(fresh, "fresh");
       expect(recovered.code, recovered.stderr).toBe(0);
       expect(recovered.stderr).not.toContain("rejected");
       expect(JSON.parse(recovered.stdout)).toMatchObject({ messages: ["fresh"] });
-      expect((await readFile(join(saved, "session.id"), "utf8")).trim()).toBe(fresh);
+      // A fresh thread abandons every earlier export, including the rejected one.
+      expect(await readdir(saved)).toEqual([`${fresh}.json`]);
 
       const next = await turn(fresh, "next", true);
       expect(next.code, next.stderr).toBe(0);
       expect(JSON.parse(next.stdout)).toMatchObject({ messages: ["fresh", "next"] });
     }
+
+    // After a context reset the next fresh thread starts without importing the saved transcript.
+    const cleared = await turn("ses_third", "cleared");
+    expect(cleared.code, cleared.stderr).toBe(0);
+    expect(JSON.parse(cleared.stdout)).toMatchObject({ messages: ["cleared"] });
   } finally {
     await engine.close();
     fixture.home = "";
@@ -672,7 +683,11 @@ it("keeps a saved OpenCode session when its import fails for another reason", as
         engine.root,
         engine.db,
         task,
-        { program: binary, args: ["turn", id, text, ...(resume ? ["resume"] : [])] },
+        {
+          program: binary,
+          args: ["turn", id, text, ...(resume ? ["resume"] : [])],
+          nativeSession: resume ? id : undefined,
+        },
         true,
         undefined,
         "opencode",
@@ -682,7 +697,7 @@ it("keeps a saved OpenCode session when its import fails for another reason", as
     };
 
     expect((await turn("ses_first", "first")).code).toBe(0);
-    const export_ = await readFile(join(saved, "session.json"), "utf8");
+    const export_ = await readFile(join(saved, "ses_first.json"), "utf8");
     await writeFile(join(data, "store-unavailable"), "");
 
     const blocked = await turn("ses_first", "blocked", true);
@@ -690,8 +705,8 @@ it("keeps a saved OpenCode session when its import fails for another reason", as
     expect(blocked.stderr).toContain("database is locked");
     expect(blocked.stderr).toContain("OpenCode could not import the saved session");
     expect(blocked.stderr).not.toContain("rejected");
-    expect(await readFile(join(saved, "session.json"), "utf8")).toBe(export_);
-    expect((await readFile(join(saved, "session.id"), "utf8")).trim()).toBe("ses_first");
+    expect(await readdir(saved)).toEqual(["ses_first.json"]);
+    expect(await readFile(join(saved, "ses_first.json"), "utf8")).toBe(export_);
 
     await rm(join(data, "store-unavailable"));
     const resumed = await turn("ses_first", "again", true);
@@ -823,6 +838,7 @@ it("overlaps OpenCode Viber and team sandboxes and resumes each private native s
           {
             program: binary,
             args: ["acp", nativeId, model],
+            nativeSession: threadId,
             inputProtocol: {
               ...acp.inputProtocol,
               start: (send, end) => {
