@@ -297,7 +297,7 @@ END;
 
 // Records written before the rollback model existed carried a dispatchable CLI default.
 export const openCodeRollbackRepair = `
-DROP TRIGGER viber_legacy_selection;
+DROP TRIGGER IF EXISTS viber_legacy_selection;
 UPDATE viber_sessions SET selection='${rollbackSelection}'
 WHERE opencode_selection IS NOT NULL
   AND json_extract(selection,'$.provider')='codex' AND json_extract(selection,'$.model')='';
