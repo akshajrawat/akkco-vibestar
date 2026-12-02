@@ -1,4 +1,4 @@
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, mkdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -13,24 +13,39 @@ import {
   type ProviderDetection,
 } from "./contracts";
 
+const minimumClaudeVersion = "2.1.334";
+
+const supportedClaudeVersion = (version: string) => {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(version);
+  if (!match) {
+    return false;
+  }
+
+  const [major, minor, patch] = match.slice(1).map(Number);
+  const [minimumMajor, minimumMinor, minimumPatch] = minimumClaudeVersion.split(".").map(Number);
+  return (
+    major > minimumMajor ||
+    (major === minimumMajor &&
+      (minor > minimumMinor || (minor === minimumMinor && patch >= minimumPatch)))
+  );
+};
+
 export const claudeConfig = "/tmp/vibestar-claude";
 
 export const claudeLoginPath = (home: string) =>
   join(home, ".config", "akkco-vibestar", "claude-code");
 
-export const claudeSubscriptionBlocked =
-  "Claude Code is unavailable in Vibestar pending an Anthropic-supported third-party subscription flow.";
+export const claudeLoginInstructions = "Connect Claude Code in Settings → Providers.";
 
-export const assertClaudeSubscriptionSupported = () => {
-  throw new AdeError("provider_unavailable", claudeSubscriptionBlocked);
-};
-
-export const claudeLoginDirectory = async () => {
+export const claudeLoginDirectory = async (create = false) => {
   const directory = claudeLoginPath(await realpath(homedir()));
+  if (create) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+  }
 
   const entry = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") {
-      throw new AdeError("authentication", "Claude Code sign-in is missing.");
+      throw new AdeError("authentication", claudeLoginInstructions);
     }
 
     throw error;
@@ -57,7 +72,6 @@ const worker = {
 };
 
 export interface ClaudeTurn {
-  kind: "turn";
   prompt: string;
   model: string;
   effort: string;
@@ -120,14 +134,63 @@ export class ClaudeProvider implements AgentProvider {
 
       detection.version = cli.stdout.trim();
       detection.installed = true;
-      detection.error = claudeSubscriptionBlocked;
+      if (!supportedClaudeVersion(detection.version)) {
+        throw new AdeError(
+          "provider_unavailable",
+          `Update Claude Code to ${minimumClaudeVersion} or newer in the Vibestar Core environment.`,
+        );
+      }
+
+      const authDeadline = Date.now() + 5000;
+
+      const auth = await execute({
+        ...(await claudeProbeInvocation(cwd, authDeadline, signal, "auth-status")),
+        cwd,
+        signal,
+        deadline: authDeadline,
+      });
+
+      if (auth.code !== 0 && /^bwrap:/m.test(auth.stderr)) {
+        throw new AdeError("sandbox", "The Claude Code sign-in check sandbox could not start.");
+      }
+
+      const status = object(JSON.parse(auth.stdout));
+      if (status.loggedIn === false) {
+        throw new AdeError("authentication", claudeLoginInstructions);
+      }
+
+      if (auth.code !== 0 || status.loggedIn !== true) {
+        throw new AdeError(
+          "provider_unavailable",
+          "Claude Code could not report its sign-in status.",
+        );
+      }
+
+      detection.models = [
+        { id: "default", label: "Claude Code default", isDefault: true },
+        { id: "sonnet", label: "Sonnet" },
+        { id: "opus", label: "Opus" },
+        { id: "haiku", label: "Haiku" },
+        { id: "sonnet[1m]", label: "Sonnet (1M context)" },
+        { id: "opus[1m]", label: "Opus (1M context)" },
+      ].map((model) => ({
+        ...model,
+        supportedEfforts:
+          model.id === "haiku" ? ["default"] : ["default", "low", "medium", "high", "xhigh", "max"],
+      }));
+
+      detection.connected = true;
+      detection.efforts = detection.models[0].supportedEfforts ?? [];
+      detection.capabilities = ["official-cli", "native-conversations"];
     } catch (error) {
       signal?.throwIfAborted();
 
       detection.error =
         error instanceof AdeError
           ? error.message
-          : "The Claude Code discovery sandbox could not start. Check Bubblewrap in the Vibestar Core environment.";
+          : detection.installed
+            ? "Claude Code could not report its sign-in status."
+            : "The Claude Code discovery sandbox could not start. Check Bubblewrap in the Vibestar Core environment.";
     }
 
     return detection;
@@ -147,7 +210,7 @@ export class ClaudeProvider implements AgentProvider {
 
     return {
       ...worker,
-      claudeSdk: true as const,
+      claudeCli: true as const,
       inputProtocol: {
         stdoutFormat: "jsonl" as const,
         start: (send: (message: ClaudeTurn) => void) => {
@@ -159,7 +222,6 @@ export class ClaudeProvider implements AgentProvider {
           );
 
           send({
-            kind: "turn",
             prompt,
             model: request.config.model,
             effort: request.config.effort,

@@ -71,11 +71,14 @@ HOME="$OPENCODE_LIVE_HOME" opencode auth login
 OPENCODE_LIVE=1 npm exec -- vitest run --project integration tests/integration/opencode-live.test.ts
 ```
 
-Claude Code is gated pending an Anthropic-supported third-party subscription flow.
-Providers can check the installed Claude Code version in a sandbox. Model discovery,
-sign-in, and live turns are unavailable. The live smoke reports the provider's discovery
-error and requires a supported subscription flow to exercise native sessions and workspace edits.
-See [Anthropic's authentication and credential rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
+Install Claude Code 2.1.334 or newer in the Vibestar Core environment. Open
+**Settings → Providers → Connect Claude Code** to start Anthropic’s native sign-in flow.
+The installed CLI stores its own sign-in in a dedicated configuration directory
+and serves Viber turns through its streaming CLI. Users authenticate and are billed by
+Anthropic according to their own plan. See [Anthropic’s Claude Code terms](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products).
+
+After signing in, run `npm run build` and `npm run test:claude:live` to check
+streaming, a workspace edit, mediated shell access, and native session resume.
 
 ### Downgrading a build with Claude session data
 

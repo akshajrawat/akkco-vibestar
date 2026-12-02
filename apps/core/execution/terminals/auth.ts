@@ -5,7 +5,7 @@ import { spawn, type IPty } from "node-pty";
 import { AdeError, type CoreEvent } from "../../domain";
 import { cleanEnvironment, terminateGroup } from "../runtime/process";
 import { StreamRedactor } from "../output/stream-redactor";
-import { assertClaudeSubscriptionSupported } from "../providers/claude";
+import { claudeLoginDirectory } from "../providers/claude";
 import { OutputBudget } from "../output/bounded-output";
 
 export class AuthSessions {
@@ -17,10 +17,6 @@ export class AuthSessions {
   ) {}
 
   connect = async (provider: string) => {
-    if (provider === "claude") {
-      assertClaudeSubscriptionSupported();
-    }
-
     const program =
       provider === "codex"
         ? "codex"
@@ -28,15 +24,20 @@ export class AuthSessions {
           ? "agy"
           : provider === "opencode"
             ? "opencode"
-            : provider === "github"
-              ? "gh"
-              : null;
+            : provider === "claude"
+              ? "claude"
+              : provider === "github"
+                ? "gh"
+                : null;
 
     if (!program) {
       throw new AdeError("invalid_input", "Unknown provider");
     }
 
     const env = cleanEnvironment();
+    if (program === "claude") {
+      env.CLAUDE_CONFIG_DIR = await claudeLoginDirectory(true);
+    }
 
     if (this.sessions.size >= 4) {
       throw new AdeError(
@@ -51,7 +52,7 @@ export class AuthSessions {
       program,
       program === "codex"
         ? ["login"]
-        : program === "opencode"
+        : program === "opencode" || program === "claude"
           ? ["auth", "login"]
           : program === "gh"
             ? ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https"]

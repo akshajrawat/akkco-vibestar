@@ -7,7 +7,7 @@ The goal is to make everyday work easier to delegate, from one-off tasks to recu
 ## What you can do today
 
 - **Create Vibers for different jobs.** Give each one a name and a workspace. Connect a repository when the job needs one.
-- **Use your existing AI subscriptions.** Connect Codex, Google Antigravity, or OpenCode. Choose a model in chat and carry conversation context over when you switch providers.
+- **Use your existing AI subscriptions.** Connect Codex, Claude Code, Google Antigravity, or OpenCode. Choose a model in chat and carry conversation context over when you switch providers.
 - **Let a Viber remember useful details.** Memory is optional and stored locally.
 
 ## Run locally

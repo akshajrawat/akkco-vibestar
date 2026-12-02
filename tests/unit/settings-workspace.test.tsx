@@ -136,7 +136,7 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
       models: [],
       efforts: [],
       capabilities: [],
-      error: provider === "claude" ? "Claude subscription flow unavailable." : null,
+      error: provider === "claude" ? "Connect Claude Code in Settings → Providers." : null,
     })),
     loading: false,
     error: "",
@@ -191,8 +191,8 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
   expect(screen.getByRole("heading", { name: "Google Antigravity" })).toBeTruthy();
 
   expect(screen.getByRole("heading", { name: "Claude Code" })).toBeTruthy();
-  expect(screen.getByText("Claude subscription flow unavailable.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Connect Claude Code" })).toBeNull();
+  expect(screen.getByText("Connect Claude Code in Settings → Providers.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Connect Claude Code" })).toBeTruthy();
 
   expect(screen.queryByRole("checkbox", { name: /share recalled memories/i })).toBeNull();
 

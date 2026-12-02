@@ -139,7 +139,7 @@ interface ProviderInvocation {
   input?: string;
   inputProtocol?: ProcessInputProtocol;
   isolateProviderConfig?: boolean;
-  claudeSdk?: true;
+  claudeCli?: true;
 }
 
 export interface AgentProvider {

@@ -242,11 +242,11 @@ export const openCodeProbeInvocation = async (
 
 const mountClaudeWorker = async (args: string[], workerArg: string) => {
   const worker = await realpath(__filename);
-  const runtime = await realpath(join(dirname(worker), "node_modules"));
   if (basename(worker) !== "core.cjs" || workerArg !== worker) {
     throw new AdeError("sandbox", "Claude requires the built Vibestar Core runtime.");
   }
 
+  const runtime = await realpath(join(dirname(worker), "node_modules"));
   args.push("--ro-bind", worker, worker, "--ro-bind", runtime, runtime);
 };
 
@@ -262,6 +262,7 @@ export const claudeProbeInvocation = async (
   cwd: string,
   deadline: number,
   signal?: AbortSignal,
+  probe: "version" | "auth-status" = "version",
 ) => {
   const lookup = await execute({ program: "which", args: ["claude"], cwd, deadline, signal });
   const cli = lookup.code === 0 ? lookup.stdout.trim() : "";
@@ -274,7 +275,25 @@ export const claudeProbeInvocation = async (
 
   const { args, mountExecutable } = await sandboxBase(cwd, await realpath(homedir()));
   const executable = await mountExecutable(cli);
-  args.push("--unshare-net", "--chdir", "/tmp", "--", executable, "--version");
+  if (probe === "auth-status") {
+    args.push(
+      "--ro-bind",
+      await claudeLoginDirectory(),
+      claudeConfig,
+      "--setenv",
+      "CLAUDE_CONFIG_DIR",
+      claudeConfig,
+    );
+  }
+
+  args.push(
+    "--unshare-net",
+    "--chdir",
+    "/tmp",
+    "--",
+    executable,
+    ...(probe === "auth-status" ? ["auth", "status", "--json"] : ["--version"]),
+  );
 
   return { program: "bwrap", args };
 };
@@ -289,7 +308,7 @@ export const sandboxInvocation = async (
     input?: string;
     inputProtocol?: ProcessInputProtocol;
     isolateProviderConfig?: boolean;
-    claudeSdk?: true;
+    claudeCli?: true;
     verificationEnvironment?: string;
   },
   readOnly: boolean,
@@ -406,7 +425,14 @@ export const sandboxInvocation = async (
 
   let claudeProjects: string | undefined;
   let claudeLogin: string | undefined;
-  if (invocation.claudeSdk) {
+  if (invocation.claudeCli) {
+    if (cwd === claudeConfig || inside(cwd, claudeConfig) || inside(claudeConfig, cwd)) {
+      throw new AdeError(
+        "isolation",
+        "The workspace overlaps Claude Code's private sandbox mount.",
+      );
+    }
+
     await mountClaudeWorker(args, invocation.args[0]);
     claudeLogin = await mountClaudeLogin(args, await mountExecutable("claude"));
     if (task && !background) {

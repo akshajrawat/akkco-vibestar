@@ -313,7 +313,9 @@ flowchart LR
 ```mermaid
 flowchart LR
     Providers["Providers"] --> Probe["Detect Claude Code version in sandbox"]
-    Probe --> Blocked["Claude unavailable pending supported subscription flow"]
+    Probe --> Auth["Native Claude Code sign-in"]
+    Auth --> CLI["Stream Viber turns through the installed CLI"]
+    CLI --> Transcript
     Probe --> Error["Installation or sandbox diagnostic"]
     Transcript[("Vibestar-owned Claude transcript")] --> Removal["Remove with Viber or Team"]
     Clear["/clear"] --> Session["Start a fresh session"]

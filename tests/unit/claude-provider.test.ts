@@ -6,20 +6,18 @@ import { expect, it, vi } from "vitest";
 
 import {
   ClaudeProvider,
-  claudeSubscriptionBlocked,
+  claudeLoginInstructions,
   claudeLoginDirectory,
   type ClaudeTurn,
 } from "../../apps/core/execution/providers/claude";
 import {
   claudeEvents,
-  claudeSdkOptions,
+  claudeArguments,
+  claudeToolAllowed,
   findClaudeTranscript,
-  runClaudeWorker,
-  usesClaudeSubscription,
 } from "../../apps/core/execution/providers/claude-worker";
 
 const turn: ClaudeTurn = {
-  kind: "turn",
   prompt: "Read the worktree",
   model: "sonnet",
   effort: "high",
@@ -30,89 +28,47 @@ const turn: ClaudeTurn = {
   nativeToolNames: ["check"],
 };
 
-it("uses native sign-in and denies extra permissions and ambient settings", async () => {
+it("runs the CLI with the workspace tool allowlist and an explicit permission hook", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-claude-policy-"));
   try {
-    const api = claudeSdkOptions("/isolated", new AbortController(), dir, turn);
+    const args = claudeArguments(dir, turn, turn.resume!, "/saved/session.jsonl");
+    expect(args).toContain("--restricted");
+    expect(args[args.indexOf("--resume") + 1]).toBe("/saved/session.jsonl");
+    expect(args[args.indexOf("--tools") + 1]).toBe("Read,Glob,Grep");
+    const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
+    expect(settings.permissions.allow).toEqual(["Read", "Glob", "Grep", "mcp__vibestar__check"]);
+    expect(settings.hooks.PreToolUse[0].hooks[0].command).toContain("--claude-tool-policy");
 
-    expect(api).toMatchObject({
-      model: "sonnet",
-      effort: "high",
-      resume: turn.resume,
-      settingSources: [],
-      strictMcpConfig: true,
-      permissionMode: "dontAsk",
-      systemPrompt: {
-        type: "preset",
-        preset: "claude_code",
-        append: turn.systemInstructions,
-        snapshot: false,
-      },
-      tools: ["Read", "Glob", "Grep"],
-      allowedTools: ["Read", "Glob", "Grep", "mcp__vibestar__check"],
-    });
-
-    expect(api).not.toHaveProperty("canUseTool");
-    expect(api.env).not.toHaveProperty("ANTHROPIC_API_KEY");
-    expect(api.env).not.toHaveProperty("ANTHROPIC_BASE_URL");
-    expect(api.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
-    const signal = new AbortController().signal;
-
-    const check = (tool_name: string, tool_input: Record<string, unknown>, options = api) =>
-      options.hooks?.PreToolUse?.[0].hooks[0](
-        {
-          hook_event_name: "PreToolUse",
-          tool_name,
-          tool_input,
-          tool_use_id: "example",
-          session_id: turn.resume!,
-          transcript_path: "",
-          cwd: dir,
-        },
-        "example",
-        { signal },
+    const check = (tool_name: string, tool_input: Record<string, unknown>, tools = ["Read"]) =>
+      claudeToolAllowed(
+        { hook_event_name: "PreToolUse", tool_name, tool_input },
+        dir,
+        [dir],
+        tools,
+        ["mcp__vibestar__check"],
       );
 
     await writeFile(join(dir, "inside.txt"), "example");
     await symlink("/etc/passwd", join(dir, "outside.txt"));
-    await expect(check("Read", { file_path: "inside.txt" })).resolves.toEqual({});
-    await expect(check("mcp__vibestar__check", {})).resolves.toEqual({});
-    for (const attempt of [
-      check("Read", { file_path: "outside.txt" }),
-      check("Write", { file_path: "inside.txt" }),
-      check("Bash", { command: "true" }),
-      check("mcp__vibestar__other", {}),
-    ]) {
-      await expect(attempt).resolves.toMatchObject({
-        hookSpecificOutput: { permissionDecision: "deny" },
-      });
-    }
-
-    const writable = claudeSdkOptions("/isolated", new AbortController(), dir, {
-      ...turn,
-      access: "workspace-write",
-    });
-
     await symlink("/tmp/vibestar-claude-unmounted/location", join(dir, "dangling.txt"));
+    await expect(check("Read", { file_path: "inside.txt" })).resolves.toBe(true);
+    await expect(check("Read", { file_path: "outside.txt" })).resolves.toBe(false);
+    await expect(check("Write", { file_path: "inside.txt" })).resolves.toBe(false);
+    await expect(check("Bash", { command: "true" })).resolves.toBe(false);
+    await expect(check("mcp__vibestar__other", {})).resolves.toBe(false);
+    await expect(check("mcp__vibestar__check", {})).resolves.toBe(true);
+    await expect(check("Write", { file_path: "dangling.txt" }, ["Write"])).resolves.toBe(false);
+    await expect(check("Write", { file_path: "new/nested.txt" }, ["Write"])).resolves.toBe(true);
 
-    await expect(check("Write", { file_path: "dangling.txt" }, writable)).resolves.toMatchObject({
-      hookSpecificOutput: { permissionDecision: "deny" },
-    });
-
-    await expect(check("Write", { file_path: "new/nested.txt" }, writable)).resolves.toEqual({});
-
-    expect(
-      claudeSdkOptions("/isolated", new AbortController(), dir, {
-        ...turn,
-        background: true,
-      }),
-    ).toMatchObject({ tools: [], persistSession: false });
+    const background = claudeArguments(dir, { ...turn, background: true }, turn.resume!);
+    expect(background[background.indexOf("--tools") + 1]).toBe("");
+    expect(background).toContain("--no-session-persistence");
   } finally {
     await rm(dir, { force: true, recursive: true });
   }
 });
 
-it("normalizes typed SDK streaming messages and counts only the current turn's tokens", () => {
+it("normalizes CLI streaming messages and counts only the current turn's tokens", () => {
   const frames: Record<string, unknown>[] = [];
   const observe = claudeEvents((value) => frames.push(value as Record<string, unknown>), "prompt");
   const provider = new ClaudeProvider();
@@ -177,8 +133,7 @@ it("normalizes typed SDK streaming messages and counts only the current turn's t
   expect(JSON.stringify(frames)).not.toContain("Private prompt");
 });
 
-it("blocks the SDK before accessing sign-in and diagnoses a failed discovery sandbox", async () => {
-  await expect(runClaudeWorker()).rejects.toMatchObject({ message: claudeSubscriptionBlocked });
+it("checks native sign-in separately from sandbox startup", async () => {
   const home = await mkdtemp(join(tmpdir(), "vibestar-claude-discovery-"));
   try {
     vi.stubEnv("HOME", home);
@@ -188,7 +143,17 @@ it("blocks the SDK before accessing sign-in and diagnoses a failed discovery san
 
     await writeFile(
       join(bin, "claude"),
-      '#!/bin/sh\n[ "$1" = --version ] && [ "$PWD" = /tmp ] && [ ! -e "$HOME/.claude" ] && printf "Claude fixture\\n"\n',
+      `#!/bin/sh
+case "$1" in
+  --version)
+    [ "$PWD" = /tmp ] && [ ! -e "$HOME/.claude" ] && printf '2.1.334 (Claude fixture)\\n'
+    ;;
+  auth)
+    [ "$2 $3" = "status --json" ] && [ -f "$CLAUDE_CONFIG_DIR/signed-in" ] &&
+      printf '{"loggedIn":true}\\n'
+    ;;
+esac
+`,
       { mode: 0o700 },
     );
 
@@ -197,9 +162,49 @@ it("blocks the SDK before accessing sign-in and diagnoses a failed discovery san
     expect(await provider.detect(home)).toMatchObject({
       installed: true,
       connected: false,
-      version: "Claude fixture",
+      version: "2.1.334 (Claude fixture)",
       models: [],
-      error: claudeSubscriptionBlocked,
+      error: claudeLoginInstructions,
+    });
+
+    const login = await claudeLoginDirectory(true);
+    await writeFile(join(login, "signed-in"), "");
+
+    expect(await provider.detect(home)).toMatchObject({
+      installed: true,
+      connected: true,
+      version: "2.1.334 (Claude fixture)",
+      error: null,
+      models: expect.arrayContaining([expect.objectContaining({ id: "default", isDefault: true })]),
+    });
+
+    await writeFile(
+      join(bin, "bwrap"),
+      `#!/bin/sh
+case " $* " in
+  *" auth status --json "*) printf 'bwrap: synthetic auth mount failure\\n' >&2; exit 1 ;;
+  *) printf '2.1.334 (Claude fixture)\\n' ;;
+esac
+`,
+      { mode: 0o700 },
+    );
+
+    expect(await provider.detect(home)).toMatchObject({
+      installed: true,
+      connected: false,
+      error: "The Claude Code sign-in check sandbox could not start.",
+    });
+
+    await rm(join(bin, "bwrap"));
+
+    await writeFile(join(bin, "claude"), "#!/bin/sh\nprintf '2.1.333 (Claude Code)\\n'\n", {
+      mode: 0o700,
+    });
+
+    expect(await provider.detect(home)).toMatchObject({
+      installed: true,
+      connected: false,
+      error: expect.stringContaining("Update Claude Code to 2.1.334"),
     });
 
     await writeFile(
@@ -234,15 +239,6 @@ it("requires a private app-owned login directory and ignores the regular Claude 
     vi.unstubAllEnvs();
     await rm(home, { recursive: true, force: true });
   }
-});
-
-it("requires subscription authentication even on an account with a subscription", () => {
-  const account = { apiProvider: "firstParty", subscriptionType: "pro" } as const;
-  expect(usesClaudeSubscription(account)).toBe(true);
-  expect(usesClaudeSubscription({ ...account, apiKeySource: "oauth" })).toBe(true);
-  expect(usesClaudeSubscription({ ...account, apiKeySource: "ANTHROPIC_API_KEY" })).toBe(false);
-  expect(usesClaudeSubscription({ ...account, apiKeySource: "/login managed key" })).toBe(false);
-  expect(usesClaudeSubscription({ apiProvider: "firstParty" })).toBe(false);
 });
 
 it("only treats missing-session frames as recoverable before acceptance", () => {

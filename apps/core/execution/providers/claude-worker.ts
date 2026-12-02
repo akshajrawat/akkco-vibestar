@@ -1,19 +1,17 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { once } from "node:events";
 import { createInterface } from "node:readline";
 
-import type {
-  AccountInfo,
-  Options,
-  SDKMessage,
-  SDKUserMessage,
-} from "@anthropic-ai/claude-agent-sdk";
+import { AdeError } from "../../domain";
 import { sharedFilesMount } from "../../computers/contracts";
 import { StreamRedactor } from "../output/stream-redactor";
 import { inside } from "../../workspace/paths";
-import { assertClaudeSubscriptionSupported, claudeConfig, type ClaudeTurn } from "./claude";
-import type { ProviderDetection } from "./contracts";
+import { claudeConfig, claudeLoginInstructions, type ClaudeTurn } from "./claude";
+import { object } from "./contracts";
+import { OutputBudget } from "../output/bounded-output";
 
 const write = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
 
@@ -82,98 +80,153 @@ export const findClaudeTranscript = async (configDir: string, sessionId: string)
   return transcript && (await stat(transcript))?.size ? transcript : undefined;
 };
 
-export const claudeSdkOptions = (
-  configDir: string,
-  abortController: AbortController,
+export const claudeToolAllowed = async (
+  input: Record<string, unknown>,
   cwd: string,
-  turn?: ClaudeTurn,
-): Options => {
-  const tools =
-    turn && !turn.background
-      ? ["Read", "Glob", "Grep", ...(turn.access === "workspace-write" ? ["Edit", "Write"] : [])]
-      : [];
+  scopes: string[],
+  tools: string[],
+  nativeTools: string[],
+) => {
+  const name = input.tool_name;
+  if (input.hook_event_name !== "PreToolUse" || typeof name !== "string") {
+    return false;
+  }
 
-  const nativeTools = turn?.nativeTools
+  if (nativeTools.includes(name)) {
+    return true;
+  }
+
+  if (!tools.includes(name)) {
+    return false;
+  }
+
+  const args = object(input.tool_input);
+  const path = name === "Glob" || name === "Grep" ? (args.path ?? cwd) : args.file_path;
+  if (typeof path !== "string" || path.length > 4096) {
+    return false;
+  }
+
+  const target = await existingPath(resolve(cwd, path), name === "Write").catch(() => null);
+  return target !== null && scopes.some((scope) => target === scope || inside(scope, target));
+};
+
+export const runClaudeToolPolicy = async () => {
+  // Claude Code treats exit 2 as a blocking PreToolUse decision.
+  process.exitCode = 2;
+  const budget = new OutputBudget(4 * 1024 * 1024);
+  let input = "";
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) {
+    budget.consume(chunk);
+    input += chunk;
+  }
+
+  const { cwd, scopes, tools, nativeTools } = JSON.parse(process.argv[3]);
+  if (await claudeToolAllowed(object(JSON.parse(input)), cwd, scopes, tools, nativeTools)) {
+    process.exitCode = 0;
+  } else {
+    process.stderr.write("The requested tool or path is outside the Viber workspace policy.\n");
+  }
+};
+
+export const claudeArguments = (
+  cwd: string,
+  turn: ClaudeTurn,
+  sessionId: string,
+  transcript?: string,
+) => {
+  const tools = turn.background
+    ? []
+    : ["Read", "Glob", "Grep", ...(turn.access === "workspace-write" ? ["Edit", "Write"] : [])];
+
+  const nativeTools = turn.nativeTools
     ? (turn.nativeToolNames ?? []).map((name) => `mcp__vibestar__${name}`)
     : [];
 
-  const shared = turn?.sharedComputer && cwd !== sharedFilesMount ? [sharedFilesMount] : [];
-  const scopes = [cwd, ...shared];
+  if (turn.schema) {
+    nativeTools.push("StructuredOutput");
+  }
 
-  return {
-    cwd,
-    pathToClaudeCodeExecutable: process.env.VIBESTAR_CLAUDE_EXECUTABLE,
-    additionalDirectories: shared,
-    env: {
-      PATH: process.env.PATH,
-      HOME: configDir,
-      LANG: process.env.LANG,
-      CLAUDE_CONFIG_DIR: configDir,
-      DISABLE_NONESSENTIAL_TRAFFIC: "1",
-      CLAUDE_AGENT_SDK_CLIENT_APP: "vibestar",
-    },
-    abortController,
-    settingSources: [],
-    strictMcpConfig: true,
-    tools,
-    allowedTools: [...tools, ...nativeTools, ...(turn?.schema ? ["StructuredOutput"] : [])],
-    permissionMode: "dontAsk",
-    hooks: {
-      PreToolUse: [
-        {
-          hooks: [
-            async (input) => {
-              if (input.hook_event_name !== "PreToolUse") {
-                return {};
-              }
+  const shared = turn.sharedComputer && cwd !== sharedFilesMount ? [sharedFilesMount] : [];
+  const policy = { cwd, scopes: [cwd, ...shared], tools, nativeTools };
 
-              const name = input.tool_name;
-              const args = input.tool_input as Record<string, unknown>;
-              if (nativeTools.includes(name) || (turn?.schema && name === "StructuredOutput")) {
-                return {};
-              }
+  const command = [process.execPath, __filename, "--claude-tool-policy", JSON.stringify(policy)]
+    .map((arg) => "'" + arg.replaceAll("'", "'\\''") + "'")
+    .join(" ");
 
-              if (tools.includes(name)) {
-                const path = ["Glob", "Grep"].includes(name) ? (args.path ?? cwd) : args.file_path;
-                if (typeof path === "string" && path.length <= 4096) {
-                  const absolute = resolve(cwd, path);
-                  const target = await existingPath(absolute, name === "Write").catch(() => null);
-
-                  if (target && scopes.some((scope) => target === scope || inside(scope, target))) {
-                    return {};
-                  }
-                }
-              }
-
-              return {
-                hookSpecificOutput: {
-                  hookEventName: "PreToolUse",
-                  permissionDecision: "deny",
-                  permissionDecisionReason:
-                    "The requested tool or path is outside the Viber workspace policy.",
-                },
-              };
-            },
-          ],
-        },
-      ],
-    },
-    persistSession: Boolean(turn && !turn.background && !turn.schema),
-    includePartialMessages: true,
-    extraArgs: { "replay-user-messages": null, "disable-slash-commands": null },
-    resume: turn?.resume,
-    model: turn?.model,
-    effort: turn && turn.effort !== "default" ? (turn.effort as Options["effort"]) : undefined,
-    systemPrompt: {
-      type: "preset",
-      preset: "claude_code",
-      append: turn?.systemInstructions,
-      snapshot: false,
-    },
-    mcpServers: turn?.nativeTools ? { vibestar: turn.nativeTools } : {},
-    outputFormat: turn?.schema ? { type: "json_schema", schema: turn.schema } : undefined,
-  };
+  return [
+    "--print",
+    "--verbose",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--restricted",
+    "--disable-slash-commands",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    tools.join(","),
+    "--settings",
+    JSON.stringify({
+      disableClaudeAiConnectors: true,
+      autoMemoryEnabled: false,
+      permissions: { allow: [...tools, ...nativeTools] },
+      hooks: { PreToolUse: [{ hooks: [{ type: "command", command }] }] },
+    }),
+    ...(turn.nativeTools
+      ? ["--mcp-config", JSON.stringify({ mcpServers: { vibestar: turn.nativeTools } })]
+      : []),
+    ...(shared.length ? ["--add-dir", ...shared] : []),
+    ...(turn.schema ? ["--json-schema", JSON.stringify(turn.schema)] : []),
+    ...(turn.background || turn.schema ? ["--no-session-persistence"] : []),
+    ...(transcript ? ["--resume", transcript] : ["--session-id", sessionId]),
+    "--model=" + turn.model,
+    ...(turn.effort !== "default" ? ["--effort=" + turn.effort] : []),
+    "--system-prompt-snapshot",
+    "off",
+    ...(turn.systemInstructions ? ["--append-system-prompt=" + turn.systemInstructions] : []),
+  ];
 };
+
+type ClaudeContent =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown }
+  | { type: "tool_result"; tool_use_id: string; is_error?: boolean };
+
+type ClaudeStreamEvent =
+  | { type: "message_start"; message: { id: string } }
+  | { type: "content_block_delta"; delta: { type: string; text: string }; index?: number }
+  | { type: "message_stop" };
+
+type ClaudeMessage = {
+  session_id: string;
+  uuid?: string;
+  parent_tool_use_id?: string | null;
+} & (
+  | { type: "system"; subtype: string; model?: string }
+  | { type: "stream_event"; event: ClaudeStreamEvent }
+  | { type: "assistant"; error?: string; message: { id: string; content: ClaudeContent[] } }
+  | { type: "user"; message: { role?: string; content: string | ClaudeContent[] } }
+  | {
+      type: "result";
+      subtype: string;
+      is_error?: boolean;
+      result?: string;
+      structured_output?: unknown;
+      usage?: {
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+      };
+    }
+);
 
 export const claudeEvents = (emit: (value: unknown) => void, promptId: string) => {
   let answerId = "";
@@ -194,7 +247,7 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
     redactor = new StreamRedactor();
   };
 
-  const observe = (message: SDKMessage) => {
+  const observe = (message: ClaudeMessage) => {
     if (message.type === "system" && message.subtype === "init") {
       emit({ type: "session", session_id: message.session_id, model: message.model });
     }
@@ -279,7 +332,7 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
       if (message.subtype !== "success" || message.is_error || assistantError) {
         emit({
           type: "failure",
-          message: `Claude Agent SDK reported ${assistantError ?? message.subtype}.`,
+          message: `Claude Code reported ${assistantError ?? message.subtype}.`,
           usage: tokens,
         });
 
@@ -298,124 +351,138 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
   return Object.assign(observe, { finish });
 };
 
-export const usesClaudeSubscription = (account: AccountInfo) =>
-  account.apiProvider === "firstParty" &&
-  Boolean(account.subscriptionType) &&
-  (!account.apiKeySource || account.apiKeySource === "none" || account.apiKeySource === "oauth");
-
-export const runClaudeWorker = async () => {
-  assertClaudeSubscriptionSupported();
-
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  const abortController = new AbortController();
-  const reader = lines[Symbol.asyncIterator]();
-  const first = await reader.next();
-  if (first.done) {
-    throw new Error("Claude Code worker input is unavailable.");
+const claudeStartupError = (stderr: string) => {
+  if (/unknown (?:option|argument)|unsupported option/i.test(stderr)) {
+    return new AdeError(
+      "provider_unavailable",
+      "Update Claude Code in the Vibestar Core environment.",
+    );
   }
 
-  const request: ClaudeTurn | { kind: "detect" } = JSON.parse(first.value);
-  const turn = request.kind === "turn" ? request : undefined;
-  const cwd = await realpath(process.cwd());
-  const configDir = claudeConfig;
-  process.env.CLAUDE_CONFIG_DIR = configDir;
+  if (/not logged in|please run \/login|login required/i.test(stderr)) {
+    return new AdeError("authentication", claudeLoginInstructions);
+  }
 
+  if (/invalid settings|failed to (?:load|parse) settings/i.test(stderr)) {
+    return new AdeError(
+      "provider_unavailable",
+      "Claude Code could not load Vibestar’s run settings.",
+    );
+  }
+
+  return new Error("Claude Code did not finish the turn.");
+};
+
+export const runClaudeWorker = async () => {
+  const executable = process.env.VIBESTAR_CLAUDE_EXECUTABLE;
+  if (!executable) {
+    throw new Error("Claude Code executable is unavailable.");
+  }
+
+  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   try {
-    const { query } = await import("@anthropic-ai/claude-agent-sdk");
-    const transcript = turn?.resume && (await findClaudeTranscript(configDir, turn.resume));
-    if (turn?.resume && !transcript) {
+    const reader = lines[Symbol.asyncIterator]();
+    const first = await reader.next();
+    if (first.done) {
+      throw new Error("Claude Code worker input is unavailable.");
+    }
+
+    const turn: ClaudeTurn = JSON.parse(first.value);
+    const cwd = await realpath(process.cwd());
+
+    const transcript = turn.resume
+      ? await findClaudeTranscript(claudeConfig, turn.resume)
+      : undefined;
+
+    if (turn.resume && !transcript) {
       write({ type: "resume_missing" });
       return;
     }
 
     const promptId = randomUUID();
-    const sessionId = turn?.resume ?? randomUUID();
-    let release!: (allowed: boolean) => void;
+    const sessionId = turn.resume ?? randomUUID();
 
-    const ready = new Promise<boolean>((resolve) => {
-      release = resolve;
-    });
-
-    let dispatched = false;
-
-    const prompt = async function* (): AsyncGenerator<SDKUserMessage> {
-      if (turn && (await ready)) {
-        dispatched = true;
-
-        yield {
-          type: "user",
-          uuid: promptId,
-          session_id: sessionId,
-          parent_tool_use_id: null,
-          client_composed: true,
-          message: { role: "user", content: turn.prompt },
-        };
-      }
-    };
-
-    const session = query({
-      prompt: prompt(),
-      options: {
-        ...claudeSdkOptions(configDir, abortController, cwd, turn),
-        // A UUID-only resume searches relative to cwd. Passing the transcript preserves cwd.
-        ...(transcript ? { resume: transcript } : turn ? { sessionId } : {}),
+    const child = spawn(executable, claudeArguments(cwd, turn, sessionId, transcript), {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        HOME: claudeConfig,
+        LANG: process.env.LANG,
+        CLAUDE_CONFIG_DIR: claudeConfig,
+        DISABLE_NONESSENTIAL_TRAFFIC: "1",
       },
+      stdio: ["pipe", "pipe", "pipe"],
     });
 
-    if (turn) {
-      void reader
-        .next()
-        .then(async ({ done, value }) => {
-          if (done || JSON.parse(value).kind === "cancel") {
-            release(false);
-            await session.interrupt();
-            if (!dispatched) {
-              abortController.abort();
-            }
-          }
-        })
-        .catch(() => abortController.abort());
-    }
+    const stderr = Buffer.alloc(8192);
+    let stderrLength = 0;
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrLength += chunk.copy(stderr, stderrLength);
+    });
+
+    const closed = once(child, "close");
+    // Observe failed spawn even if stdout closes before the final await.
+    void closed.catch(() => {});
+    child.stdin.on("error", () => child.kill());
+
+    child.stdin.end(
+      JSON.stringify({
+        type: "user",
+        uuid: promptId,
+        session_id: sessionId,
+        parent_tool_use_id: null,
+        message: { role: "user", content: turn.prompt },
+      }) + "\n",
+    );
+
+    let cancelled = false;
+
+    void reader
+      .next()
+      .then(({ done, value }) => {
+        if (done || JSON.parse(value).kind === "cancel") {
+          cancelled = true;
+          child.kill("SIGINT");
+        }
+      })
+      .catch(() => child.kill());
+
+    const observe = claudeEvents(write, promptId);
+    const budget = new OutputBudget();
+    let outputOverflow = false;
+    let resulted = false;
+    const output = createInterface({ input: child.stdout, crlfDelay: Infinity });
+
+    child.stdout.on("data", (chunk) => {
+      try {
+        budget.consume(chunk);
+      } catch {
+        outputOverflow = true;
+        output.close();
+        child.kill("SIGKILL");
+      }
+    });
 
     try {
-      const account = await session.accountInfo();
-      if (!usesClaudeSubscription(account)) {
-        throw new Error("Claude Code did not select subscription authentication.");
-      }
-
-      if (!turn) {
-        const models: ProviderDetection["models"] = (await session.supportedModels()).map(
-          (model) => ({
-            id: model.value,
-            label: model.displayName,
-            supportedEfforts: ["default", ...(model.supportedEffortLevels ?? [])],
-            isDefault: model.value === "default",
-          }),
-        );
-
-        write(models);
-        return;
-      }
-
-      const observe = claudeEvents(write, promptId);
-      release(true);
-      try {
-        for await (const message of session) {
-          if ("session_id" in message && message.session_id !== sessionId) {
-            throw new Error("Claude returned an unexpected native session ID.");
-          }
-
-          observe(message);
-          if (message.type === "result") {
-            break;
-          }
+      for await (const line of output) {
+        const message: ClaudeMessage = JSON.parse(line);
+        if (message.session_id !== undefined && message.session_id !== sessionId) {
+          throw new Error("Claude returned an unexpected native session ID.");
         }
-      } finally {
-        observe.finish();
+
+        observe(message);
+        resulted ||= message.type === "result";
+      }
+
+      const [code] = await closed;
+      if (outputOverflow || (!cancelled && (code !== 0 || !resulted))) {
+        throw claudeStartupError(stderr.toString("utf8", 0, stderrLength));
       }
     } finally {
-      release(false);
-      session.close();
+      output.close();
+      child.kill();
+      observe.finish();
     }
   } finally {
     lines.close();

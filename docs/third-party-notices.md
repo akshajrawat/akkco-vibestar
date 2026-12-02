@@ -34,7 +34,7 @@ and in `apps/desktop/assets/brands/LICENSE`. This notice is included in desktop 
 Brand names and marks belong to OpenAI, Anthropic, Google and GitHub respectively.
 They identify the actual tool or reported model; inclusion does not imply endorsement.
 Antigravity retains its product identity, with the Gemini mark used only for a
-Gemini model. The Claude Code integration retains the Claude Agent SDK license notices in the installed package.
+Gemini model. The Claude Code integration runs the locally installed Anthropic CLI.
 
 ```text
 MIT License

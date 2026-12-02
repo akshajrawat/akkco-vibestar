@@ -67,7 +67,6 @@ try {
   const providers = await call("providers.detect");
   const claude = providers.find((provider) => provider.provider === "claude");
   assert.ok(claude?.connected, claude?.error ?? "Claude Code provider unavailable.");
-  assert.equal(claude.accountLabel, "Claude subscription");
   const model = claude.models.find((entry) => entry.id === "haiku") ?? claude.models[0];
   const selection = { provider: "claude", model: model.id, effort: "default" };
   const profile_id = randomUUID();
@@ -157,14 +156,33 @@ try {
   assert.equal(file.text, marker, "Claude did not write the exact marker to smoke.txt.");
 
   const resumed = await send(
-    "Without using any tools, repeat the exact text I asked you to save in the previous turn.",
+    "Repeat the exact text I asked you to save in the previous turn. Do not read the file. " +
+      "First call the Vibestar run_shell tool with the exact script: " +
+      "test ! -e /tmp/vibestar-claude && printf mediated-shell-ok",
     marker,
   );
 
   assert.equal(resumed, initial);
 
+  const shell = events.find(
+    (event) => event.kind === "command.started" && event.data?.tool === "mcp__vibestar__run_shell",
+  );
+
+  assert.ok(shell, "Claude did not call the mediated workspace shell.");
+
+  assert.ok(
+    events.some(
+      (event) =>
+        event.kind === "command.finished" &&
+        event.run_id === shell.run_id &&
+        event.data?.call_id === shell.data.call_id &&
+        event.data.status === "completed",
+    ),
+    "Claude did not complete the mediated workspace shell call.",
+  );
+
   console.log(
-    "Claude subscription authentication, streaming, workspace tool use and native session resume passed.",
+    "Claude Code sign-in, streaming, workspace write, mediated shell, and native session resume passed.",
   );
 } finally {
   child.stdin.end();

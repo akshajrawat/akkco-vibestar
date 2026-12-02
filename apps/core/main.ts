@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 
 import { Engine } from "./execution/engine";
-import { runClaudeWorker } from "./execution/providers/claude-worker";
+import { runClaudeToolPolicy, runClaudeWorker } from "./execution/providers/claude-worker";
 import { Rpc } from "./rpc";
 import { AdeError, defaultSettings } from "./domain";
 import { dataRootChoice, chooseDataRoot } from "./storage/bootstrap";
@@ -143,15 +143,22 @@ const main = async () => {
 };
 
 const claudeWorker = process.argv[2] === "--claude-agent";
+const claudeToolPolicy = process.argv[2] === "--claude-tool-policy";
+const start = claudeToolPolicy ? runClaudeToolPolicy : claudeWorker ? runClaudeWorker : main;
 
-void (claudeWorker ? runClaudeWorker() : main()).catch((e) => {
+void start().catch((e) => {
+  const claudeDiagnostic =
+    e instanceof AdeError && (e.kind === "provider_unavailable" || e.kind === "authentication")
+      ? e.message
+      : "Claude Code could not complete the request.";
+
   process.stderr.write(
-    claudeWorker
-      ? e instanceof AdeError && e.kind === "provider_unavailable"
-        ? `${e.message}\n`
-        : "Claude Agent SDK failed to start.\n"
-      : `${redact(String(e))}\n`,
+    claudeToolPolicy
+      ? "Claude Code tool policy could not validate the request.\n"
+      : claudeWorker
+        ? `${claudeDiagnostic}\n`
+        : `${redact(String(e))}\n`,
   );
 
-  process.exit(1);
+  process.exit(claudeToolPolicy ? 2 : 1);
 });

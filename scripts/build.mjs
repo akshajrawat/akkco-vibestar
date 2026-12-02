@@ -17,7 +17,7 @@ await build({
   platform: "node",
   target: "node22",
   format: "cjs",
-  external: ["better-sqlite3", "node-pty", "@anthropic-ai/claude-agent-sdk"],
+  external: ["better-sqlite3", "node-pty"],
   sourcemap: true,
 });
 
