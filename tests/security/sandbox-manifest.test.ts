@@ -470,6 +470,13 @@ exit 7
     ).rejects.toMatchObject({ kind: "cancelled" });
 
     await expect(readFile(join(data, "session"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    await rm(binary);
+    await symlink("/bin/sh", binary);
+    const aliased = await openCodeProbeInvocation(cwd, ["-c", "pwd"]);
+    const aliasResult = await execute({ ...aliased, cwd });
+    expect(aliasResult.code, aliasResult.stderr).toBe(0);
+    expect(aliasResult.stdout.trim()).toBe("/tmp");
   } finally {
     fixture.home = "";
     await rm(dir, { recursive: true, force: true });

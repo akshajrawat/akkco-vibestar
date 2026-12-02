@@ -281,10 +281,12 @@ export const detectOpenCode = async (
   };
 
   try {
-    detection.version = await checked("opencode", ["--version"], cwd, signal);
+    const versionProbe = await openCodeProbeInvocation(cwd, ["--version"]);
+    detection.version = await checked(versionProbe.program, versionProbe.args, cwd, signal);
     detection.installed = true;
 
-    const help = await capture("opencode", ["--help"], cwd, signal);
+    const helpProbe = await openCodeProbeInvocation(cwd, ["--help"]);
+    const help = await capture(helpProbe.program, helpProbe.args, cwd, signal);
     if (!/\bacp\b/.test(help.stdout + help.stderr)) {
       detection.error = "Installed OpenCode has no ACP server. Update OpenCode.";
       return detection;

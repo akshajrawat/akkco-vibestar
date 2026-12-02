@@ -117,7 +117,7 @@ const sandboxBase = async (cwd: string, home: string, workspaceMounted = false) 
       inside("/usr", executable) ||
       ["/bin", "/sbin", "/lib", "/lib64"].some((path) => inside(path, executable))
     ) {
-      return resolved;
+      return executable;
     }
 
     let installation = executable;
