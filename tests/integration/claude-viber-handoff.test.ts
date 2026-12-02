@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 
 import { ClaudeProvider } from "../../apps/core/execution/providers/claude";
+import { claudeEvents } from "../../apps/core/execution/providers/claude-worker";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
 import { Rpc } from "../../apps/core/rpc";
 import {
@@ -28,12 +29,32 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
       const session_id = request.conversation?.threadId ?? request.runId;
       const frames = [{ type: "session", session_id, model: "next-model" }];
       const hold = request.prompt.endsWith("hold this turn");
+      const fail = request.prompt.endsWith("fail this turn");
+      if (fail) {
+        const observe = claudeEvents(
+          (frame) => frames.push(frame as (typeof frames)[number]),
+          request.runId,
+        );
+
+        observe({
+          type: "result",
+          subtype: "error_max_structured_output_retries",
+          is_error: true,
+          session_id,
+          usage: {
+            input_tokens: 2,
+            cache_creation_input_tokens: 5,
+            cache_read_input_tokens: 3,
+            output_tokens: 7,
+          },
+        } as Parameters<typeof observe>[0]);
+      }
 
       const code = `
         for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame));
         if (${hold}) {
           setInterval(() => {}, 1000);
-        } else {
+        } else if (!${fail}) {
           console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
           console.log(JSON.stringify({ type: "complete", summary: "Acknowledged" }));
         }
@@ -133,6 +154,23 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     await completed(await send(continueLabel, undefined, stoppedClaude));
     expect(requests.at(-1)?.conversation?.threadId).toBe(native);
     expect((await detail()).session.threads.claude.thread_id).toBe(native);
+
+    await status(await send("fail this turn")).toBe("failed");
+
+    expect(
+      engine.db.all(
+        "SELECT status,input_tokens,cached_input_tokens,output_tokens,total_tokens FROM ai_usage WHERE id=?",
+        requests.at(-1)?.runId,
+      ),
+    ).toEqual([
+      {
+        status: "failed",
+        input_tokens: 10,
+        cached_input_tokens: 3,
+        output_tokens: 7,
+        total_tokens: 17,
+      },
+    ]);
   } finally {
     await rpc.close();
     await engine.close();

@@ -171,15 +171,6 @@ export class ClaudeProvider implements AgentProvider {
   invocation = async (request: AgentRunRequest) => {
     const apiKey = await readApiKey();
     const threadId = request.conversation?.threadId;
-    const memory = request.viberMemory?.recall?.(threadId);
-
-    const prompt = withSystemInstructions(
-      withMemoryReference({ prompt: request.prompt, memory }),
-      request.preload?.context
-        ? [request.preload.instructions, request.preload.context].filter(Boolean).join("\n\n")
-        : request.preload?.instructions,
-    );
-
     let accepted = false;
 
     return {
@@ -187,6 +178,15 @@ export class ClaudeProvider implements AgentProvider {
       claudeSdk: true as const,
       inputProtocol: {
         start: (send: (message: ClaudeTurn) => void) => {
+          const memory = request.viberMemory?.recall?.(threadId);
+
+          const prompt = withSystemInstructions(
+            withMemoryReference({ prompt: request.prompt, memory }),
+            request.preload?.context
+              ? [request.preload.instructions, request.preload.context].filter(Boolean).join("\n\n")
+              : request.preload?.instructions,
+          );
+
           send({
             kind: "turn",
             apiKey,
@@ -218,6 +218,10 @@ export class ClaudeProvider implements AgentProvider {
             accepted = true;
             request.preload?.onInjected?.(raw.session_id);
             request.viberMemory?.onInputAccepted?.(raw.session_id);
+          }
+
+          if (raw.type === "compact" && typeof raw.session_id === "string") {
+            request.viberMemory?.compact?.(raw.session_id);
           }
         },
         cancel: (send: (message: { kind: "cancel" }) => void) => send({ kind: "cancel" }),

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { lstat, readdir, realpath } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -27,6 +27,46 @@ const existingPath = async (path: string, create: boolean) => {
   }
 
   return realpath(current);
+};
+
+export const findClaudeTranscript = async (configDir: string, sessionId: string) => {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(sessionId)) {
+    return undefined;
+  }
+
+  const projects = join(configDir, "projects");
+
+  const stat = (path: string) =>
+    lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") {
+        return undefined;
+      }
+
+      throw error;
+    });
+
+  if (!(await stat(projects))?.isDirectory()) {
+    return undefined;
+  }
+
+  let transcript: string | undefined;
+  for (const project of await readdir(projects, { withFileTypes: true })) {
+    if (!project.isDirectory()) {
+      continue;
+    }
+
+    const path = join(projects, project.name, `${sessionId}.jsonl`);
+    const entry = await stat(path);
+    if (entry?.isFile() && entry.nlink === 1 && entry.size > 0 && (await realpath(path)) === path) {
+      if (transcript) {
+        return undefined;
+      }
+
+      transcript = path;
+    }
+  }
+
+  return transcript;
 };
 
 export const claudeSdkOptions = (
@@ -133,6 +173,8 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
   return (message: SDKMessage) => {
     if (message.type === "system" && message.subtype === "init") {
       emit({ type: "session", session_id: message.session_id, model: message.model });
+    } else if (message.type === "system" && message.subtype === "compact_boundary") {
+      emit({ type: "compact", session_id: message.session_id });
     }
 
     if (
@@ -191,29 +233,35 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
     }
 
     if (message.type === "result") {
+      const { usage } = message;
+      const cached = usage?.cache_read_input_tokens ?? 0;
+
+      const input = usage
+        ? usage.input_tokens + cached + (usage.cache_creation_input_tokens ?? 0)
+        : 0;
+
+      const tokens = usage && {
+        input_tokens: input,
+        cached_input_tokens: cached,
+        output_tokens: usage.output_tokens,
+        total_tokens: input + usage.output_tokens,
+      };
+
       if (message.subtype !== "success" || message.is_error || assistantError) {
         emit({
           type: "failure",
           message: `Claude Agent SDK reported ${assistantError ?? message.subtype}.`,
+          usage: tokens,
         });
 
         return;
       }
 
-      const usage = message.usage;
-      const cached = usage.cache_read_input_tokens ?? 0;
-      const input = usage.input_tokens + cached + (usage.cache_creation_input_tokens ?? 0);
-
       emit({
         type: "complete",
         summary: message.result,
         structured_output: message.structured_output,
-        usage: {
-          input_tokens: input,
-          cached_input_tokens: cached,
-          output_tokens: usage.output_tokens,
-          total_tokens: input + usage.output_tokens,
-        },
+        usage: tokens,
       });
     }
   };
@@ -235,8 +283,9 @@ export const runClaudeWorker = async () => {
   process.env.CLAUDE_CONFIG_DIR = configDir;
 
   try {
-    const { query, getSessionInfo } = await import("@anthropic-ai/claude-agent-sdk");
-    if (turn?.resume && !(await getSessionInfo(turn.resume, { dir: cwd }))) {
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
+    const transcript = turn?.resume && (await findClaudeTranscript(configDir, turn.resume));
+    if (turn?.resume && !transcript) {
       write({ type: "resume_missing" });
       return;
     }
@@ -266,7 +315,8 @@ export const runClaudeWorker = async () => {
       prompt: prompt(),
       options: {
         ...claudeSdkOptions(configDir, request.apiKey, abortController, cwd, turn),
-        ...(turn && !turn.resume ? { sessionId } : {}),
+        // A UUID-only resume searches relative to cwd. Passing the transcript preserves cwd.
+        ...(transcript ? { resume: transcript } : turn ? { sessionId } : {}),
       },
     });
 

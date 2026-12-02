@@ -70,6 +70,8 @@ interface AgentRunOptions {
 export class AgentRunner {
   private readonly detections = new Map<string, { at: number; value: ProviderDetection }>();
 
+  private detectionGeneration = 0;
+
   constructor(
     private readonly root: string,
     private readonly db: Database,
@@ -78,7 +80,10 @@ export class AgentRunner {
     private readonly providers: (stage: number, provider?: AgentProviderName) => AgentProvider,
   ) {}
 
-  clearProviderDetection = () => this.detections.clear();
+  clearProviderDetection = () => {
+    this.detectionGeneration += 1;
+    this.detections.clear();
+  };
 
   private detect = async (provider: AgentProvider, signal: AbortSignal) => {
     signal.throwIfAborted();
@@ -87,6 +92,7 @@ export class AgentRunner {
       return cached.value;
     }
 
+    const generation = this.detectionGeneration;
     const value = await provider.detect(this.root, signal);
     signal.throwIfAborted();
     // Cache successful official discovery briefly, never authentication failures or fixture capabilities.
@@ -94,7 +100,8 @@ export class AgentRunner {
       ["codex", "antigravity", "claude"].includes(value.provider) &&
       value.installed &&
       value.connected &&
-      value.capabilities.length
+      value.capabilities.length &&
+      generation === this.detectionGeneration
     ) {
       this.detections.set(provider.name, { at: Date.now(), value });
     }
@@ -823,6 +830,7 @@ export class AgentRunner {
         if (
           !confirmResume ||
           (!options.viberSession && !team) ||
+          detection.provider === "claude" ||
           (!team && antigravityConversation && !acpConversation) ||
           !(error instanceof AdeError) ||
           error.kind !== "thread_resume_rejected"

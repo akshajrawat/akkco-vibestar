@@ -10,6 +10,7 @@ import {
 } from "../../apps/core/domain";
 import { safeFile, worktreePath } from "../../apps/core/workspace/paths";
 import { Database } from "../../apps/core/storage/database";
+import { z } from "zod";
 
 describe("domain and persistence", () => {
   it("generates valid branches and deterministic collisions", () => {
@@ -65,6 +66,40 @@ describe("domain and persistence", () => {
       recall: true,
       share_with: { codex: false, antigravity: true, claude: false },
     });
+  });
+
+  it("saves Claude consent separately from the strict pipeline settings read on rollback", async () => {
+    const db = await Database.open(":memory:");
+    try {
+      const settings = SettingsSchema.parse(defaultSettings);
+      settings.concurrency = 3;
+      settings.viber_memory.share_with = { codex: true, antigravity: false, claude: true };
+
+      const pipeline = () =>
+        db.all<{ value: string }>("SELECT value FROM settings WHERE key='pipeline'")[0].value;
+
+      const legacySharing = z.strictObject({ codex: z.boolean(), antigravity: z.boolean() });
+
+      const readLegacySharing = () =>
+        legacySharing.parse(JSON.parse(pipeline()).viber_memory.share_with);
+
+      db.run("INSERT INTO settings VALUES('pipeline',?)", JSON.stringify(settings));
+      expect(db.settings().viber_memory.share_with.claude).toBe(true);
+      expect(readLegacySharing).toThrow();
+      db.saveSettings(db.settings());
+      expect(readLegacySharing()).toEqual({ codex: true, antigravity: false });
+      expect(db.settings()).toEqual(settings);
+
+      settings.viber_memory.share_with.claude = false;
+      db.saveSettings(settings);
+      expect(db.settings()).toEqual(settings);
+      expect(readLegacySharing()).toEqual({ codex: true, antigravity: false });
+
+      db.run("UPDATE settings SET value=? WHERE key='viber_memory_share_with_claude'", '"true"');
+      expect(() => db.settings()).toThrow(expect.objectContaining({ kind: "corrupt_record" }));
+    } finally {
+      db.close();
+    }
   });
 
   it("rejects traversal and symlink escape", async () => {

@@ -142,8 +142,26 @@ try {
   assert.ok(events.some((event) => event.kind === "message" && event.data?.text_delta));
 
   assert.ok(
-    events.some((event) => event.kind === "command.started" && event.data?.tool === "Write"),
+    events.some(
+      (event, index) =>
+        event.kind === "command.started" &&
+        event.data?.tool === "Write" &&
+        typeof event.data.call_id === "string" &&
+        events
+          .slice(index + 1)
+          .some(
+            (finished) =>
+              finished.run_id === event.run_id &&
+              finished.kind === "command.finished" &&
+              finished.data?.call_id === event.data.call_id &&
+              finished.data.status === "completed",
+          ),
+    ),
+    "Claude did not complete a Write tool call.",
   );
+
+  const file = await call("viber.session.inspect", { ...scope, path: "smoke.txt" });
+  assert.equal(file.text, marker, "Claude did not write the exact marker to smoke.txt.");
 
   const resumed = await send(
     "Without using any tools, repeat the exact text I asked you to save in the previous turn.",

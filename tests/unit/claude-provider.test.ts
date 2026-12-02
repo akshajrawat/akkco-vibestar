@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,7 +9,11 @@ import {
   claudeKeyPath,
   type ClaudeTurn,
 } from "../../apps/core/execution/providers/claude";
-import { claudeEvents, claudeSdkOptions } from "../../apps/core/execution/providers/claude-worker";
+import {
+  claudeEvents,
+  claudeSdkOptions,
+  findClaudeTranscript,
+} from "../../apps/core/execution/providers/claude-worker";
 
 const turn: ClaudeTurn = {
   kind: "turn",
@@ -195,5 +200,110 @@ it("requires a private provider-specific key file even when ambient credentials 
   } finally {
     vi.unstubAllEnvs();
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("checks memory consent at dispatch and forwards compaction for the affected session", async () => {
+  const home = await mkdtemp(join(tmpdir(), "vibestar-claude-memory-"));
+  try {
+    vi.stubEnv("HOME", home);
+    const path = claudeKeyPath(home);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, turn.apiKey, { mode: 0o600 });
+    let sharing = true;
+    const recordShares = vi.fn();
+    let recalled: string[] = [];
+
+    const recall = vi.fn(() => {
+      recalled = sharing ? ["remembered fact"] : [];
+      return recalled;
+    });
+
+    const compact = vi.fn();
+    const provider = new ClaudeProvider();
+
+    const prepare = () =>
+      provider.invocation({
+        runId: "test",
+        cwd: home,
+        stage: 0,
+        access: "read-only",
+        config: { model: "sonnet", effort: "default", timeout_secs: 10 },
+        prompt: "Question",
+        schemaPath: "",
+        schema: {},
+        conversation: { threadId: turn.resume },
+        viberMemory: {
+          recall,
+          onInputAccepted: (id) => recordShares(id, recalled),
+          compact,
+        },
+      });
+
+    const revoked = await prepare();
+    expect(recall).not.toHaveBeenCalled();
+    sharing = false;
+    const send = vi.fn<(turn: ClaudeTurn) => void>();
+    revoked.inputProtocol.start(send);
+    const accepted = JSON.stringify({ type: "accepted", session_id: turn.resume });
+    revoked.inputProtocol.receive(accepted);
+    expect(send.mock.lastCall?.[0].prompt).toBe("Question");
+    expect(recordShares).toHaveBeenLastCalledWith(turn.resume, []);
+
+    sharing = true;
+    const allowed = await prepare();
+    allowed.inputProtocol.start(send);
+    allowed.inputProtocol.receive(accepted);
+    expect(send.mock.lastCall?.[0].prompt).toContain("remembered fact");
+    expect(recordShares).toHaveBeenLastCalledWith(turn.resume, ["remembered fact"]);
+    expect(compact).not.toHaveBeenCalled();
+
+    const observe = claudeEvents(
+      (frame) => allowed.inputProtocol.receive(JSON.stringify(frame)),
+      "prompt",
+    );
+
+    observe({
+      type: "system",
+      subtype: "compact_boundary",
+      session_id: turn.resume!,
+      uuid: randomUUID(),
+      compact_metadata: { trigger: "auto", pre_tokens: 10 },
+    });
+
+    expect(compact).toHaveBeenCalledExactlyOnceWith(turn.resume);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("finds a saved transcript in another project inside the Viber’s private mount", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vibestar-claude-resume-"));
+  try {
+    const id = randomUUID();
+    const config = join(root, "viber");
+    const original = join(config, "projects", "old-workspace");
+    const current = join(config, "projects", "current-workspace");
+    const other = join(root, "another-viber");
+    await mkdir(original, { recursive: true });
+    await mkdir(current);
+    await mkdir(other);
+
+    const saved = join(original, `${id}.jsonl`);
+    const outside = join(other, `${id}.jsonl`);
+    await writeFile(saved, "saved transcript");
+    await writeFile(outside, "another Viber’s transcript");
+    const link = join(current, `${id}.jsonl`);
+    await symlink(outside, link);
+
+    await expect(findClaudeTranscript(config, id)).resolves.toBe(saved);
+    await writeFile(saved, "");
+    await expect(findClaudeTranscript(config, id)).resolves.toBeUndefined();
+    await rm(saved);
+    await expect(findClaudeTranscript(config, id)).resolves.toBeUndefined();
+    await expect(findClaudeTranscript(config, "../another-viber")).resolves.toBeUndefined();
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

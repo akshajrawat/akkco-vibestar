@@ -292,12 +292,12 @@ sequenceDiagram
     SDK-->>Providers: Available models and reasoning effort
     User->>Chat: Select Claude Code and send
     Chat->>Core: Capture the turn and existing provider handoff
-    Core->>SDK: Start or resume the saved Claude session
+    Core->>SDK: Check memory consent at dispatch and start or resume
     SDK->>Console: Request a turn using the configured API key
     SDK-->>Core: Native session ID, text deltas and scoped tool events
     Core-->>Chat: Persist session ID and stream activity
     User->>Chat: Stop response
     Core->>SDK: Cancel the active query
     User->>Chat: Continue where you left off
-    Core->>SDK: Resume the saved session
+    Core->>SDK: Resume the saved session with the current workspace permissions
 ```

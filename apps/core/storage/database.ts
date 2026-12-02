@@ -6,6 +6,7 @@ import {
   viberSchedulesSchema,
 } from "./schema";
 import BetterSqlite3 from "better-sqlite3";
+import { z } from "zod";
 import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, open, rename, rm } from "node:fs/promises";
 import { exists } from "../workspace/paths";
@@ -24,6 +25,9 @@ import {
   type Repository,
   type Settings,
 } from "../domain";
+
+const claudeMemorySharingKey = "viber_memory_share_with_claude";
+const booleanSetting = z.boolean();
 
 export class Database {
   private readonly connection: BetterSqlite3.Database;
@@ -515,8 +519,14 @@ export class Database {
   };
 
   settings = () => {
-    const row = this.all<{ value: string }>("SELECT value FROM settings WHERE key='pipeline'")[0];
-    return row
+    const rows = this.all<{ key: string; value: string }>(
+      "SELECT key,value FROM settings WHERE key IN ('pipeline',?)",
+      claudeMemorySharingKey,
+    );
+
+    const row = rows.find(({ key }) => key === "pipeline");
+
+    const settings = row
       ? this.records.decode(
           {
             table: "settings",
@@ -527,6 +537,16 @@ export class Database {
           SettingsSchema.parse,
         )
       : structuredClone(defaultSettings);
+
+    const consent = rows.find(({ key }) => key === claudeMemorySharingKey);
+    if (consent) {
+      settings.viber_memory.share_with.claude = this.records.decode(
+        { table: "settings", id: consent.key, column: "value", source: consent.value },
+        booleanSetting.parse,
+      );
+    }
+
+    return settings;
   };
 
   displaySettings = () => {
@@ -541,11 +561,28 @@ export class Database {
     }
   };
 
-  saveSettings = (s: Settings) =>
-    this.run(
-      "INSERT INTO settings VALUES('pipeline',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      JSON.stringify(SettingsSchema.parse(s)),
-    );
+  saveSettings = (s: Settings) => {
+    const settings = SettingsSchema.parse(s);
+    const { claude, ...shareWith } = settings.viber_memory.share_with;
+
+    // Older versions validate the pipeline row against a strict two-provider schema.
+    return this.transaction(() => {
+      const upsert =
+        "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+
+      const result = this.run(
+        upsert,
+        "pipeline",
+        JSON.stringify({
+          ...settings,
+          viber_memory: { ...settings.viber_memory, share_with: shareWith },
+        }),
+      );
+
+      this.run(upsert, claudeMemorySharingKey, JSON.stringify(claude));
+      return result;
+    });
+  };
 
   recover = () => {
     this.connection.transaction(() => {
