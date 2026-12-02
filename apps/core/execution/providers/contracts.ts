@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { NormalizedEvent, ProviderId, StageConfig } from "../../domain";
+import type { DisabledModels, NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
@@ -84,6 +84,48 @@ export const supportedEfforts = (d: ProviderDetection | undefined, model: string
     ?.supportedEfforts ||
   (!model ? d?.efforts : []) ||
   [];
+
+export const providerNames: Record<ProviderId, string> = {
+  codex: "Codex",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+};
+
+const disabledFor = (d: ProviderDetection, disabled: DisabledModels) =>
+  disabled[d.provider as ProviderId] ?? [];
+
+/** The reported catalog without the models the user disabled in Settings. */
+export const enabledCatalog = (
+  d: ProviderDetection,
+  disabled: DisabledModels = {},
+): ProviderDetection => {
+  const off = disabledFor(d, disabled);
+  return off.length ? { ...d, models: d.models.filter((m) => !off.includes(m.id)) } : d;
+};
+
+/** Refuses a selection that resolves to a disabled model instead of substituting another one. */
+export const modelAvailabilityError = (
+  d: ProviderDetection,
+  model: string,
+  disabled: DisabledModels = {},
+) => {
+  const off = disabledFor(d, disabled);
+  if (!off.length) {
+    return null;
+  }
+
+  const name = providerNames[d.provider as ProviderId] ?? d.provider;
+  if (d.models.length && d.models.every((m) => off.includes(m.id))) {
+    return `All ${name} models are disabled. Enable one in Settings → AI Providers, or choose another provider.`;
+  }
+
+  const resolved = model || d.models.find((m) => m.isDefault)?.id;
+  if (resolved && off.includes(resolved)) {
+    return `${name} model '${resolved}' is disabled. Choose another model, or enable it in Settings → AI Providers.`;
+  }
+
+  return null;
+};
 
 export const configurationError = (d: ProviderDetection, config: StageConfig) => {
   if (config.model && !d.models.some((m) => m.id === config.model)) {

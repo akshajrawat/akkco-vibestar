@@ -233,6 +233,14 @@ flowchart LR
     Open -->|Settings| SettingsOverlay["Settings overlay"]
     Rail -->|Settings| SettingsOverlay
     SettingsOverlay -->|Click outside| CloseSettings["Save pending changes and close"]
+    SettingsOverlay --> AIProviders["AI & Agents → AI Providers · Connect Codex, Antigravity, OpenCode"]
+    SettingsOverlay --> GitHubSection["GitHub → GitHub sign-in and Repositories"]
+    AIProviders --> ModelSwitches["Model switches per provider · All on until turned off"]
+    ModelSwitches --> Picker["Viber model picker · Only enabled, reported models"]
+    Picker --> SelectionCheck{"Saved chat model disabled?"}
+    SelectionCheck -->|No| Send["Send with the saved model"]
+    SelectionCheck -->|Yes| Choose["Keep chat and native session · Ask for a new model before sending"]
+    Choose -->|Re-enable or pick another model| Send
     Open -->|Create Viber| Create["Create Viber dialog · Live avatar preview and name"]
     Create --> Random["Random button below the Viber name · Refreshes the live avatar"]
     Create --> Avatar["Appearance tabs"]

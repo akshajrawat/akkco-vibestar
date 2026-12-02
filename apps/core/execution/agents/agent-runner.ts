@@ -31,6 +31,7 @@ import {
   type AgentProvider,
   type AgentRunRequest,
   configurationError,
+  modelAvailabilityError,
   type ProviderDetection,
   type NativeToolAttachment,
 } from "../providers/contracts";
@@ -119,7 +120,11 @@ export class AgentRunner {
     const { execution, thread, context, instructions } = preparation;
     const provider = this.providers(0, "codex");
     const detection = await this.detect(provider, signal);
-    const invalid = configurationError(detection, execution);
+
+    const invalid =
+      modelAvailabilityError(detection, execution.model, this.db.settings().disabled_models) ||
+      configurationError(detection, execution);
+
     const model = execution.model || detection.models.find((entry) => entry.isDefault)?.id;
     if (
       !detection.connected ||
@@ -445,7 +450,10 @@ export class AgentRunner {
         );
       }
 
-      const invalid = configurationError(detection, config);
+      const invalid =
+        modelAvailabilityError(detection, config.model, this.db.settings().disabled_models) ||
+        configurationError(detection, config);
+
       if (invalid) {
         throw new AdeError("model", invalid);
       }

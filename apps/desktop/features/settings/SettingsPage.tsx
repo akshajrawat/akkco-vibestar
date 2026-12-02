@@ -127,7 +127,18 @@ export const SettingsPage = ({
                         configure the environment.
                       </p>
                     ))}
-                  {category === "Providers" && <ProvidersPage />}
+                  {category === "AI Providers" && (
+                    <ProvidersPage
+                      scope="ai"
+                      models={
+                        value && {
+                          disabled: value.disabled_models,
+                          change: (disabled_models) => setValue({ ...value, disabled_models }),
+                        }
+                      }
+                    />
+                  )}
+                  {category === "GitHub" && <ProvidersPage scope="github" />}
                   {category === "Repositories" && (
                     <>
                       {snapshot ? (

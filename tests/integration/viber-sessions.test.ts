@@ -1140,3 +1140,23 @@ it("reports a disconnected provider's discovery error instead of a generic sign-
   expect(prompt.messages.at(-1)?.error).toContain("Connect codex on the Providers page");
   expect(provider.requests).toHaveLength(0);
 });
+
+it("refuses a turn on a model disabled in Settings and resumes it unchanged once re-enabled", async () => {
+  const enabled = engine.db.settings();
+  engine.db.saveSettings({ ...enabled, disabled_models: { codex: [selection.model] } });
+
+  const session = await create();
+  await send(session);
+  const refused = await settled(session, "failed");
+
+  expect(refused.messages.at(-1)?.error).toContain(`Codex model '${selection.model}' is disabled`);
+  expect(refused.session.selection.model).toBe(selection.model);
+  expect(provider.requests).toHaveLength(0);
+
+  engine.db.saveSettings(enabled);
+  await send(session);
+  const resumed = await settled(session);
+
+  expect(resumed.session.selection.model).toBe(selection.model);
+  expect(provider.requests.at(-1)?.config.model).toBe(selection.model);
+});

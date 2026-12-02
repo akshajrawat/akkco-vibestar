@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { defaultSettings } from "../../apps/core/domain";
 import { SettingsPage } from "../../apps/desktop/features/settings/SettingsPage";
@@ -185,7 +185,7 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces with indep
     }),
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "Providers" }));
+  fireEvent.click(screen.getByRole("button", { name: "AI Providers" }));
 
   expect(screen.getByRole("heading", { name: "OpenAI Codex" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Google Antigravity" })).toBeTruthy();
@@ -201,6 +201,63 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces with indep
       viber_memory: expect.objectContaining({ automatic_saving: false }),
     }),
   );
+});
+
+it("separates GitHub from AI providers and saves model toggles per provider", async () => {
+  const detection = (provider: string, models: string[]) => ({
+    provider,
+    installed: true,
+    connected: true,
+    version: "fixture",
+    models: models.map((id) => ({ id, supportedEfforts: ["high"] })),
+    efforts: [],
+    capabilities: [],
+    error: null,
+  });
+
+  vi.mocked(useProviders).mockReturnValue({
+    providers: [
+      detection("codex", ["shared-id", "sol"]),
+      detection("opencode", ["shared-id"]),
+      detection("github", []),
+    ],
+    loading: false,
+    error: "",
+    refresh: async () => {},
+  });
+
+  open();
+  fireEvent.click(screen.getByRole("button", { name: "AI Providers" }));
+  expect(screen.getByRole("heading", { name: "OpenAI Codex" })).toBeTruthy();
+  const aiPanel = document.getElementById("settings-AI-Providers")!;
+  expect(within(aiPanel).queryByRole("heading", { name: "GitHub" })).toBeNull();
+  expect(screen.getByText("2 of 2 models enabled")).toBeTruthy();
+
+  const codex = screen.getByRole("list", { name: "Codex models" });
+  const opencode = screen.getByRole("list", { name: "OpenCode models" });
+  await act(async () => fireEvent.click(within(codex).getByRole("switch", { name: "shared-id" })));
+
+  expect(rpc).toHaveBeenLastCalledWith(
+    "settings.save",
+    expect.objectContaining({ disabled_models: { codex: ["shared-id"] } }),
+  );
+
+  expect(
+    within(codex).getByRole("switch", { name: "shared-id" }).getAttribute("aria-checked"),
+  ).toBe("false");
+
+  expect(
+    within(opencode).getByRole("switch", { name: "shared-id" }).getAttribute("aria-checked"),
+  ).toBe("true");
+
+  expect(screen.getByText("1 of 2 models enabled")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
+  const githubPanel = document.getElementById("settings-GitHub")!;
+  expect(within(githubPanel).getByRole("heading", { name: "GitHub", level: 2 })).toBeTruthy();
+  expect(within(githubPanel).getByRole("button", { name: "Reconnect" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "OpenAI Codex" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "shared-id" })).toBeNull();
 });
 
 it("tracks desktop changes automatically and displays error if core save fails", async () => {

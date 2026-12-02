@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, ChevronUp, Crown } from "lucide-react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import type { TeamDetail, TeamSummary } from "../../../core/teams/contracts";
+import type { DisabledModels } from "../../../core/domain";
 import { ViberSchedules } from "../computer/ViberSchedules";
 import { ViberProfileAvatar } from "../vibers/ViberAvatar";
 import { TeamMemberModel } from "./TeamMemberModel";
@@ -26,12 +27,14 @@ export const TeamMembersPanel = ({
   profiles,
   revision = 0,
   onOpenMember,
+  disabledModels,
 }: {
   detail?: TeamDetail;
   team?: Pick<TeamSummary, "participants" | "chief_id">;
   profiles: AgentProfile[];
   revision?: number;
   onOpenMember?: (member: ResolvedTeamMember) => void;
+  disabledModels?: DisabledModels;
 }) => {
   const [open, setOpen] = useState(true);
   const listId = useId();
@@ -124,7 +127,9 @@ export const TeamMembersPanel = ({
                       className="team-member-open shrink-0 text-ink-muted"
                     />
                   </button>
-                  {member.profile && <TeamMemberModel profile={member.profile} />}
+                  {member.profile && (
+                    <TeamMemberModel profile={member.profile} disabledModels={disabledModels} />
+                  )}
                 </li>
               );
             })}

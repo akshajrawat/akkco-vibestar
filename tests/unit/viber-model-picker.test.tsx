@@ -6,6 +6,7 @@ import { useState } from "react";
 import { ViberModelPicker } from "../../apps/desktop/features/vibers/ViberModelPicker";
 import { useProviders } from "../../apps/desktop/hooks/useWorkspace";
 import { viberProfile } from "../helpers/viber-fixtures";
+import type { DisabledModels } from "../../apps/core/domain";
 
 vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
   useProviders: vi.fn(() => ({
@@ -70,6 +71,7 @@ afterEach(() => {
 
 const Harness = ({
   change,
+  disabledModels,
   initial = {
     ...viberProfile.execution,
     provider: "codex",
@@ -78,12 +80,14 @@ const Harness = ({
   },
 }: {
   change: (execution: typeof viberProfile.execution) => void;
+  disabledModels?: DisabledModels;
   initial?: typeof viberProfile.execution;
 }) => {
   const [execution, setExecution] = useState(initial);
   return (
     <ViberModelPicker
       execution={execution}
+      disabledModels={disabledModels}
       change={(next) => {
         change(next);
         setExecution(next);
@@ -385,4 +389,94 @@ it("selects an exact OpenCode Go model and reasoning effort", () => {
       effort: "high",
     }),
   );
+});
+
+it("offers only enabled models and restores a re-enabled model without changing the selection", () => {
+  const change = vi.fn();
+
+  const { rerender } = render(
+    <Harness change={change} disabledModels={{ codex: ["gpt-6-luna"] }} />,
+  );
+
+  const trigger = screen.getByRole("combobox", { name: "Model" });
+  fireEvent.click(trigger);
+  expect(screen.getByRole("option", { name: "6.1 Sol" })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: "6 Luna" })).toBeNull();
+  fireEvent.click(trigger);
+
+  rerender(<Harness change={change} disabledModels={{}} />);
+  fireEvent.click(trigger);
+  expect(screen.getByRole("option", { name: "6 Luna" })).toBeTruthy();
+  fireEvent.click(trigger);
+
+  expect(change).not.toHaveBeenCalled();
+  expect(trigger.textContent).toBe("6.1 Sol Extra High");
+});
+
+it("keeps a disabled current model selected and asks for a new choice instead of substituting", () => {
+  const change = vi.fn();
+  render(<Harness change={change} disabledModels={{ codex: ["gpt-6.1-sol"] }} />);
+
+  const trigger = screen.getByRole("combobox", { name: "Model" });
+  expect(trigger.textContent).toBe("6.1 Sol Extra High");
+  fireEvent.click(trigger);
+
+  expect(screen.getByRole("status").textContent).toMatch(
+    /Codex model 'gpt-6.1-sol' is disabled\. Choose another model/,
+  );
+
+  expect(
+    screen.getByRole("option", { name: "6.1 Sol (disabled)" }).getAttribute("aria-disabled"),
+  ).toBe("true");
+
+  fireEvent.click(trigger);
+  expect(change).not.toHaveBeenCalled();
+
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("option", { name: "6 Luna" }));
+  fireEvent.click(trigger);
+
+  expect(change).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ provider: "codex", model: "gpt-6-luna" }),
+  );
+});
+
+it("distinguishes a provider with every model disabled from a disconnected provider", () => {
+  vi.mocked(useProviders).mockReturnValue({
+    providers: [
+      {
+        provider: "codex",
+        installed: true,
+        connected: true,
+        version: "fixture",
+        models: [{ id: "gpt-6.1-sol", supportedEfforts: ["xhigh"] }],
+        efforts: ["xhigh"],
+        capabilities: [],
+        error: null,
+      },
+      {
+        provider: "opencode",
+        installed: true,
+        connected: false,
+        version: "fixture",
+        models: [],
+        efforts: [],
+        capabilities: [],
+        error: null,
+      },
+    ],
+    loading: false,
+    error: "",
+    refresh: vi.fn(),
+  });
+
+  render(<Harness change={vi.fn()} disabledModels={{ codex: ["gpt-6.1-sol"] }} />);
+  fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+  expect(screen.getByRole("status").textContent).toMatch(/All Codex models are disabled/);
+
+  fireEvent.click(screen.getByRole("button", { name: "OpenCode" }));
+
+  expect(
+    screen.getByText("Connect OpenCode in Settings → AI Providers to load models."),
+  ).toBeTruthy();
 });

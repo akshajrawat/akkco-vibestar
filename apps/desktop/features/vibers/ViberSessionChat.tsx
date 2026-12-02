@@ -21,7 +21,10 @@ import { ViberModelPicker } from "./ViberModelPicker";
 import { ViberRecoveryDialog } from "./ViberRecoveryDialog";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
-import { configurationError } from "../../../core/execution/providers/contracts";
+import {
+  configurationError,
+  modelAvailabilityError,
+} from "../../../core/execution/providers/contracts";
 
 type SessionDetail = ViberSessionDetail & {
   runs: Run[];
@@ -126,9 +129,10 @@ const SessionChat = ({
   const provider = providers.find((provider) => provider.provider === selection.provider);
 
   const invalid = provider
-    ? !selection.model && !provider.models.some((model) => model.isDefault)
-      ? "Choose a model before sending a message."
-      : configurationError(provider, { ...profile.execution, ...selection })
+    ? modelAvailabilityError(provider, selection.model, settings?.disabled_models) ||
+      (!selection.model && !provider.models.some((model) => model.isDefault)
+        ? "Choose a model before sending a message."
+        : configurationError(provider, { ...profile.execution, ...selection }))
     : null;
 
   const visibleError =
@@ -425,6 +429,7 @@ const SessionChat = ({
               <ViberModelPicker
                 execution={{ ...profile.execution, ...selection }}
                 disabled={!!busy || active}
+                disabledModels={settings?.disabled_models}
                 change={(execution) => void changeModel(execution)}
               />
             }

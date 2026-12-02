@@ -54,6 +54,20 @@ const pipelineStages = [
   { key: "antigravity_review", provider: "antigravity" },
 ] as const;
 
+const ModelIdSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[^\x00-\x1f]*$/);
+
+/** Models the user turned off, keyed by provider. Unlisted models stay enabled. */
+export const DisabledModelsSchema = z.partialRecord(
+  z.enum(providerIds),
+  z.array(ModelIdSchema).max(1000),
+);
+
+export type DisabledModels = z.infer<typeof DisabledModelsSchema>;
+
 export const SettingsSchema = z
   .object({
     concurrency: z.number().int().min(1).max(4),
@@ -66,6 +80,7 @@ export const SettingsSchema = z
     viber_workspace_permission: z.enum(["always-ask", "full-permission"]).default("always-ask"),
     allow_viber_communication: z.boolean().default(true),
     viber_memory: ViberMemorySettingsSchema.default(defaultViberMemorySettings),
+    disabled_models: DisabledModelsSchema.default({}),
     repository_discovery: z
       .object({
         roots: z.array(z.string().min(1).max(2000)).max(30),
@@ -106,6 +121,7 @@ export const defaultSettings: Settings = {
   viber_workspace_permission: "always-ask",
   allow_viber_communication: true,
   viber_memory: defaultViberMemorySettings,
+  disabled_models: {},
   antigravity: { model: "", effort: "high", timeout_secs: 1800 },
   codex_plan: { model: "", effort: "high", timeout_secs: 1800 },
   codex_implementation: { model: "", effort: "high", timeout_secs: 3600 },

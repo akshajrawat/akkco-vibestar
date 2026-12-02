@@ -1,11 +1,18 @@
 import { useState } from "react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
+import type { DisabledModels } from "../../../core/domain";
 import { errorMessage, rpc } from "../../lib/api";
 import { ViberModelPicker } from "../vibers/ViberModelPicker";
 
 /** Changes the Viber's saved model, which its next team reply uses. */
-export const TeamMemberModel = ({ profile }: { profile: AgentProfile }) => {
+export const TeamMemberModel = ({
+  profile,
+  disabledModels,
+}: {
+  profile: AgentProfile;
+  disabledModels?: DisabledModels;
+}) => {
   const [saved, setSaved] = useState<AgentProfile>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -31,6 +38,7 @@ export const TeamMemberModel = ({ profile }: { profile: AgentProfile }) => {
       <ViberModelPicker
         execution={current.execution}
         disabled={busy}
+        disabledModels={disabledModels}
         change={(execution) => void save(execution)}
       />
       {error && (
