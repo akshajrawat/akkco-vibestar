@@ -26,17 +26,11 @@ describe("antigravityAcpConversation protocol", () => {
   it("negotiates ACP initialize and creates a new session with plan mode", () => {
     const sent: unknown[] = [];
     let closed = false;
-    const accepted: string[] = [];
 
     const invocation = antigravityAcpConversation({
       ...baseRequest,
       access: "read-only",
       config: { model: "gemini-2.5-pro", effort: "medium", timeout_secs: 30 },
-      viberMemory: {
-        onInputAccepted: (id) => {
-          accepted.push(id);
-        },
-      },
     });
 
     invocation.inputProtocol.start(
@@ -147,7 +141,6 @@ describe("antigravityAcpConversation protocol", () => {
       },
     });
 
-    // First session update marks input accepted once
     receive({
       jsonrpc: "2.0",
       method: "session/update",
@@ -160,9 +153,6 @@ describe("antigravityAcpConversation protocol", () => {
       },
     });
 
-    expect(accepted).toEqual(["sess-123"]);
-
-    // Subsequent updates do not re-accept
     receive({
       jsonrpc: "2.0",
       method: "session/update",
@@ -174,8 +164,6 @@ describe("antigravityAcpConversation protocol", () => {
         },
       },
     });
-
-    expect(accepted).toHaveLength(1);
 
     // Prompt turn ends
     receive({
@@ -269,20 +257,10 @@ describe("antigravityAcpConversation protocol", () => {
 
   it("resumes an existing session via session/resume when advertised", () => {
     const sent: unknown[] = [];
-    const recalled: string[] = [];
 
     const invocation = antigravityAcpConversation({
       ...baseRequest,
       conversation: { threadId: "saved-sess-99" },
-      viberMemory: {
-        recall: (id) => {
-          if (id) {
-            recalled.push(id);
-          }
-
-          return ["Rule: always write clean code."];
-        },
-      },
     });
 
     invocation.inputProtocol.start(
@@ -315,9 +293,6 @@ describe("antigravityAcpConversation protocol", () => {
       params: { sessionId: "saved-sess-99", cwd: "/workspace", mcpServers: [] },
     });
 
-    // Memory recall must NOT be called before session confirmation
-    expect(recalled).toEqual([]);
-
     receive({
       jsonrpc: "2.0",
       id: 2,
@@ -328,25 +303,18 @@ describe("antigravityAcpConversation protocol", () => {
     receive({ jsonrpc: "2.0", id: 4, result: {} });
     receive({ jsonrpc: "2.0", id: 5, result: {} });
 
-    // Memory recall called with verified thread ID
-    expect(recalled).toEqual(["saved-sess-99"]);
-
-    // Prompt contains recalled facts
-    const promptCall = sent.find(
-      (m): m is { method: string; params: { prompt: Array<{ text: string }> } } =>
-        typeof m === "object" && m !== null && "method" in m && m.method === "session/prompt",
+    expect(sent).toContainEqual(
+      expect.objectContaining({
+        method: "session/prompt",
+        params: expect.objectContaining({ sessionId: "saved-sess-99" }),
+      }),
     );
-
-    expect(promptCall?.params.prompt[0].text).toContain("Rule: always write clean code.");
   });
 
   it.each([1, 2, 3, 4, 5])("rejects a malformed setup response at request %i", (id) => {
-    const recall = vi.fn(() => []);
-
     const invocation = antigravityAcpConversation({
       ...baseRequest,
       conversation: { threadId: "saved", confirmResume: true },
-      viberMemory: { recall },
     });
 
     const send = vi.fn();
@@ -373,7 +341,6 @@ describe("antigravityAcpConversation protocol", () => {
     }
 
     expect(send).not.toHaveBeenCalled();
-    expect(recall).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -412,12 +379,9 @@ describe("antigravityAcpConversation protocol", () => {
   ])(
     "confirms session/$method and ignores replay and foreign updates ($capabilities)",
     ({ method, capabilities }) => {
-      const accept = vi.fn();
-
       const invocation = antigravityAcpConversation({
         ...baseRequest,
         conversation: { threadId: "saved" },
-        viberMemory: { onInputAccepted: accept },
       });
 
       const send = vi.fn();
@@ -459,7 +423,6 @@ describe("antigravityAcpConversation protocol", () => {
       receive(replay);
       expect(invocation.conversationId(replay)).toBeNull();
       expect(invocation.normalize(replay)).toEqual([]);
-      expect(accept).not.toHaveBeenCalled();
 
       const result = "loadSession" in capabilities ? { sessionId: "saved" } : {};
       const reply = { jsonrpc: "2.0", id: 2, result };
@@ -477,10 +440,7 @@ describe("antigravityAcpConversation protocol", () => {
 
       expect(invocation.normalize(update("foreign"))).toEqual([]);
       receive(update("foreign"));
-      expect(accept).not.toHaveBeenCalled();
       receive(update("saved"));
-      receive(update("saved"));
-      expect(accept).toHaveBeenCalledExactlyOnceWith("saved");
 
       const tool = (data: object) => ({
         ...update("saved"),
@@ -690,196 +650,6 @@ describe("antigravityAcpConversation protocol", () => {
       method: "session/cancel",
       params: { sessionId: "active-sess" },
     });
-  });
-
-  it("ignores non-prompt updates like mode/config updates when deciding input acceptance", () => {
-    const accepted: string[] = [];
-
-    const invocation = antigravityAcpConversation({
-      ...baseRequest,
-      viberMemory: {
-        onInputAccepted: (id) => {
-          accepted.push(id);
-        },
-      },
-    });
-
-    invocation.inputProtocol.start(
-      () => {},
-      () => {},
-    );
-
-    const receive = (msg: unknown) => {
-      invocation.inputProtocol.receive(JSON.stringify(msg));
-    };
-
-    receive({
-      jsonrpc: "2.0",
-      id: 1,
-      result: {
-        protocolVersion: 1,
-        agentCapabilities: { sessionCapabilities: { resume: {} } },
-      },
-    });
-
-    receive({
-      jsonrpc: "2.0",
-      id: 2,
-      result: { sessionId: "sess-check" },
-    });
-
-    receive({ jsonrpc: "2.0", id: 3, result: {} });
-    receive({ jsonrpc: "2.0", id: 4, result: {} });
-    receive({ jsonrpc: "2.0", id: 5, result: {} });
-
-    // Send mode or config update during active turn
-    receive({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId: "sess-check",
-        update: {
-          sessionUpdate: "current_mode_update",
-          currentModeId: "plan",
-        },
-      },
-    });
-
-    receive({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId: "sess-check",
-        update: {
-          sessionUpdate: "config_option_update",
-          configOptions: [],
-        },
-      },
-    });
-
-    // Must NOT accept yet
-    expect(accepted).toEqual([]);
-
-    // Now tool_call arrives
-    receive({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId: "sess-check",
-        update: {
-          sessionUpdate: "tool_call",
-          toolCallId: "call-1",
-          name: "read_file",
-        },
-      },
-    });
-
-    expect(accepted).toEqual(["sess-check"]);
-  });
-
-  it("does not invoke onInputAccepted if turn is cancelled before prompt activity", () => {
-    const accepted: string[] = [];
-
-    const invocation = antigravityAcpConversation({
-      ...baseRequest,
-      viberMemory: {
-        onInputAccepted: (id) => {
-          accepted.push(id);
-        },
-      },
-    });
-
-    invocation.inputProtocol.start(
-      () => {},
-      () => {},
-    );
-
-    const receive = (msg: unknown) => {
-      invocation.inputProtocol.receive(JSON.stringify(msg));
-    };
-
-    receive({
-      jsonrpc: "2.0",
-      id: 1,
-      result: {
-        protocolVersion: 1,
-        agentCapabilities: { sessionCapabilities: { resume: {} } },
-      },
-    });
-
-    receive({
-      jsonrpc: "2.0",
-      id: 2,
-      result: { sessionId: "sess-cancelled" },
-    });
-
-    receive({ jsonrpc: "2.0", id: 3, result: {} });
-    receive({ jsonrpc: "2.0", id: 4, result: {} });
-    receive({ jsonrpc: "2.0", id: 5, result: {} });
-
-    // Cancel prompt
-    invocation.inputProtocol.cancel?.(() => {});
-
-    // Cancelled turn ends with cancelled stopReason
-    receive({
-      jsonrpc: "2.0",
-      id: 6,
-      result: { stopReason: "cancelled" },
-    });
-
-    expect(accepted).toEqual([]);
-  });
-
-  it("marks input accepted upon prompt resolution with end_turn if no chunks were streamed", () => {
-    const accepted: string[] = [];
-
-    const invocation = antigravityAcpConversation({
-      ...baseRequest,
-      viberMemory: {
-        onInputAccepted: (id) => {
-          accepted.push(id);
-        },
-      },
-    });
-
-    invocation.inputProtocol.start(
-      () => {},
-      () => {},
-    );
-
-    const receive = (msg: unknown) => {
-      invocation.inputProtocol.receive(JSON.stringify(msg));
-    };
-
-    receive({
-      jsonrpc: "2.0",
-      id: 1,
-      result: {
-        protocolVersion: 1,
-        agentCapabilities: { sessionCapabilities: { resume: {} } },
-      },
-    });
-
-    receive({
-      jsonrpc: "2.0",
-      id: 2,
-      result: { sessionId: "sess-quick" },
-    });
-
-    receive({ jsonrpc: "2.0", id: 3, result: {} });
-    receive({ jsonrpc: "2.0", id: 4, result: {} });
-    receive({ jsonrpc: "2.0", id: 5, result: {} });
-
-    expect(accepted).toEqual([]);
-
-    // Turn ends immediately
-    receive({
-      jsonrpc: "2.0",
-      id: 6,
-      result: { stopReason: "end_turn" },
-    });
-
-    expect(accepted).toEqual(["sess-quick"]);
   });
 
   it("rejects unsupported protocolVersion on initialize", () => {

@@ -452,10 +452,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
           const suggestionSignal = userMessage ? memory.suggestionSignal(input.content) : undefined;
 
-          const recall = userMessage
-            ? await memory.prepareRecall(scope, input.content, signal)
-            : undefined;
-
           const suggestions: unknown[] = [];
 
           signal.throwIfAborted();
@@ -527,7 +523,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   memory: {
                     service: memory,
                     scope,
-                    recall,
                     suggest: suggestionSignal
                       ? (value) => {
                           if (!suggestionSignal.aborted && suggestions.length < 3) {

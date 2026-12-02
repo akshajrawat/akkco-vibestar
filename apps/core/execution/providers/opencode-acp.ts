@@ -3,13 +3,7 @@ import { dirname } from "node:path";
 import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
 import { AdeError, type NormalizedEvent } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
-import {
-  object,
-  parseLine,
-  withMemoryReference,
-  withSystemInstructions,
-  type AgentRunRequest,
-} from "./contracts";
+import { object, parseLine, withSystemInstructions, type AgentRunRequest } from "./contracts";
 import { antigravityAcpNormalize } from "./antigravity-acp";
 
 type OpenCodePhase =
@@ -114,7 +108,6 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
   let end: () => void;
   let phase: OpenCodePhase = "initialize";
   let threadId = request.conversation?.threadId;
-  let inputAccepted = false;
   let cancelled = false;
   let supportsAdditionalDirectories = false;
   let modeValues: string[] = [];
@@ -177,14 +170,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
     configOption(result, id)?.currentValue;
 
   const proceedToPrompt = () => {
-    const memory = request.viberMemory?.recall
-      ? request.viberMemory.recall(threadId)
-      : request.memory;
-
-    const promptText = withMemoryReference({
-      prompt: withSystemInstructions(request.prompt, request.systemInstructions),
-      memory,
-    });
+    const promptText = withSystemInstructions(request.prompt, request.systemInstructions);
 
     phase = "turn_active";
 
@@ -462,34 +448,11 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
       }
 
       if (response.method === "session/update") {
-        if (phase !== "turn_active" || !matchesActiveSession(response)) {
-          return;
-        }
-
-        const update = object(object(response.params).update);
-        const updateType = String(update.sessionUpdate || "");
-
-        const isPromptActivity =
-          updateType === "agent_message_chunk" ||
-          updateType === "agent_thought_chunk" ||
-          updateType === "tool_call" ||
-          updateType === "tool_call_update";
-
-        if (!inputAccepted && threadId && !cancelled && isPromptActivity) {
-          inputAccepted = true;
-          request.viberMemory?.onInputAccepted?.(threadId);
-        }
-
         return;
       }
 
       if (response.id === 6 && phase === "turn_active") {
-        const res = requireResult(response, "prompt");
-        if (!inputAccepted && threadId && !cancelled && res.stopReason === "end_turn") {
-          inputAccepted = true;
-          request.viberMemory?.onInputAccepted?.(threadId);
-        }
-
+        requireResult(response, "prompt");
         phase = "finished";
         end();
       }

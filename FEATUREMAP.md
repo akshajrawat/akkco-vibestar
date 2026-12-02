@@ -20,14 +20,14 @@ sequenceDiagram
     User->>Chat: Switch to Antigravity and send
     Chat->>AGY: Negotiate ACP v1 initialize and create session
     AGY-->>Chat: Return session ID, set scoped mode and config
-    Chat->>AGY: Dispatch prompt with gated recalled facts
+    Chat->>AGY: Dispatch prompt
     AGY-->>Chat: Stream message and tool call updates
     User->>Chat: Switch to OpenCode and send
     Chat->>OC: Negotiate ACP v1 initialize and create session
     OC-->>Chat: Return session ID and model, effort and mode controls
     Chat->>OC: Select the exact opencode-go model, effort and plan/build mode
     OC-->>Chat: Confirm the reported configuration values
-    Chat->>OC: Dispatch prompt with gated recalled facts and scoped MCP tools
+    Chat->>OC: Dispatch prompt with scoped MCP tools
     Note over Chat,OC: Only attached Vibestar tools can be approved during this prompt
     OC-->>Chat: Stream message, thought and tool updates
     Note over OC: Each Viber session or team workspace keeps resume data in its own sandbox layer
@@ -143,17 +143,10 @@ sequenceDiagram
 flowchart LR
     Viber["Completed Viber turn"] --> Suggest["Model suggests a lasting fact"]
     Settings["General Settings · Enable Memory"] --> Learn["Automatic saving"]
-    Settings --> Recall["Recall"]
     Learn --> Suggest --> Evidence["Validate user evidence"]
     Evidence --> Storage["Local SQLite · Viber and repository/topic scope"]
     Evidence -- "Correction to the repository's indentation default" --> Replace["Replace the previous fact"] --> Storage
-    Storage --> Ollama["Local Ollama search"]
-    Confirm["Confirm saved native thread identity"] --> Recall
-    Providers["Provider Settings · Individual memory consent"] --> Consent{"Selected provider opted in?"}
-    Recall --> Consent
-    Consent -->|Yes| Ollama --> Share["Up to 3 fact texts · Provider turn input"]
-    Share -- "Antigravity ACP" --> AcceptACP["Acknowledge turn input once"] --> Record["Record facts in thread context"]
-    Share -- "Other provider paths" --> Accept["Provider accepts turn input"] --> Record
+    Storage -. "Never sent to providers" .-> Providers["Provider turns"]
 ```
 
 ```mermaid

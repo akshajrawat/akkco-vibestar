@@ -27,6 +27,21 @@ import {
   type Settings,
 } from "../domain";
 
+/** Records saved before memory recall was removed still carry its settings. */
+const withoutRecallSettings = (value: unknown) => {
+  const memory = (value as { viber_memory?: unknown } | null)?.viber_memory;
+  if (!memory || typeof memory !== "object") {
+    return value;
+  }
+
+  const current = { ...(memory as Record<string, unknown>) };
+  for (const key of ["recall", "share_with", "embedding_model"]) {
+    delete current[key];
+  }
+
+  return { ...(value as object), viber_memory: current };
+};
+
 export class Database {
   private readonly connection: BetterSqlite3.Database;
 
@@ -528,29 +543,21 @@ export class Database {
   };
 
   settings = () => {
-    const row = this.all<{ value: string; opencode_consent: number }>(
-      "SELECT value, EXISTS(SELECT 1 FROM settings WHERE key='viber_memory_opencode_consent' AND value='true') AS opencode_consent FROM settings WHERE key='pipeline'",
-    )[0];
+    const row = this.all<{ value: string }>("SELECT value FROM settings WHERE key='pipeline'")[0];
 
     if (!row) {
       return structuredClone(defaultSettings);
     }
 
-    const settings = this.records.decode(
+    return this.records.decode(
       {
         table: "settings",
         id: "pipeline",
         column: "value",
         source: row.value,
       },
-      SettingsSchema.parse,
+      (value) => SettingsSchema.parse(withoutRecallSettings(value)),
     );
-
-    if (row.opencode_consent) {
-      settings.viber_memory.share_with.opencode = true;
-    }
-
-    return settings;
   };
 
   displaySettings = () => {
@@ -565,28 +572,11 @@ export class Database {
     }
   };
 
-  saveSettings = (s: Settings) => {
-    const { viber_memory, ...settings } = SettingsSchema.parse(s);
-    const { opencode, ...share_with } = viber_memory.share_with;
-    // Older releases strictly validate the provider keys inside the pipeline record.
-    const value = JSON.stringify({ ...settings, viber_memory: { ...viber_memory, share_with } });
-    return this.transaction(() => {
-      const result = this.run(
-        "INSERT INTO settings VALUES('pipeline',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        value,
-      );
-
-      if (opencode) {
-        this.run(
-          "INSERT INTO settings VALUES('viber_memory_opencode_consent','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        );
-      } else {
-        this.run("DELETE FROM settings WHERE key='viber_memory_opencode_consent'");
-      }
-
-      return result;
-    });
-  };
+  saveSettings = (s: Settings) =>
+    this.run(
+      "INSERT INTO settings VALUES('pipeline',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      JSON.stringify(SettingsSchema.parse(s)),
+    );
 
   recover = () => {
     this.connection.transaction(() => {

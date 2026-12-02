@@ -82,13 +82,9 @@ const modeReply = (mode: string) => ({
 describe("openCodeAcpConversation", () => {
   it("applies the exact model, effort and read-only mode before prompting", () => {
     const sent: unknown[] = [];
-    const accepted: string[] = [];
     let closed = false;
 
-    const invocation = openCodeAcpConversation({
-      ...baseRequest,
-      viberMemory: { onInputAccepted: (id) => accepted.push(id) },
-    });
+    const invocation = openCodeAcpConversation(baseRequest);
 
     invocation.inputProtocol.start(
       (message) => sent.push(message),
@@ -166,8 +162,6 @@ describe("openCodeAcpConversation", () => {
       },
     });
 
-    expect(accepted).toEqual(["sess-1"]);
-
     const completed = invocation.normalize({
       jsonrpc: "2.0",
       id: 6,
@@ -191,22 +185,10 @@ describe("openCodeAcpConversation", () => {
     "uses session/%s and ignores historical updates before the prompt",
     (method) => {
       const sent: unknown[] = [];
-      const recalled: string[] = [];
-      const accepted: string[] = [];
 
       const invocation = openCodeAcpConversation({
         ...baseRequest,
         conversation: { threadId: "saved-session", confirmResume: true },
-        viberMemory: {
-          onInputAccepted: (id) => accepted.push(id),
-          recall: (id) => {
-            if (id) {
-              recalled.push(id);
-            }
-
-            return ["Use TypeScript."];
-          },
-        },
       });
 
       invocation.inputProtocol.start(
@@ -225,8 +207,6 @@ describe("openCodeAcpConversation", () => {
         params: { sessionId: "saved-session", cwd: "/workspace", mcpServers: [] },
       });
 
-      expect(recalled).toEqual([]);
-
       const activity = {
         jsonrpc: "2.0",
         method: "session/update",
@@ -239,7 +219,7 @@ describe("openCodeAcpConversation", () => {
       if (method === "load") {
         expect(invocation.shouldObserveStdout(activity)).toBe(false);
         receive(activity);
-        expect(accepted).toEqual([]);
+        expect(sent).toHaveLength(3);
       }
 
       const reply = session("saved-session");
@@ -257,24 +237,12 @@ describe("openCodeAcpConversation", () => {
 
       receive(modeReply("plan"));
 
-      expect(recalled).toEqual(["saved-session"]);
-
       expect(sent[6]).toMatchObject({
         method: "session/prompt",
-        params: {
-          prompt: [{ type: "text", text: expect.stringContaining("Use TypeScript.") }],
-        },
+        params: { sessionId: "saved-session" },
       });
 
       expect(invocation.shouldObserveStdout(activity)).toBe(true);
-      if (method === "load") {
-        expect(accepted).toEqual([]);
-        receive({ jsonrpc: "2.0", id: 6, result: { stopReason: "end_turn" } });
-      } else {
-        receive(activity);
-      }
-
-      expect(accepted).toEqual(["saved-session"]);
     },
   );
 
@@ -308,15 +276,11 @@ describe("openCodeAcpConversation", () => {
     }
   });
 
-  it("cancels the active prompt and does not accept input from a cancelled turn", () => {
+  it("cancels the active prompt and closes input", () => {
     const sent: unknown[] = [];
-    const accepted: string[] = [];
     let closed = false;
 
-    const invocation = openCodeAcpConversation({
-      ...baseRequest,
-      viberMemory: { onInputAccepted: (id) => accepted.push(id) },
-    });
+    const invocation = openCodeAcpConversation(baseRequest);
 
     invocation.inputProtocol.start(
       (message) => sent.push(message),
@@ -354,7 +318,6 @@ describe("openCodeAcpConversation", () => {
 
     invocation.inputProtocol.receiveCancellation?.(cancelled, (message) => sent.push(message));
     expect(closed).toBe(true);
-    expect(accepted).toEqual([]);
   });
 
   it("allows only registered native tools and rejects unknown host requests", () => {

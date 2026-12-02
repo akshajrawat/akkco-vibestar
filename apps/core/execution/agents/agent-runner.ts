@@ -23,7 +23,7 @@ import { AgentExecutionSchema, type AgentExecution } from "../contracts";
 import { executionSchema } from "./execution-output";
 import { ViberSessionStore } from "../../vibers/store";
 import type { ViberMemory } from "../../vibers/memory";
-import type { MemoryMatch, MemoryTurnScope } from "../../vibers/memory-index";
+import type { MemoryTurnScope } from "../../vibers/memory";
 import { codexMemoryEvent } from "../providers/codex-conversation";
 import {
   object,
@@ -64,7 +64,6 @@ interface AgentRunOptions {
   memory?: {
     service: ViberMemory;
     scope: MemoryTurnScope;
-    recall?: (threadId?: string) => MemoryMatch[];
     suggest?: (value: unknown) => void;
   };
 }
@@ -387,13 +386,7 @@ export class AgentRunner {
     let completedTurn = false;
     let nativeThreadId: string | null = null;
     let privateContext = false;
-    let unsavedShares: MemoryMatch[] = [];
     const memory = options.memory;
-
-    const markPrivate = () => {
-      memory?.service.markPrivateRun(id);
-      privateContext = true;
-    };
 
     const schemaPath = join(this.root, "artifacts", `${id}-schema.json`);
     try {
@@ -402,7 +395,9 @@ export class AgentRunner {
         resumeThreadId &&
         memory.service.wasPrivateThread(memory.scope, resumeThreadId)
       ) {
-        markPrivate();
+        // Threads that previously received recalled memory keep their output private.
+        memory.service.markPrivateRun(id);
+        privateContext = true;
       }
 
       cwd = assignment ? await this.git.assertOwnedTask(assignment) : options.workspace!;
@@ -572,7 +567,6 @@ export class AgentRunner {
         historyRowid?: number,
       ) => {
         awaitingContext = !!preload?.context;
-        unsavedShares = [];
 
         const directInvocation = provider.invocation({
           runId: id,
@@ -599,35 +593,11 @@ export class AgentRunner {
           viberMemory:
             memory && provider.traits.memory
               ? {
-                  recall: memory.recall
-                    ? (threadId) => {
-                        if (runSignal.aborted) {
-                          return [];
-                        }
-
-                        try {
-                          const facts = memory.recall?.(threadId) ?? [];
-                          if (facts.length) {
-                            markPrivate();
-                            unsavedShares = facts;
-                          }
-
-                          return facts.map(({ text }) => text);
-                        } catch {
-                          return [];
-                        }
-                      }
-                    : undefined,
-                  onInputAccepted: (threadId) => {
-                    memory.service.recordShares(memory.scope, threadId, unsavedShares);
-                    unsavedShares = [];
-                  },
                   suggest: detection.capabilities.includes(
                     providerCapability.nativeMemorySuggestions,
                   )
                     ? memory.suggest
                     : undefined,
-                  compact: (threadId) => memory.service.compact(memory.scope, threadId),
                 }
               : undefined,
           preload: preload?.context

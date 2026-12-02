@@ -170,7 +170,6 @@ const run = async (request: AgentRunRequest, expectedResumeId?: string) => {
 describe("OpenCode ACP stdio integration", () => {
   it("streams a turn, then resumes the same native session in a new process", async () => {
     const directory = await mkdtemp(join(tmpdir(), "vibestar-opencode-acp-"));
-    const accepted: string[] = [];
 
     try {
       const request: AgentRunRequest = {
@@ -187,13 +186,11 @@ describe("OpenCode ACP stdio integration", () => {
         schemaPath: "/artifacts/schema.json",
         schema: { type: "object" },
         conversation: {},
-        viberMemory: { onInputAccepted: (id) => accepted.push(id) },
       };
 
       const first = await run(request);
       expect(first.output.code).toBe(0);
       expect(first.thread).toBe("opencode-session-1");
-      expect(accepted).toEqual(["opencode-session-1"]);
       expect(first.events.some((event) => event.kind === "file.read")).toBe(true);
 
       expect(

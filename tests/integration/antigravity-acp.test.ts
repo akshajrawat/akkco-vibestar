@@ -27,8 +27,6 @@ describe("Antigravity ACP Integration", () => {
   it("executes full synthetic ACP lifecycle with streaming tool loop and resume", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "vibestar-acp-test-"));
     const tools = { command: "node", args: ["/private/stdio.cjs", "/mnt/vibestar-tool/tool.sock"] };
-    const acceptedIds: string[] = [];
-    const recalledIds: string[] = [];
 
     // Synthetic ACP server script speaking protocol v1
     const serverScript = `
@@ -160,11 +158,6 @@ describe("Antigravity ACP Integration", () => {
         schemaPath: "/artifacts/schema.json",
         schema: { type: "object" },
         conversation: {},
-        viberMemory: {
-          onInputAccepted: (id) => {
-            acceptedIds.push(id);
-          },
-        },
       };
 
       const invocation1 = antigravityAcpConversation(runRequest1);
@@ -187,7 +180,6 @@ describe("Antigravity ACP Integration", () => {
       });
 
       expect(result1.code).toBe(0);
-      expect(acceptedIds).toEqual(["acp-synthetic-session-1"]);
 
       expect(parsedEvents1.some((e) => e.kind === "file.read")).toBe(true);
 
@@ -222,18 +214,6 @@ describe("Antigravity ACP Integration", () => {
         schemaPath: "/artifacts/schema.json",
         schema: { type: "object" },
         conversation: { threadId: foundSessionId! },
-        viberMemory: {
-          recall: (id) => {
-            if (id) {
-              recalledIds.push(id);
-            }
-
-            return ["User prefers concise answers."];
-          },
-          onInputAccepted: (id) => {
-            acceptedIds.push(id);
-          },
-        },
       };
 
       const invocation2 = antigravityAcpConversation(runRequest2);
@@ -252,8 +232,6 @@ describe("Antigravity ACP Integration", () => {
       });
 
       expect(result2.code).toBe(0);
-      expect(recalledIds).toEqual(["acp-synthetic-session-1"]);
-      expect(acceptedIds).toEqual(["acp-synthetic-session-1", "acp-synthetic-session-1"]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

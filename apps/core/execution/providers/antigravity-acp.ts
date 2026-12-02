@@ -2,13 +2,7 @@ import { dirname } from "node:path";
 import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
 import { AdeError, type NormalizedEvent } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
-import {
-  object,
-  parseLine,
-  withMemoryReference,
-  withSystemInstructions,
-  type AgentRunRequest,
-} from "./contracts";
+import { object, parseLine, withSystemInstructions, type AgentRunRequest } from "./contracts";
 
 export const antigravitySharedDirectories = (
   request: Pick<AgentRunRequest, "sharedComputer" | "access">,
@@ -66,14 +60,13 @@ const requireResult = (raw: Record<string, unknown>, action: string) => {
 /**
  * Executes a conversational turn against the official Antigravity ACP stdio server.
  * Manages protocol v1 negotiation, scoped session permissions, verified thread resume,
- * private memory recall gating, prompt cancellation, and streamed output events.
+ * prompt cancellation, and streamed output events.
  */
 export const antigravityAcpConversation = (request: AgentRunRequest) => {
   let send: (message: unknown) => void;
   let end: () => void;
   let phase: AcpPhase = "initialize";
   let threadId = request.conversation?.threadId;
-  let inputAccepted = false;
   let cancelled = false;
 
   const tools = new Map<unknown, { name: unknown; kind: unknown }>();
@@ -269,15 +262,7 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
       }
 
       const proceedToPrompt = () => {
-        // Saved native thread is now strictly confirmed. Recall facts safely:
-        const memory = request.viberMemory?.recall
-          ? request.viberMemory.recall(threadId)
-          : request.memory;
-
-        const promptText = withMemoryReference({
-          prompt: withSystemInstructions(request.prompt, request.systemInstructions),
-          memory,
-        });
+        const promptText = withSystemInstructions(request.prompt, request.systemInstructions);
 
         phase = "turn_active";
 
@@ -362,35 +347,12 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
 
       // Handle streaming updates
       if (response.method === "session/update") {
-        if (!matchesActiveSession(response)) {
-          return;
-        }
-
-        const update = object(object(response.params).update);
-        const updateType = String(update.sessionUpdate || "");
-
-        // Acknowledge input exactly once upon the first active turn prompt-related update
-        const isPromptActivity =
-          updateType === "agent_message_chunk" ||
-          updateType === "agent_thought_chunk" ||
-          updateType === "tool_call" ||
-          updateType === "tool_call_update";
-
-        if (!inputAccepted && threadId && !cancelled && isPromptActivity) {
-          inputAccepted = true;
-          request.viberMemory?.onInputAccepted?.(threadId);
-        }
-
         return;
       }
 
       // Handle prompt turn resolution
       if (response.id === 6 && phase === "turn_active") {
-        const res = requireResult(response, "prompt");
-        if (!inputAccepted && threadId && !cancelled && res.stopReason === "end_turn") {
-          inputAccepted = true;
-          request.viberMemory?.onInputAccepted?.(threadId);
-        }
+        requireResult(response, "prompt");
 
         phase = "finished";
         end();

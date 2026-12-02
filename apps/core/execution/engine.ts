@@ -214,7 +214,6 @@ export class Engine extends EventEmitter {
         console.error(`Could not finish removing a team workspace: ${String(error)}`);
       });
 
-      engine.memory.queueIndex();
       engine.schedules.start();
       return engine;
     } catch (error) {

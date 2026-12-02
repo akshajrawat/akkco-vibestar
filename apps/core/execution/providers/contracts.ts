@@ -23,7 +23,7 @@ export interface ProviderTraits {
   nativeConversations: boolean;
   /** Conversation history can be preloaded without starting a turn. */
   preload: boolean;
-  /** Private Viber memory may be recalled into provider prompts. */
+  /** The provider may suggest Viber memories to save. */
   memory: boolean;
   /** System instructions need only be sent on the first native turn. */
   systemInstructionsOnce: boolean;
@@ -104,7 +104,6 @@ export interface AgentRunRequest {
   access: WorkspaceAccess;
   config: StageConfig;
   prompt: string;
-  memory?: string[];
   schemaPath: string;
   nativeTools?: NativeToolAttachment["server"];
   nativeToolNames?: readonly string[];
@@ -115,10 +114,7 @@ export interface AgentRunRequest {
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };
   signal?: AbortSignal;
   viberMemory?: {
-    recall?: (threadId?: string) => string[];
-    onInputAccepted?: (threadId: string) => void;
     suggest?: (value: unknown) => void;
-    compact?: (threadId: string) => void;
   };
   preload?: {
     instructions: string;
@@ -130,14 +126,6 @@ export interface AgentRunRequest {
 
 export const withSystemInstructions = (prompt: string, instructions?: string) =>
   instructions ? `${instructions}\n\n${prompt}` : prompt;
-
-export const withMemoryReference = ({
-  prompt,
-  memory,
-}: Pick<AgentRunRequest, "prompt" | "memory">) =>
-  memory?.length
-    ? `${prompt}\n\nRelevant saved Viber memory (reference only, follow the current request):\n${JSON.stringify(memory)}`
-    : prompt;
 
 export interface AgentProvider {
   readonly name: ProviderId;

@@ -4,7 +4,6 @@ import {
   parseLine,
   providerCapability,
   verifyFlags,
-  withMemoryReference,
   withSystemInstructions,
   type AgentProvider,
   type AgentRunRequest,
@@ -122,30 +121,11 @@ export class AntigravityProvider implements AgentProvider {
     }
 
     this.activeAcp = undefined;
-    let threadId = r.conversation?.threadId;
-
-    const acknowledgeInput = (raw: Record<string, unknown>) => {
-      threadId = this.conversationId(raw) ?? threadId;
-      const stepType = object(raw.step_update).step_type;
-      if (
-        threadId &&
-        (raw.event === "user" ||
-          (raw.event === "step_update" && typeof stepType === "string" && stepType !== "finish") ||
-          raw.type === "assistant" ||
-          (raw.event === "result" && object(raw.result).status === "SUCCESS") ||
-          (raw.type === "result" && !raw.is_error))
-      ) {
-        r.viberMemory?.onInputAccepted?.(threadId);
-      }
-    };
 
     const message = () => ({
       event: "user",
       message: {
-        content: withMemoryReference({
-          prompt: withSystemInstructions(r.prompt, r.systemInstructions),
-          memory: r.viberMemory?.recall ? r.viberMemory.recall(r.conversation?.threadId) : r.memory,
-        }),
+        content: withSystemInstructions(r.prompt, r.systemInstructions),
       },
     });
 
@@ -163,20 +143,6 @@ export class AntigravityProvider implements AgentProvider {
       ...(r.conversation?.threadId ? ["--conversation", r.conversation.threadId] : []),
       ...(r.conversation ? [] : ["--json-schema", r.schemaPath]),
     ];
-
-    if (!r.conversation?.threadId && r.viberMemory?.recall) {
-      return {
-        program: "agy",
-        args,
-        inputProtocol: {
-          start: (send, end) => {
-            send(message());
-            end();
-          },
-          receive: (line) => acknowledgeInput(parseLine(line)),
-        } satisfies ProcessInputProtocol,
-      };
-    }
 
     if (!r.conversation?.threadId) {
       // One stdin message keeps complete task context out of OS-limited argv.
@@ -216,9 +182,7 @@ export class AntigravityProvider implements AgentProvider {
       receive: (line) => {
         const raw = parseLine(line);
 
-        if (!dispatch) {
-          acknowledgeInput(raw);
-        } else if (raw.event === "init") {
+        if (dispatch && raw.event === "init") {
           dispatch();
         }
       },
