@@ -1,8 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -10,7 +9,6 @@ import { createServer } from "node:net";
 
 import {
   openCodeProbeInvocation,
-  openCodeSessionSaved,
   sandboxInvocation,
 } from "../../apps/core/execution/runtime/sandbox";
 import { execute } from "../../apps/core/execution/runtime/process";
@@ -387,7 +385,7 @@ it("isolates scheduled Antigravity history while retaining authentication", asyn
   }
 }, 15000);
 
-// Stands in for the official CLI: ACP turns plus the session list/import/export commands.
+// Stands in for the official CLI and writes turns to its native data directory.
 const fakeOpenCode = `#!/usr/bin/env node
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -403,36 +401,7 @@ const write = (session) => {
 };
 const [command, ...args] = process.argv.slice(2);
 
-if (command === "session") {
-  const [action, target] = args;
-  if (action === "list") {
-    const ids = fs.existsSync(sessions) ? fs.readdirSync(sessions).map((name) => name.slice(0, -5)) : [];
-    console.log(JSON.stringify(ids.map((id) => ({ id, directory: process.cwd() })), null, 2));
-  } else if (action === "import") {
-    if (fs.existsSync(path.join(data, "store-unavailable"))) {
-      console.error("Error: Failed to import session: database is locked");
-      process.exit(1);
-    }
-    let session;
-    try {
-      session = JSON.parse(fs.readFileSync(target, "utf8"));
-    } catch {
-      console.error("SchemaError: Expected a valid JSON string");
-      process.exit(1);
-    }
-    if (typeof session.info?.id !== "string") {
-      console.error("Error: Failed to import session: Bad Request");
-      process.exit(1);
-    }
-    write(session);
-    console.log("Imported session: " + session.info.id);
-  } else if (action === "export") {
-    if (fs.existsSync(path.join(data, "slow-export"))) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
-    }
-    process.stdout.write(JSON.stringify(read(target), null, 2));
-  }
-} else if (command === "turn") {
+if (command === "turn") {
   const [id, text, resume] = args;
   if (resume && !fs.existsSync(file(id))) {
     console.error("Session " + id + " not found");
@@ -440,9 +409,7 @@ if (command === "session") {
   }
   const session = fs.existsSync(file(id)) ? read(id) : { info: { id }, messages: [] };
   session.messages.push(text);
-  if (text !== "no session") {
-    write(session);
-  }
+  write(session);
   if (text === "wait for stop") {
     console.error("fixture ready");
     setInterval(() => {}, 1000);
@@ -454,7 +421,6 @@ if (command === "session") {
   console.log(JSON.stringify({
     credential: fs.readFileSync(path.join(data, "credential"), "utf8"),
     messages: session.messages,
-    released: fs.existsSync("released"),
   }));
 } else if (command === "acp") {
   const [sessionId, model] = args;
@@ -475,7 +441,6 @@ if (command === "session") {
         assert.equal(fs.readFileSync(data + "/host-session", "utf8"), "host state");
         assert.equal(fs.existsSync(file(sessionId)), false);
         write({ info: { id: sessionId }, messages: [] });
-        fs.writeFileSync(data + "/host-session", sessionId);
         reply(id, { sessionId, configOptions });
         break;
       case "session/resume":
@@ -515,127 +480,87 @@ const installFakeOpenCode = async (home: string) => {
   return binary;
 };
 
-const lockIsFree = (path: string) => spawnSync("flock", ["--nonblock", path, "true"]).status === 0;
-
-it("restores only the conversation's OpenCode session over the current host login", async () => {
+it("retains interrupted OpenCode turns in the live native store", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-sandbox-"));
   fixture.home = join(dir, "home");
   const data = join(fixture.home, ".local", "share", "opencode");
-  const config = join(fixture.home, ".config", "opencode");
-  const cache = join(fixture.home, ".cache", "opencode");
-  const state = join(fixture.home, ".local", "state", "opencode");
+
+  const auxiliary = [".config/opencode", ".cache/opencode", ".local/state/opencode"].map((path) =>
+    join(fixture.home, path),
+  );
+
   const codex = join(fixture.home, ".codex");
-  for (const path of [join(data, "sessions"), config, cache, state, codex]) {
+  for (const path of [data, ...auxiliary, codex]) {
     await mkdir(path, { recursive: true });
   }
 
   await writeFile(join(data, "credential"), "first-login");
-  const unrelated = JSON.stringify({ info: { id: "ses_host" }, messages: ["HOST_TRANSCRIPT"] });
-  await writeFile(join(data, "sessions", "ses_host.json"), unrelated);
   const binary = await installFakeOpenCode(fixture.home);
   const engine = await createFixtureEngine(join(dir, "data"));
-  let holder: ReturnType<typeof spawn> | undefined;
 
   try {
     const { repo } = await fixtureRepository(engine, dir);
     const task = await prepareFixtureTask(engine, repo, "opencode-sandbox");
-    const scope = createHash("sha256").update(task.id).digest("hex");
-    const storage = join(engine.root, "state", "opencode", "workspaces", scope);
 
-    const start = async (text: string, resume = true) => {
+    const start = async (id: string, text: string, controller?: AbortController) => {
       const invocation = await sandboxInvocation(
         engine.root,
         engine.db,
         task,
-        {
-          program: binary,
-          args: ["turn", "ses_conversation", text],
-          nativeSession: resume ? "ses_conversation" : undefined,
-        },
+        { program: binary, args: ["turn", id, text, ...(text === "first" ? [] : ["resume"])] },
         true,
         undefined,
         "opencode",
       );
 
-      const args = invocation.args.join(" ");
-      expect(args).toContain(data);
-      expect(args).not.toContain(codex);
-      expect(args).not.toContain(join(fixture.home, ".gemini"));
-      return execute({ ...invocation, cwd: task.worktree_path });
+      expect(invocation.args).not.toContain(codex);
+      expect(invocation.args).not.toContain(join(fixture.home, ".gemini"));
+      return execute({
+        ...invocation,
+        cwd: task.worktree_path,
+        signal: controller?.signal,
+        onLine: (stream, line) => {
+          if (stream === "stderr" && line === "fixture ready") {
+            controller?.abort();
+          }
+        },
+      });
     };
 
-    const turn = async (text: string, resume = true) => {
-      const output = await start(text, resume);
-      expect(output.code, output.stderr).toBe(0);
-      // The sandbox has fully shut down once its launcher reports completion.
-      expect(lockIsFree(storage)).toBe(true);
-      expect(lockIsFree(join(storage, "session"))).toBe(true);
-      return JSON.parse(output.stdout) as {
-        credential: string;
-        messages: string[];
-        released: boolean;
-      };
-    };
+    const id = "ses_conversation";
+    const first = await start(id, "first");
+    expect(first.code, first.stderr).toBe(0);
+    expect(JSON.parse(first.stdout)).toEqual({ credential: "first-login", messages: ["first"] });
 
-    expect(await turn("first", false)).toEqual({
-      credential: "first-login",
-      messages: ["first"],
-      released: false,
+    await expect(start(id, "wait for stop", new AbortController())).rejects.toMatchObject({
+      kind: "cancelled",
     });
-
-    const resumed = ["first"];
-    for (let index = 0; index < 10; index++) {
-      resumed.push(`resume ${index}`);
-      expect((await turn(`resume ${index}`)).messages).toEqual(resumed);
-    }
 
     await writeFile(join(data, "credential"), "second-login");
 
-    expect(await turn("after login")).toEqual({
+    const continued = await start(id, "continue");
+    expect(continued.code, continued.stderr).toBe(0);
+
+    expect(JSON.parse(continued.stdout)).toEqual({
       credential: "second-login",
-      messages: [...resumed, "after login"],
-      released: false,
+      messages: ["first", "wait for stop", "continue"],
     });
 
-    expect(await readdir(join(storage, "session"))).toEqual(["ses_conversation.json"]);
+    const fresh = await start("ses_fresh", "first");
+    expect(fresh.code, fresh.stderr).toBe(0);
+    expect(JSON.parse(fresh.stdout)).toEqual({ credential: "second-login", messages: ["first"] });
 
-    const saved = await readFile(join(storage, "session", "ses_conversation.json"), "utf8");
-    expect(saved).toContain("after login");
-    expect(saved).not.toContain("HOST_TRANSCRIPT");
-    expect(saved).not.toMatch(/first-login|second-login/);
-    expect(await readdir(join(data, "sessions"))).toEqual(["ses_host.json"]);
-    expect(await readFile(join(data, "credential"), "utf8")).toBe("second-login");
-    for (const path of [config, cache, state]) {
+    expect((await readdir(join(data, "sessions"))).sort()).toEqual([
+      "ses_conversation.json",
+      "ses_fresh.json",
+    ]);
+
+    for (const path of auxiliary) {
       await expect(readFile(join(path, "probe"))).rejects.toMatchObject({ code: "ENOENT" });
     }
 
-    // A previous sandbox still shutting down holds the session lock; the next turn waits for it.
-    holder = spawn(
-      "flock",
-      [
-        join(storage, "session"),
-        "sh",
-        "-c",
-        'echo locked; read line; echo done > "$1"',
-        "holder",
-        join(task.worktree_path, "released"),
-      ],
-      { stdio: "pipe" },
-    );
-
-    await new Promise<void>((resolve, reject) => {
-      holder!.once("error", reject);
-      holder!.stdout!.once("data", () => resolve());
-    });
-
-    const waiting = start("after shutdown");
-    holder.stdin!.end();
-    const waited = await waiting;
-    expect(waited.code, waited.stderr).toBe(0);
-    expect(JSON.parse(waited.stdout)).toMatchObject({ released: true });
-
-    await rm(state, { recursive: true });
-    await symlink(join(engine.root, "logs"), state);
+    await rm(data, { recursive: true });
+    await symlink(join(engine.root, "logs"), data);
 
     const overlap = {
       kind: "isolation",
@@ -643,263 +568,18 @@ it("restores only the conversation's OpenCode session over the current host logi
     };
 
     await expect(createLayout(engine.root)).rejects.toMatchObject(overlap);
-    await expect(start("overlap")).rejects.toMatchObject(overlap);
+    await expect(start(id, "overlap")).rejects.toMatchObject(overlap);
 
     const freshRoot = join(dir, "fresh-data");
-    await rm(state);
-    await symlink(join(freshRoot, "logs"), state);
+    await rm(data);
+    await symlink(join(freshRoot, "logs"), data);
     await expect(createLayout(freshRoot)).rejects.toMatchObject(overlap);
   } finally {
-    holder?.kill();
     await engine.close();
     fixture.home = "";
     await rm(dir, { recursive: true, force: true });
   }
-}, 60000);
-
-it("sets aside a saved OpenCode session that the CLI rejects instead of blocking the conversation", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-rejected-"));
-  fixture.home = join(dir, "home");
-  const data = join(fixture.home, ".local", "share", "opencode");
-  for (const path of [
-    data,
-    join(fixture.home, ".config", "opencode"),
-    join(fixture.home, ".cache", "opencode"),
-    join(fixture.home, ".local", "state", "opencode"),
-  ]) {
-    await mkdir(path, { recursive: true });
-  }
-
-  await writeFile(join(data, "credential"), "login");
-  const binary = await installFakeOpenCode(fixture.home);
-  const engine = await createFixtureEngine(join(dir, "data"));
-
-  try {
-    const { repo } = await fixtureRepository(engine, dir);
-    const task = await prepareFixtureTask(engine, repo, "opencode-rejected");
-    const scope = createHash("sha256").update(task.id).digest("hex");
-    const saved = join(engine.root, "state", "opencode", "workspaces", scope, "session");
-
-    const turn = async (id: string, text: string, resume = false) => {
-      const invocation = await sandboxInvocation(
-        engine.root,
-        engine.db,
-        task,
-        {
-          program: binary,
-          args: ["turn", id, text, ...(resume ? ["resume"] : [])],
-          nativeSession: resume ? id : undefined,
-        },
-        true,
-        undefined,
-        "opencode",
-      );
-
-      return execute({ ...invocation, cwd: task.worktree_path });
-    };
-
-    expect((await turn("ses_first", "first")).code).toBe(0);
-
-    for (const [invalid, fresh] of [
-      ["{ truncated", "ses_second"],
-      ["{}", "ses_third"],
-    ]) {
-      await writeFile(join(saved, "ses_first.json"), invalid);
-
-      const missing = await turn("ses_first", "resume", true);
-      expect(missing.code).not.toBe(0);
-      expect(missing.stderr).toContain("OpenCode rejected the saved session");
-      expect(missing.stderr).toContain("Session ses_first not found");
-      expect(await readFile(join(saved, "ses_first.json.rejected"), "utf8")).toBe(invalid);
-
-      const recovered = await turn(fresh, "fresh");
-      expect(recovered.code, recovered.stderr).toBe(0);
-      expect(recovered.stderr).not.toContain("rejected");
-      expect(JSON.parse(recovered.stdout)).toMatchObject({ messages: ["fresh"] });
-      // A fresh thread abandons every earlier export, including the rejected one.
-      expect(await readdir(saved)).toEqual([`${fresh}.json`]);
-
-      const next = await turn(fresh, "next", true);
-      expect(next.code, next.stderr).toBe(0);
-      expect(JSON.parse(next.stdout)).toMatchObject({ messages: ["fresh", "next"] });
-    }
-
-    // After a context reset the next fresh thread starts without importing the saved transcript.
-    const cleared = await turn("ses_third", "cleared");
-    expect(cleared.code, cleared.stderr).toBe(0);
-    expect(JSON.parse(cleared.stdout)).toMatchObject({ messages: ["cleared"] });
-  } finally {
-    await engine.close();
-    fixture.home = "";
-    await rm(dir, { recursive: true, force: true });
-  }
-}, 60000);
-
-it("keeps a saved OpenCode session when its import fails for another reason", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-import-"));
-  fixture.home = join(dir, "home");
-  const data = join(fixture.home, ".local", "share", "opencode");
-  for (const path of [
-    data,
-    join(fixture.home, ".config", "opencode"),
-    join(fixture.home, ".cache", "opencode"),
-    join(fixture.home, ".local", "state", "opencode"),
-  ]) {
-    await mkdir(path, { recursive: true });
-  }
-
-  await writeFile(join(data, "credential"), "login");
-  const binary = await installFakeOpenCode(fixture.home);
-  const engine = await createFixtureEngine(join(dir, "data"));
-
-  try {
-    const { repo } = await fixtureRepository(engine, dir);
-    const task = await prepareFixtureTask(engine, repo, "opencode-import");
-    const scope = createHash("sha256").update(task.id).digest("hex");
-    const saved = join(engine.root, "state", "opencode", "workspaces", scope, "session");
-
-    const turn = async (
-      id: string,
-      text: string,
-      resume = false,
-      native = resume ? id : undefined,
-    ) => {
-      const invocation = await sandboxInvocation(
-        engine.root,
-        engine.db,
-        task,
-        {
-          program: binary,
-          args: ["turn", id, text, ...(resume ? ["resume"] : [])],
-          nativeSession: native,
-        },
-        true,
-        undefined,
-        "opencode",
-      );
-
-      return execute({ ...invocation, cwd: task.worktree_path });
-    };
-
-    expect((await turn("ses_first", "first")).code).toBe(0);
-    const export_ = await readFile(join(saved, "ses_first.json"), "utf8");
-    await writeFile(join(data, "store-unavailable"), "");
-
-    const blocked = await turn("ses_first", "blocked", true);
-    expect(blocked.code).not.toBe(0);
-    expect(blocked.stderr).toContain("database is locked");
-    expect(blocked.stderr).toContain("OpenCode could not import the saved session");
-    expect(blocked.stderr).not.toContain("rejected");
-    expect(await readdir(saved)).toEqual(["ses_first.json"]);
-    expect(await readFile(join(saved, "ses_first.json"), "utf8")).toBe(export_);
-
-    await rm(join(data, "store-unavailable"));
-    const resumed = await turn("ses_first", "again", true);
-    expect(resumed.code, resumed.stderr).toBe(0);
-    expect(JSON.parse(resumed.stdout)).toMatchObject({ messages: ["first", "again"] });
-    const kept = await readFile(join(saved, "ses_first.json"), "utf8");
-
-    // The saved export changes only when the turn used the session it was meant to.
-    const switched = await turn("ses_other", "switched", false, "ses_first");
-    expect(switched.code).not.toBe(0);
-    expect(switched.stderr).toContain("OpenCode started a different session");
-
-    const empty = await turn("ses_first", "no session", false, "ses_missing");
-    expect(empty.code).not.toBe(0);
-    expect(empty.stderr).toContain("OpenCode finished without a session to save");
-    expect(await readdir(saved)).toEqual(["ses_first.json"]);
-    expect(await readFile(join(saved, "ses_first.json"), "utf8")).toBe(kept);
-
-    // Stop interrupts OpenCode, and a slow export still finishes before the sandbox is killed.
-    await writeFile(join(data, "slow-export"), "");
-    const controller = new AbortController();
-
-    const stopped = await sandboxInvocation(
-      engine.root,
-      engine.db,
-      task,
-      {
-        program: binary,
-        args: ["turn", "ses_first", "wait for stop", "resume"],
-        nativeSession: "ses_first",
-      },
-      true,
-      undefined,
-      "opencode",
-    );
-
-    await execute({
-      ...stopped,
-      cwd: task.worktree_path,
-      signal: controller.signal,
-      onLine: (stream, line) => {
-        if (stream === "stderr" && line === "fixture ready") {
-          controller.abort();
-        }
-      },
-    }).catch(() => undefined);
-
-    expect(JSON.parse(await readFile(join(saved, "ses_first.json"), "utf8"))).toMatchObject({
-      messages: ["first", "again", "wait for stop"],
-    });
-  } finally {
-    await engine.close();
-    fixture.home = "";
-    await rm(dir, { recursive: true, force: true });
-  }
-}, 60000);
-
-it("reports an OpenCode turn finished only after its sandbox releases the conversation", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-shutdown-"));
-  fixture.home = join(dir, "home");
-  await mkdir(join(fixture.home, ".local", "share", "opencode"), { recursive: true });
-  const binary = await installFakeOpenCode(fixture.home);
-  const bin = join(dir, "bin");
-  await mkdir(bin);
-
-  // Like Bubblewrap with a PID namespace: the monitor exits while the sandbox init is still tearing down.
-  await writeFile(
-    join(bin, "bwrap"),
-    `#!/bin/sh
-mkfifo "$0.ready"
-setsid sh -c 'echo > "$1"; exec sleep 1' teardown "$0.ready" </dev/null >/dev/null 2>&1 &
-read _ < "$0.ready"
-exit 0
-`,
-    {
-      mode: 0o700,
-    },
-  );
-
-  const engine = await createFixtureEngine(join(dir, "data"));
-
-  try {
-    const { repo } = await fixtureRepository(engine, dir);
-    const task = await prepareFixtureTask(engine, repo, "opencode-shutdown");
-    const scope = createHash("sha256").update(task.id).digest("hex");
-    const storage = join(engine.root, "state", "opencode", "workspaces", scope);
-
-    const invocation = await sandboxInvocation(
-      engine.root,
-      engine.db,
-      task,
-      { program: binary, args: ["turn", "ses_conversation", "turn"] },
-      true,
-      undefined,
-      "opencode",
-    );
-
-    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
-    const output = await execute({ ...invocation, cwd: task.worktree_path });
-    expect(output.code, output.stderr).toBe(0);
-    expect(lockIsFree(join(storage, "session"))).toBe(true);
-  } finally {
-    vi.unstubAllEnvs();
-    await engine.close();
-    fixture.home = "";
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+}, 15000);
 
 const signal = () => {
   let resolve = () => {};
@@ -911,7 +591,7 @@ const signal = () => {
   return { promise, resolve };
 };
 
-it("overlaps OpenCode Viber and team sandboxes and resumes each private native session", async () => {
+it("overlaps OpenCode Viber and team sandboxes and resumes each native session", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-opencode-concurrent-"));
   fixture.home = join(dir, "home");
   const data = join(fixture.home, ".local", "share", "opencode");
@@ -968,7 +648,6 @@ it("overlaps OpenCode Viber and team sandboxes and resumes each private native s
           {
             program: binary,
             args: ["acp", nativeId, model],
-            nativeSession: threadId,
             inputProtocol: {
               ...acp.inputProtocol,
               start: (send, end) => {
@@ -1012,7 +691,6 @@ it("overlaps OpenCode Viber and team sandboxes and resumes each private native s
           done,
           confirmed,
           nativeId,
-          store: invocation.nativeSessionStore!,
         };
       };
 
@@ -1043,12 +721,6 @@ it("overlaps OpenCode Viber and team sandboxes and resumes each private native s
       ),
     );
 
-    const duplicate = await starters[0]();
-    const busy = await duplicate.done;
-    expect(busy.code).not.toBe(0);
-    expect(busy.stderr).toContain("OpenCode session storage is already in use");
-    expect(duplicate.confirmed).toEqual([]);
-
     release.resolve();
     for (const run of runs) {
       const result = await run.done;
@@ -1065,17 +737,11 @@ it("overlaps OpenCode Viber and team sandboxes and resumes each private native s
       expect(run.confirmed).toEqual([run.nativeId]);
     }
 
-    // The runner accepts a turn only when the session ACP reported is the one that was saved.
-    for (const [index, run] of resumed.entries()) {
-      expect(await openCodeSessionSaved(run.store, run.nativeId)).toBe(true);
-      const other = resumed[(index + 1) % resumed.length].nativeId;
-      expect(await openCodeSessionSaved(run.store, other)).toBe(false);
-    }
-
-    expect(await openCodeSessionSaved(resumed[0].store, "../ses_escape")).toBe(false);
-
     expect(await readFile(join(data, "host-session"), "utf8")).toBe("host state");
-    await expect(readdir(join(data, "sessions"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    expect((await readdir(join(data, "sessions"))).sort()).toEqual(
+      runs.map((run) => `${run.nativeId}.json`).sort(),
+    );
   } finally {
     release.resolve();
     await Promise.allSettled(setup);

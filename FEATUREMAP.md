@@ -30,7 +30,7 @@ sequenceDiagram
     Chat->>OC: Dispatch prompt with scoped MCP tools
     Note over Chat,OC: Only attached Vibestar tools can be approved during this prompt
     OC-->>Chat: Stream message, thought and tool updates
-    Note over OC: Each turn starts from the current OpenCode login<br/>Only this conversation's exported session is kept between turns<br/>A fresh thread or /clear discards the saved export<br/>Task-tool subagent sessions are not kept
+    Note over OC: OpenCode writes to its native store during the turn<br/>Stop preserves the transcript in that store<br/>Continue uses the same native session ID<br/>/clear drops the saved session reference
     Note over Chat,OC: The session stays in the private workspace<br/>Shared Computer files are attached only when shared
     Note over Chat,OC: Creating or converting a schedule to an OpenCode instruction is blocked
     User->>Chat: Switch back to Codex and send
@@ -47,10 +47,8 @@ sequenceDiagram
     alt OpenCode confirms the session
         OC-->>Chat: Confirm the session and reported configuration
         Chat->>OC: Dispatch only the new instruction
-    else OpenCode rejected the saved export or the session is missing
+    else The native session is missing
         Chat->>OC: Start a fresh session with Viber instructions, saved history and the new instruction
-    else The saved export could not be imported for another reason
-        Chat-->>User: Show the failure and keep the export for the next turn
     end
     User->>Chat: Switch to Antigravity and resume
     alt Saved thread was confirmed through ACP

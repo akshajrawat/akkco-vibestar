@@ -199,6 +199,8 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
       });
     },
 
+    // Let OpenCode commit the interrupted step before escalating to a process signal.
+    cancelGraceMs: 3000,
     cancel: (write) => {
       cancelled = true;
       if (phase === "turn_active" && threadId) {
@@ -462,7 +464,6 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
   return {
     program: "opencode",
     args: ["acp", "--log-level", "error"],
-    nativeSession: request.conversation?.threadId,
     inputProtocol,
     shouldObserveStdout,
     conversationId: (raw: Record<string, unknown>) =>

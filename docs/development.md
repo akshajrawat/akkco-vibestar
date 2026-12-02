@@ -30,8 +30,7 @@ OpenCode until that store can be isolated. Use Codex or Antigravity for schedule
 instructions.
 
 OpenCode sandboxes and the security tests that `npm run verify` and the pre-push hook run
-need Bubblewrap 0.11.0 or newer, which adds `--overlay` and `--tmp-overlay`, and an `env`
-that supports `--default-signal` (GNU coreutils 8.31 or newer, or uutils). The Ubuntu
+need Bubblewrap 0.11.0 or newer for temporary overlays. The Ubuntu
 22.04 (0.6.1) and 24.04 (0.9.0) packages are too old; Ubuntu 26.04 packages 0.11.1. On
 older releases, build the same pinned release that CI uses and put it first on `PATH`:
 

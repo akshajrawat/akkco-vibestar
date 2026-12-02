@@ -191,8 +191,10 @@ export const taskRoot = async (
   return path;
 };
 
+export const openCodeDataPath = (home: string) => join(home, ".local", "share", "opencode");
+
 export const openCodeStatePaths = (home: string) => [
-  join(home, ".local", "share", "opencode"),
+  openCodeDataPath(home),
   join(home, ".config", "opencode"),
   join(home, ".cache", "opencode"),
   join(home, ".local", "state", "opencode"),

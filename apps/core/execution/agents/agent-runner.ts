@@ -3,7 +3,7 @@ import { sharedComputerInstructions } from "../../tools/computer/instructions";
 import { z } from "zod";
 import { Usage } from "../output/usage";
 import { discoverCodexModels } from "../providers/codex/codex-models";
-import { openCodeSessionSaved, sandboxInvocation } from "../runtime/sandbox";
+import { sandboxInvocation } from "../runtime/sandbox";
 import { mkdir, open, readdir, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -877,19 +877,6 @@ export class AgentRunner {
         throw new AdeError(
           "provider_failed",
           "Provider exited without a completed native turn and thread identity. Inspect activity before explicitly continuing; no automatic replay is allowed.",
-        );
-      }
-
-      // The sandbox chooses what to save from OpenCode's session list, so confirm it saved the
-      // session ACP reported before the turn is marked ready to resume.
-      if (
-        invocation.nativeSessionStore &&
-        nativeThreadId &&
-        !(await openCodeSessionSaved(invocation.nativeSessionStore, nativeThreadId))
-      ) {
-        throw new AdeError(
-          "provider_failed",
-          `${provider.name} did not save the session for this turn. Inspect activity before explicitly continuing; no automatic replay is allowed.`,
         );
       }
 

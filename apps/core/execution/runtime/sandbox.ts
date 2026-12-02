@@ -1,7 +1,6 @@
 import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
 import { gitChecked } from "../../workspace/git-command";
 import { homedir } from "node:os";
-import { createHash } from "node:crypto";
 import { dirname, join, isAbsolute, resolve } from "node:path";
 import { mkdir, realpath, lstat, readlink, readFile, writeFile } from "node:fs/promises";
 import { AdeError, type WorkspaceAssignment } from "../../domain";
@@ -10,6 +9,7 @@ import {
   exists,
   inside,
   managedPath,
+  openCodeDataPath,
   openCodeStatePaths,
   taskRoot,
 } from "../../workspace/paths";
@@ -248,7 +248,6 @@ export const sandboxInvocation = async (
     inputProtocol?: ProcessInputProtocol;
     isolateProviderConfig?: boolean;
     verificationEnvironment?: string;
-    nativeSession?: string;
   },
   readOnly: boolean,
   schemaPath?: string,
@@ -363,7 +362,6 @@ export const sandboxInvocation = async (
   }
 
   const configurationMounts: string[] = [];
-  let openCodeStorage: string | undefined;
   if (provider === "opencode") {
     if (background) {
       throw new AdeError(
@@ -372,23 +370,21 @@ export const sandboxInvocation = async (
       );
     }
 
-    // Every turn sees the current host login; provider writes are discarded with the sandbox.
+    // OpenCode keeps credentials and transcripts in the same native database.
+    // Bind the directory so SQLite can persist its database and journal together.
     for (const { source, target } of await openCodeSources(root, home, cwd)) {
-      args.push(...temporaryOpenCodeMount(source, target));
-    }
+      if (target === openCodeDataPath(home)) {
+        if (!source) {
+          throw new AdeError(
+            "provider_unavailable",
+            "OpenCode data store is missing. Sign in again.",
+          );
+        }
 
-    const scope = viberSessionId
-      ? join("vibers", createHash("sha256").update(viberSessionId).digest("hex"))
-      : task
-        ? join("workspaces", createHash("sha256").update(task.id).digest("hex"))
-        : null;
-
-    // Only this conversation's exported native session persists between turns.
-    if (scope) {
-      openCodeStorage = await managedPath(root, join(root, "state", "opencode", scope));
-      const sessions = await managedPath(root, join(openCodeStorage, "session"));
-      await mkdir(sessions, { recursive: true, mode: 0o700 });
-      args.push("--bind", sessions, openCodeSessionMount);
+        args.push("--bind", source, target);
+      } else {
+        args.push(...temporaryOpenCodeMount(source, target));
+      }
     }
   } else if (provider) {
     const state = join(home, provider === "antigravity" ? ".gemini" : ".codex");
@@ -732,130 +728,11 @@ exec "$@"`,
     );
   }
 
-  if (openCodeStorage) {
-    const session = invocation.nativeSession ?? "";
-    if (session && !openCodeSessionId.test(session)) {
-      throw new AdeError("isolation", "The saved OpenCode session ID is invalid.");
-    }
-
-    args.push("/bin/sh", "-ec", openCodeSessionScript, "vibestar-opencode-session", session);
-  }
-
   args.push(invocation.program, ...invocation.args);
   return {
-    program: openCodeStorage ? "/bin/sh" : "bwrap",
-    args: openCodeStorage
-      ? ["-ec", openCodeLockScript, "vibestar-opencode", openCodeStorage, ...args]
-      : args,
+    program: "bwrap",
+    args,
     input: invocation.input,
     inputProtocol: invocation.inputProtocol,
-    ...(openCodeStorage
-      ? {
-          // The wrapper lists and exports the session after OpenCode exits, including on Stop.
-          shutdownGraceMs: 30000,
-          nativeSessionStore: join(openCodeStorage, "session"),
-        }
-      : {}),
   };
 };
-
-const openCodeSessionMount = "/mnt/vibestar-opencode-session";
-
-const openCodeSessionId = /^ses_[A-Za-z0-9_-]+$/;
-
-/** Whether the sandbox saved an export for the session OpenCode reported over ACP. */
-export const openCodeSessionSaved = (store: string, sessionId: string) =>
-  openCodeSessionId.test(sessionId)
-    ? exists(join(store, `${sessionId}.json`))
-    : Promise.resolve(false);
-
-/**
- * Restores and saves one conversation through OpenCode's session import/export
- * commands, so credentials and unrelated sessions never enter Vibestar storage.
- */
-const openCodeSessionScript = `umask 077
-store=${openCodeSessionMount}
-resume=$1
-opencode=$2
-shift 2
-sessions() {
-  "$opencode" session list --standalone --format json </dev/null >/tmp/vibestar-session-list
-  sed -n 's/^ *"id": "\\(ses_[A-Za-z0-9_-]*\\)",\\{0,1\\}$/\\1/p' /tmp/vibestar-session-list
-}
-# A conversation keeps one native thread, so a turn without one abandons every saved export.
-if [ -z "$resume" ]; then
-  rm -f "$store"/*
-fi
-# Only an export OpenCode reports as invalid is set aside. Resume then fails as a missing session
-# and recovers with a new thread. Any other import failure keeps the export for the next turn.
-if [ -n "$resume" ] && [ -s "$store/$resume.json" ] &&
-  ! "$opencode" session import "$store/$resume.json" --standalone </dev/null >&2 2>/tmp/vibestar-import-error; then
-  cat /tmp/vibestar-import-error >&2
-  if ! grep -Eq '^(SchemaError: |Error: Failed to import session: Bad Request$)' /tmp/vibestar-import-error; then
-    echo "OpenCode could not import the saved session. It was kept for the next turn." >&2
-    exit 1
-  fi
-  echo "OpenCode rejected the saved session. It was set aside as $resume.json.rejected." >&2
-  mv -f "$store/$resume.json" "$store/$resume.json.rejected"
-fi
-sessions >/tmp/vibestar-sessions-before
-trap : HUP TERM
-status=0
-# Stop interrupts only OpenCode; the wrapper keeps SIGINT ignored so it can still save the session.
-env --default-signal=INT "$opencode" "$@" || status=$?
-sessions >/tmp/vibestar-sessions-after
-created=$(grep -vxFf /tmp/vibestar-sessions-before /tmp/vibestar-sessions-after || true)
-if [ "$(printf '%s' "$created" | grep -c .)" -gt 1 ]; then
-  echo "OpenCode created more than one session in a single turn." >&2
-  exit 1
-fi
-# A resumed turn must keep its session, and a fresh turn must create exactly one.
-if [ -n "$resume" ]; then
-  if [ -n "$created" ]; then
-    echo "OpenCode started a different session instead of resuming the saved one." >&2
-    exit 1
-  fi
-  if grep -qxF "$resume" /tmp/vibestar-sessions-after; then
-    id=$resume
-  else
-    id=
-  fi
-else
-  id=$created
-fi
-if [ -z "$id" ] && [ "$status" -eq 0 ]; then
-  echo "OpenCode finished without a session to save." >&2
-  exit 1
-fi
-# The session ID is part of the file name, so one rename saves the transcript and its identity.
-if [ -n "$id" ]; then
-  if ! "$opencode" session export "$id" --standalone </dev/null >"$store/$id.json.next"; then
-    echo "OpenCode session could not be saved." >&2
-    exit 1
-  fi
-  mv -f "$store/$id.json.next" "$store/$id.json"
-fi
-exit "$status"`;
-
-/**
- * Admits one sandbox per conversation and returns only after the previous one fully exits.
- * Bubblewrap's monitor exits with the payload while its init still holds the sandbox open.
- */
-const openCodeLockScript = `storage=$1
-shift
-exec 8<"$storage"
-if ! flock --nonblock 8; then
-  echo "OpenCode session storage is already in use or could not be locked." >&2
-  exit 1
-fi
-exec 9<"$storage/session"
-flock 9
-trap : HUP TERM
-# Bubblewrap exits on SIGINT and takes the sandbox with it, so it inherits SIGINT ignored.
-trap '' INT
-status=0
-bwrap --sync-fd 9 "$@" 8<&- || status=$?
-exec 9<&-
-exec 9<"$storage/session"
-flock 9
-exit "$status"`;

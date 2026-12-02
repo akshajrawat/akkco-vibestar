@@ -12,6 +12,8 @@ export interface ProcessInputProtocol {
   validate?: (line: string) => void;
   receive: (line: string) => void;
   cancel?: (send: (message: unknown) => void) => void;
+  /** Time for protocol cancellation before falling back to a process signal. */
+  cancelGraceMs?: number;
   receiveCancellation?: (line: string, send: (message: unknown) => void) => void;
   validateExit?: (output: ProcessOutput) => void;
 }
@@ -26,8 +28,6 @@ export interface ProcessRequest {
   inputProtocol?: ProcessInputProtocol;
   timeoutMs?: number;
   deadline?: number;
-  /** How long an interrupted process group may finish its own shutdown before SIGKILL. */
-  shutdownGraceMs?: number;
   progressLines?: boolean;
   wslInterop?: boolean;
   signal?: AbortSignal;
@@ -305,7 +305,7 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
           if (child.pid) {
             terminateGroup(child.pid, "SIGKILL");
           }
-        }, r.shutdownGraceMs ?? 3000);
+        }, 3000);
 
         killTimer.unref();
       }
@@ -340,7 +340,7 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
           if (!settled && child.pid) {
             interrupt(cancelError);
           }
-        }, 500);
+        }, r.inputProtocol?.cancelGraceMs ?? 500);
 
         graceTimer.unref();
       } else {
