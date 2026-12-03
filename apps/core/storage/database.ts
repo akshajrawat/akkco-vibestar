@@ -17,7 +17,7 @@ import { ConversationOutputSchema } from "../execution/contracts";
 import { redact } from "../execution/runtime/process";
 import { teamAssignments } from "../teams/context";
 import { teamSchema } from "../teams/schema";
-import { delegationColumns, delegationSchema } from "../delegations/schema";
+import { delegationColumns, delegationSchema, delegationTargetIndex } from "../delegations/schema";
 import { DelegationStore } from "../delegations/store";
 import { PersistedRecords } from "./records";
 import { RepositoryRecordSchema, sqliteFilePaths } from "./contracts";
@@ -441,6 +441,8 @@ export class Database {
             );
           }
         }
+
+        this.connection.exec(delegationTargetIndex);
 
         if (
           !this.connection

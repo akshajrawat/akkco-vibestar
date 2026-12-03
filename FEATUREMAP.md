@@ -346,9 +346,9 @@ sequenceDiagram
             Core-->>Chat: Queued · outcome not known yet · any reply appears in the other chat
             Note over Core: Waits in the queue · kept across restarts
         end
-        Note over Core: When any turn ends, a chat is cleared, maintenance ends or the core starts: queued user messages first, then the oldest queued Viber message per free Viber · a failed dispatch leaves them queued
+        Note over Core: When any turn ends, a chat is cleared, maintenance ends or the core starts: queued user messages first, then the oldest queued Viber message per free Viber and free sender checkout · busy or recovering targets keep it queued · a deleted target chat fails it
         Core->>Target: Normal message · "Sent by" label · its native thread · created if no chat yet
-        Note over Target: Works in the sender's checkout, uncommitted changes included, also on Continue · its own permissions · cannot delegate again
+        Note over Target: Works in the sender's checkout, uncommitted changes included, also on Continue · the sender cannot start a turn there until it ends · its own permissions · cannot delegate again
         alt Replied
             Target-->>Core: Reply shown in its chat
         else Failed, or stopped from its chat

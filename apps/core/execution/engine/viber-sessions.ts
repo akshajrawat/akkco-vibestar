@@ -32,6 +32,8 @@ export interface DeliveredMessage {
   framing: string;
   /** The sender's session, whose checkout the turn works in. */
   checkout: { sessionId: string; profileId: string };
+  /** The sender's running turn waits for this reply, so it does not write to the checkout meanwhile. */
+  senderWaiting: boolean;
 }
 
 /** Explicit turns use the same foreground admission, cancellation and runner as other executions. */
@@ -41,6 +43,9 @@ export class ViberSessions {
   readonly userActions: UserActions;
 
   private readonly preparing = new Set<string>();
+
+  /** Sessions whose checkout a turn in another Viber's chat is using. */
+  private readonly lentCheckouts = new Set<string>();
 
   constructor(
     private readonly host: Pick<
@@ -429,14 +434,33 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       throw new AdeError("busy", "A user is signing in on Shared Computer.");
     }
 
-    const snapshot = this.store.capture(input, delivered?.framing);
-
     // Continuing a delivered message keeps working in the sender's checkout.
     const checkout =
       delivered?.checkout ??
       (input.continue_message_id
         ? this.host.delegations.store.checkout(input.continue_message_id)
         : undefined);
+
+    // One turn at a time writes to a checkout, except that a sender waiting for a reply lends it.
+    if (checkout) {
+      const senderKey = `viber:${checkout.sessionId}`;
+      if (
+        this.lentCheckouts.has(checkout.sessionId) ||
+        (!delivered?.senderWaiting &&
+          (this.host.isActive(senderKey) ||
+            this.preparing.has(senderKey) ||
+            this.operations.isQueued(senderKey)))
+      ) {
+        throw new AdeError("busy", "The sender's checkout is in use. Try again when it is free.");
+      }
+    } else if (this.lentCheckouts.has(input.session_id)) {
+      throw new AdeError(
+        "busy",
+        "Another Viber is working in this chat's checkout. Wait for it to finish.",
+      );
+    }
+
+    const snapshot = this.store.capture(input, delivered?.framing);
 
     const allowed = () => this.host.db.settings().allow_viber_communication;
 
@@ -729,6 +753,11 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
       this.host.changed();
     });
+
+    if (checkout) {
+      this.lentCheckouts.add(checkout.sessionId);
+      void done.finally(() => this.lentCheckouts.delete(checkout.sessionId));
+    }
 
     this.host.changed();
     return { message: this.store.previous(input)!, done };

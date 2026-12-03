@@ -263,6 +263,11 @@ export class AgentRunner {
       ? new ViberSessionStore(this.db).workspace(workspaceSessionId)
       : null;
 
+    // A turn in another session's checkout keeps its provider sessions in its own workspace.
+    const providerWorkspaceId = options.viberSession?.checkoutSessionId
+      ? new ViberSessionStore(this.db).workspace(options.viberSession.sessionId).id
+      : undefined;
+
     if (viberWorkspace && options.workspace !== viberWorkspace.worktree_path) {
       throw new AdeError(
         "isolation",
@@ -679,6 +684,7 @@ export class AgentRunner {
           sharedComputer,
           options.nativeTools,
           options.background,
+          providerWorkspaceId,
         );
       };
 

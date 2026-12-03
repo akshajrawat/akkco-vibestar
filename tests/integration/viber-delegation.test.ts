@@ -224,6 +224,19 @@ const busyInTeam = () => {
   return turn;
 };
 
+/** Waits until the delivered turn has started its provider, so it may have changed files. */
+const invoked = async () => {
+  await expect
+    .poll(
+      () =>
+        engine.db.all<{ effects: string }>(
+          "SELECT m.effects FROM viber_delegations d JOIN viber_messages m ON m.id=d.target_message_id ORDER BY d.rowid DESC LIMIT 1",
+        )[0]?.effects,
+      { timeout: 15000 },
+    )
+    .toBe("possible");
+};
+
 /** Ends a "Hold" turn in the given chat. */
 const release = (chat: ViberSession) =>
   writeFile(join(engine.viberSessions.store.workspace(chat.id).worktree_path, "release"), "");
@@ -403,12 +416,12 @@ it("moves on to the next queued message when one can no longer be sent", async (
 });
 
 it("lets a user message waiting for the same Viber run before the queued Viber message", async () => {
-  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 2 });
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 1 });
   const busy = createSession(third);
-  const holds = [sendTo(busy, "Hold until released."), send("Hold until released.")];
-  await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(2);
+  const hold = sendTo(busy, "Hold until released.");
+  await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(1);
 
-  // Both slots are taken, so the message to the Reviewer waits for one.
+  // The only slot is taken, so the message to the Reviewer waits for it.
   await expect(
     engine.delegations.delegate(
       { sessionId: session.id, profileId: source, messageId: randomUUID() },
@@ -422,7 +435,7 @@ it("lets a user message waiting for the same Viber run before the queued Viber m
   await expect.poll(() => engine.viberSessions.detail(chat.id, target).queued).toBe(true);
 
   await release(busy);
-  await settled(holds[0]);
+  await settled(hold);
   await settled(typed);
   await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
 
@@ -432,9 +445,6 @@ it("lets a user message waiting for the same Viber run before the queued Viber m
     "user (from Implementer): Review the release notes.",
     "assistant: Child result. ",
   ]);
-
-  await release(session);
-  await settled(holds[1]);
 });
 
 it("stops a delivered message from the other Viber's chat as usual and continues it in the sender's checkout", async () => {
@@ -442,6 +452,7 @@ it("stops a delivered message from the other Viber's chat as usual and continues
   provider.script = [delegate()];
   const asking = send("Ask the Reviewer.");
   await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
+  await invoked();
 
   const chat = chatOf(target);
   await engine.viberSessions.cancel(chat.id, target);
@@ -646,6 +657,7 @@ it("warns the sender's chat before its next turn when a queued message is stoppe
   await release(chat);
   await settled(hold);
   await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
+  await invoked();
   await engine.viberSessions.cancel(chat.id, target);
   await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("cancelled");
 
@@ -669,6 +681,11 @@ it("keeps an accepted message running when only the sender is stopped", async ()
   await engine.viberSessions.cancel(session.id, source);
   await settled(asking, "cancelled");
   expect(delegationRows()[0].status).toBe("running");
+
+  // The Reviewer is still working in the checkout, so the sender cannot write there meanwhile.
+  expect(() => send("Edit the release notes.")).toThrow(
+    "Another Viber is working in this chat's checkout. Wait for it to finish.",
+  );
 
   await release(session);
   await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
@@ -818,4 +835,39 @@ it("keeps completed, failed and cancelled outcomes across a restart without send
     checkoutWarning("failed"),
     checkoutWarning("was stopped"),
   ]);
+});
+
+it("sends a queued message only once the sender stops working in its checkout", async () => {
+  const chat = createSession(target);
+  const targetHold = sendTo(chat, "Hold until released.");
+  await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(1);
+
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
+  expect(results()[0].result).toMatchObject({ status: "queued" });
+
+  const senderHold = send("Hold until released.");
+  await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(3);
+
+  await release(chat);
+  await settled(targetHold);
+  engine.delegations.dispatch();
+  expect(delegationRows()[0].status).toBe("queued");
+  expect(provider.children).toEqual([]);
+
+  await release(session);
+  await settled(senderHold);
+  await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
+});
+
+it("sends one of two parallel requests at once and queues the other while the checkout is in use", async () => {
+  provider.script = [[delegate(), delegate({ viber_id: third })]];
+  await settled(send("Ask the Reviewer and the Planner."));
+
+  const [[first, second]] = results<[Outcome[]]>();
+  expect([first.result!.status, second.result!.status].sort()).toEqual(["completed", "queued"]);
+
+  await expect
+    .poll(() => delegationRows().map(({ status }) => status), { timeout: 15000 })
+    .toEqual(["completed", "completed"]);
 });

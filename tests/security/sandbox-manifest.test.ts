@@ -15,7 +15,7 @@ import { execute } from "../../apps/core/execution/runtime/process";
 import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode/opencode-acp";
 import { viberSnapshotKeyPath } from "../../apps/core/storage/viber-snapshots";
 import { openNativeTools } from "../../apps/core/tools/transport";
-import { createLayout } from "../../apps/core/workspace/paths";
+import { claudeProjectsPath, createLayout } from "../../apps/core/workspace/paths";
 import {
   claudeAuthPath,
   claudeConfig,
@@ -926,6 +926,33 @@ it("blocks Claude native login and private auth files from execution sandboxes",
     expect(invocation.args).not.toContain(claudeLoginPath(fixture.home));
     const output = await execute({ ...invocation, cwd: task.worktree_path });
     expect(output.code, output.stderr).toBe(0);
+
+    // A turn in another session's checkout mounts only its own Claude sessions.
+    const projectsSource = (args: string[]) =>
+      args[args.indexOf(join(claudeConfig, "projects")) - 1];
+
+    const owner = randomUUID();
+
+    const delegated = await sandboxInvocation(
+      engine.root,
+      engine.db,
+      task,
+      { program: process.execPath, args: [fixture.worker], claudeCli: true },
+      true,
+      undefined,
+      "claude",
+      undefined,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      false,
+      owner,
+    );
+
+    expect(projectsSource(invocation.args)).toBe(await claudeProjectsPath(engine.root, task.id));
+    expect(projectsSource(delegated.args)).toBe(await claudeProjectsPath(engine.root, owner));
+    expect(delegated.args).not.toContain(await claudeProjectsPath(engine.root, task.id));
   } finally {
     vi.unstubAllEnvs();
     await engine.close();

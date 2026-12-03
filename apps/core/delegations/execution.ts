@@ -169,7 +169,7 @@ export class ViberDelegations {
       fingerprint,
     );
 
-    this.dispatch();
+    this.dispatch(id);
     this.host.changed(origin.sessionId);
     return this.outcome(id, signal);
   };
@@ -179,7 +179,7 @@ export class ViberDelegations {
    * slot is released, after queued user messages have claimed it, when a chat is cleared, after
    * storage maintenance and when the core starts.
    */
-  dispatch = () => {
+  dispatch = (senderWaiting?: string) => {
     if (this.shutdown.aborted) {
       return;
     }
@@ -194,13 +194,14 @@ export class ViberDelegations {
     // Dispatch runs after startup, maintenance and other turns, so its failure never fails them.
     // Messages it could not send stay queued for the next dispatch.
     try {
-      this.dispatchQueued();
+      this.dispatchQueued(senderWaiting);
     } catch (error) {
       process.stderr.write(`Could not send queued Viber messages: ${redact(String(error))}\n`);
     }
   };
 
-  private dispatchQueued = () => {
+  /** `senderWaiting` is a message just recorded by a turn that waits for its reply. */
+  private dispatchQueued = (senderWaiting?: string) => {
     const considered = new Set<string>();
     for (const delegation of this.store.queued()) {
       if (considered.has(delegation.target_profile_id)) {
@@ -217,13 +218,16 @@ export class ViberDelegations {
       }
 
       // A message that failed for good lets the target's next queued message try in this pass.
-      if (this.deliver(delegation) !== "failed") {
+      if (this.deliver(delegation, delegation.id === senderWaiting) !== "failed") {
         considered.add(delegation.target_profile_id);
       }
     }
   };
 
-  private deliver = (delegation: ViberDelegation): "delivered" | "waiting" | "failed" => {
+  private deliver = (
+    delegation: ViberDelegation,
+    senderWaiting: boolean,
+  ): "delivered" | "waiting" | "failed" => {
     let turn: ReturnType<Engine["viberSessions"]["deliver"]>;
     try {
       if (!delegation.target_session_id || !delegation.target_message_id) {
@@ -244,10 +248,12 @@ export class ViberDelegations {
             sessionId: delegation.origin_session_id,
             profileId: delegation.source_profile_id,
           },
+          senderWaiting,
         },
       );
     } catch (error) {
-      // A chat that is busy or awaiting the user's recovery choice takes the message once usable.
+      // A chat or checkout that is busy, or a chat awaiting the user's recovery choice, takes the
+      // message once usable.
       if (error instanceof AdeError && (error.kind === "busy" || error.kind === "recovery")) {
         return "waiting";
       }

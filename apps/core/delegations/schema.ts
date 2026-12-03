@@ -32,6 +32,10 @@ export const delegationColumns = {
   target_message_id: "TEXT",
 };
 
+/** Created after the column migration, since older tables gain `target_message_id` there. */
+export const delegationTargetIndex =
+  "CREATE INDEX IF NOT EXISTS viber_delegation_target ON viber_delegations(target_message_id)";
+
 /** The target Viber's reply from the delegated message's own run, once that message completed. */
 export const delegationReply = `(SELECT a.content FROM viber_messages u
   JOIN viber_messages a ON a.session_id=u.session_id AND a.role='assistant' AND a.run_id=u.run_id

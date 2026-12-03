@@ -215,9 +215,11 @@ it("labels a message another Viber sent above its bubble, and only that message"
     />,
   );
 
-  expect(screen.getAllByText(/^Sent by/).map(({ textContent }) => textContent)).toEqual([
-    "Sent by Bot tester 1",
-  ]);
+  const bubble = (id: string) => document.querySelector(`[data-message-id="${id}"]`)!;
 
-  expect(screen.getByText("Review the release notes.")).toBeTruthy();
+  expect(screen.getAllByText(/^Sent by/)).toHaveLength(1);
+  expect(bubble("delegated").textContent).toContain("Review the release notes.");
+  expect(bubble("delegated").previousElementSibling?.textContent).toBe("Sent by Bot tester 1");
+  expect(bubble("typed").textContent).toContain("Thanks.");
+  expect(bubble("typed").previousElementSibling?.textContent ?? "").not.toContain("Sent by");
 });
