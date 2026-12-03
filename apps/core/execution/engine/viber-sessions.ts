@@ -45,7 +45,7 @@ export class ViberSessions {
 
   private readonly preparing = new Set<string>();
 
-  /** Settles once each session's latest turn has recorded its final status. */
+  /** Settles after each session's latest turn records its final status and releases its checkout. */
   private readonly turns = new Map<string, Promise<unknown>>();
 
   /** Sessions whose checkout a turn in another Viber's chat is using. */
@@ -198,13 +198,7 @@ export class ViberSessions {
       return cleared;
     }
 
-    const turn = this.sendTurn(input);
-
-    void turn.done.catch((error: unknown) => {
-      process.stderr.write(`Could not finish a Viber turn: ${redact(String(error))}\n`);
-    });
-
-    return turn.message;
+    return this.sendTurn(input).message;
   };
 
   deliver = (raw: z.input<typeof ViberSessionSendSchema>, delivered: DeliveredMessage) => {
@@ -741,7 +735,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             input.request_id,
             signal.aborted ? (this.state.closed ? "interrupted" : "cancelled") : "failed",
             undefined,
-            signal.aborted ? undefined : String(error),
+            signal.aborted ? undefined : error instanceof AdeError ? error : String(error),
           );
         } finally {
           this.host.changed();
@@ -768,19 +762,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       this.host.changed();
     });
 
-    const settled = finished.finally(() => {
-      if (this.turns.get(key) === settled) {
-        this.turns.delete(key);
-      }
-    });
-
-    this.turns.set(key, settled);
-
-    if (checkout) {
-      this.lentCheckouts.add(checkout.sessionId);
-    }
-
-    const done = checkout
+    const cleanedUp = checkout
       ? finished.finally(() => {
           this.lentCheckouts.delete(checkout.sessionId);
           // A delivered message warns its sender through its delegation; a Continue warns here.
@@ -793,6 +775,23 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           }
         })
       : finished;
+
+    const done = cleanedUp.finally(() => {
+      if (this.turns.get(key) === done) {
+        this.turns.delete(key);
+      }
+    });
+
+    this.turns.set(key, done);
+    if (checkout) {
+      this.lentCheckouts.add(checkout.sessionId);
+    }
+
+    if (!delivered) {
+      void done.catch((error: unknown) => {
+        process.stderr.write(`Could not finish a Viber turn: ${redact(String(error))}\n`);
+      });
+    }
 
     this.host.changed();
     return { message: this.store.previous(input)!, done };

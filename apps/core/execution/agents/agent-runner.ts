@@ -626,8 +626,9 @@ export class AgentRunner {
             viberSession && provider.name === "claude"
               ? (threadId, usable) => {
                   if (!usable && (threadId === nativeThreadId || threadId === resumeThreadId)) {
-                    new ViberSessionStore(this.db).forgetClaudeThread(
+                    new ViberSessionStore(this.db).forgetThread(
                       viberSession.sessionId,
+                      "claude",
                       threadId,
                     );
                   }
@@ -865,6 +866,21 @@ export class AgentRunner {
       try {
         output = await run(invocation);
       } catch (error) {
+        if (
+          options.viberSession &&
+          options.originalPrompt !== undefined &&
+          resumeThreadId &&
+          !nativeThreadId &&
+          error instanceof AdeError &&
+          error.kind === "thread_resume_rejected"
+        ) {
+          runSignal.throwIfAborted();
+          throw new AdeError(
+            "viber_session_reopen_failed",
+            "The provider rejected the saved session.",
+          );
+        }
+
         // ACP and Claude can confirm a missing session before dispatch.
         if (
           resumeThreadId === null ||
@@ -882,28 +898,12 @@ export class AgentRunner {
           throw error;
         }
 
-        if (
-          options.viberSession &&
-          provider.name === "claude" &&
-          options.originalPrompt !== undefined
-        ) {
-          new ViberSessionStore(this.db).forgetClaudeThread(
-            options.viberSession.sessionId,
-            resumeThreadId,
-          );
-
-          throw new AdeError(
-            "recovery",
-            "The Claude session is unavailable. Send a new message to continue.",
-          );
-        }
-
         const fresh = options.viberSession
           ? new ViberSessionStore(this.db).startFreshContinuation(
               options.viberSession.sessionId,
               options.viberSession.messageId,
             )
-          : { prompt: team!.freshPrompt(), preload: undefined, historyRowid: undefined };
+          : { prompt: team!.freshPrompt(), historyRowid: undefined };
 
         if (team) {
           this.db.run(
@@ -916,7 +916,7 @@ export class AgentRunner {
         const freshInvocation = await prepareInvocation(
           fresh.prompt,
           acpConversation ? { protocol: "acp" } : {},
-          fresh.preload,
+          undefined,
           fresh.historyRowid,
         );
 

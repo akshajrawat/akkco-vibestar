@@ -807,6 +807,54 @@ it("continues a turn stopped before dispatch once, in its retained native sessio
   expect(provider.requests).toHaveLength(3);
 });
 
+it("rejects Continue and Claude preparation after stopping before any native session exists", async () => {
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 1 });
+  const session = await create();
+  const blocker = await create(builtInProfiles.reviewer);
+  provider.mode = "wait";
+  await send(blocker);
+  await expect.poll(() => provider.requests.length).toBe(1);
+
+  const stopped = await send(session, { content: "First instruction" });
+  const scope = { session_id: session.id, profile_id: session.profile_id };
+  const cancelled = await rpc.call("viber.session.cancel", scope);
+
+  expect(cancelled).toMatchObject({
+    continuable_message_id: null,
+    session: { thread: null },
+    runs: [],
+    messages: [{ id: stopped.id, status: "cancelled" }],
+  });
+
+  await rpc.call("viber.session.cancel", {
+    session_id: blocker.id,
+    profile_id: blocker.profile_id,
+  });
+
+  const claude = { provider: "claude", model: "claude-sonnet-4-6", effort: "high" };
+  const resume = { continue_message_id: stopped.id };
+
+  await expect(
+    rpc.call("viber.session.prepareContinuation", { ...scope, ...resume, selection: claude }),
+  ).rejects.toThrow("Send a new message instead");
+
+  // A selection saved by an earlier core must not make the same stopped turn eligible.
+  engine.db.run(
+    "UPDATE viber_sessions SET selection=? WHERE id=?",
+    JSON.stringify(claude),
+    session.id,
+  );
+
+  expect((await detail(session)).continuable_message_id).toBeNull();
+
+  await expect(
+    send(session, { ...resume, content: "Continue where you left off." }),
+  ).rejects.toThrow("Send a new message instead");
+
+  expect((await detail(session)).messages).toHaveLength(1);
+  expect(provider.requests).toHaveLength(1);
+});
+
 it("continues with the original instruction when Stop lands after the session opens but before activity", async () => {
   const session = await create();
   await send(session, { content: "Open the native session" });
@@ -1248,6 +1296,35 @@ it("finishes a captured message when queue admission cannot read concurrency", a
 
   await send(session);
   await settled(session);
+});
+
+it("handles a finalization failure on Send when nobody is waiting on Stop", async () => {
+  const session = await create();
+  const failure = "Final status could not be recorded";
+
+  const finish = vi.spyOn(engine.viberSessions.store, "finish").mockImplementation(() => {
+    throw new Error(failure);
+  });
+
+  const log = vi.spyOn(process.stderr, "write");
+
+  try {
+    await send(session);
+
+    await expect
+      .poll(() => log.mock.calls.some(([line]) => String(line).includes(failure)))
+      .toBe(true);
+
+    expect(finish).toHaveBeenLastCalledWith(
+      expect.any(String),
+      "failed",
+      undefined,
+      expect.stringContaining(failure),
+    );
+  } finally {
+    finish.mockRestore();
+    log.mockRestore();
+  }
 });
 
 it("keeps a fixed-directory provider's session in its private workspace while attaching shared files", async () => {

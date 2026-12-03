@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Engine } from "../../apps/core/execution/engine";
 import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
@@ -963,49 +963,70 @@ it("runs parallel requests one at a time in the sender's checkout and resumes th
   expect(provider.turns.filter(({ prompt }) => prompt.includes(resumedMarker))).toHaveLength(1);
 });
 
-it("warns the sender when a Continue in its checkout stops after it may have changed files", async () => {
-  // Continue resumes the stopped turn in the Reviewer's existing native session.
-  const chat = createSession(target);
-  await settled(sendTo(chat, "Say hello."));
+it.each([false, true])(
+  "settles a stopped Continue through checkout cleanup (cleanup fails: %s)",
+  async (cleanupFails) => {
+    // Continue resumes the stopped turn in the Reviewer's existing native session.
+    const chat = createSession(target);
+    await settled(sendTo(chat, "Say hello."));
 
-  provider.child = "wait";
-  provider.script = [delegate({ task: "Hold until released." })];
-  await settled(send("Ask the Reviewer."));
-  await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
-  await invoked();
+    provider.child = "wait";
+    provider.script = [delegate({ task: "Hold until released." })];
+    await settled(send("Ask the Reviewer."));
+    await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
+    await invoked();
 
-  await engine.viberSessions.cancel(chat.id, target);
-  await finished("cancelled");
-  const stopped = messages(chat).at(-1)!;
+    await engine.viberSessions.cancel(chat.id, target);
+    await finished("cancelled");
+    const stopped = messages(chat).at(-1)!;
 
-  const continued = engine.viberSessions.send({
-    session_id: chat.id,
-    profile_id: target,
-    request_id: randomUUID(),
-    content: continueLabel,
-    history_ids: [],
-    continue_message_id: stopped.id,
-    acknowledge_uncertain: true,
-  });
+    const continued = engine.viberSessions.send({
+      session_id: chat.id,
+      profile_id: target,
+      request_id: randomUUID(),
+      content: continueLabel,
+      history_ids: [],
+      continue_message_id: stopped.id,
+      acknowledge_uncertain: true,
+    });
 
-  await expect
-    .poll(
-      () =>
-        engine.db.all<{ effects: string }>(
-          "SELECT effects FROM viber_messages WHERE id=?",
-          continued.id,
-        )[0]?.effects,
-      { timeout: 15000 },
-    )
-    .toBe("possible");
+    await expect
+      .poll(
+        () =>
+          engine.db.all<{ effects: string }>(
+            "SELECT effects FROM viber_messages WHERE id=?",
+            continued.id,
+          )[0]?.effects,
+        { timeout: 15000 },
+      )
+      .toBe("possible");
 
-  await engine.viberSessions.cancel(chat.id, target);
-  await settled(continued, "cancelled");
+    const warnings = () =>
+      transcript(session).filter((line) => line === checkoutWarning("was stopped"));
 
-  expect(
-    transcript(session).filter((line) => line === checkoutWarning("was stopped")),
-  ).toHaveLength(2);
-});
+    if (cleanupFails) {
+      const warn = vi
+        .spyOn(engine.delegations.store, "warnContinuation")
+        .mockImplementationOnce(() => {
+          throw new Error("Could not record the checkout warning");
+        });
+
+      try {
+        await expect(engine.viberSessions.cancel(chat.id, target)).rejects.toThrow(
+          "Could not record the checkout warning",
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    } else {
+      await engine.viberSessions.cancel(chat.id, target);
+      expect(warnings()).toHaveLength(2);
+    }
+
+    expect(messages(chat).at(-1)).toMatchObject({ id: continued.id, status: "cancelled" });
+    await settled(send("Use my checkout again."));
+  },
+);
 
 it("queues the task behind the busy Viber's own work and resumes the waiting sender afterwards", async () => {
   const chat = createSession(target);

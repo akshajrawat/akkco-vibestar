@@ -113,7 +113,7 @@ const SessionChat = ({
   };
 
   // Core decides whether the stopped turn still has a usable native session for Continue.
-  const continueMessageId =
+  const eligibleContinueMessageId =
     data?.continuable_message_id &&
     selection.provider === data.session.selection.provider &&
     selection.model === data.session.selection.model &&
@@ -127,9 +127,13 @@ const SessionChat = ({
 
   const stopped = previousTurn?.status === "cancelled" || previousTurn?.status === "interrupted";
   const sessionLost = data?.claude_session_lost === true;
+  const reopenFailed = data?.native_session_lost === true;
 
   const failedResume =
-    !sessionLost && previousTurn?.status === "failed" && !!previousTurn.continue_message_id;
+    !sessionLost &&
+    !reopenFailed &&
+    previousTurn?.status === "failed" &&
+    !!previousTurn.continue_message_id;
 
   const canEditOriginal = failedResume || (stopped && data?.claude_can_continue !== undefined);
   let originalTurn = previousTurn;
@@ -170,6 +174,7 @@ const SessionChat = ({
       cancelling.current ||
       !data ||
       active ||
+      (continueMessageId && continueMessageId !== eligibleContinueMessageId) ||
       (invalid && !local) ||
       !content.trim() ||
       content.length > 32000
@@ -249,12 +254,29 @@ const SessionChat = ({
         updateTaskView(id, { draft: "", draftContext: [] });
       }
 
-      await rpc("viber.session.send", { ...input, request_id: request.id });
+      const message = await rpc<ViberMessage>("viber.session.send", {
+        ...input,
+        request_id: request.id,
+      });
+
       accepted = true;
       updateTaskView(id, { messageRequest: null });
+      if (reopenFailed) {
+        setData((current) =>
+          current?.native_session_lost
+            ? {
+                ...current,
+                native_session_lost: undefined,
+                messages: [...current.messages, message],
+              }
+            : current,
+        );
+      }
+
       await refresh();
     } catch (reason) {
-      if (reason && typeof reason === "object" && "kind" in reason && reason.kind === "cancelled") {
+      const kind = reason && typeof reason === "object" && "kind" in reason ? reason.kind : null;
+      if (!accepted && kind === "cancelled") {
         updateTaskView(id, { messageRequest: null });
       } else {
         if (clearDraft && !accepted && !composerContent(getTaskView(id))) {
@@ -265,12 +287,26 @@ const SessionChat = ({
         }
 
         setError({ message: errorMessage(reason), requestId });
-        // A rejected Continue means the renderer's eligibility is stale.
-        if (continueMessageId) {
-          void refresh().catch((refreshReason) =>
-            setError({ message: errorMessage(refreshReason) }),
+      }
+
+      if (!accepted && continueMessageId) {
+        // A transport failure can hide an accepted request. Retry with its original identity.
+        if (
+          typeof kind === "string" &&
+          !["helper_disconnected", "operation_failed"].includes(kind)
+        ) {
+          updateTaskView(id, { messageRequest: null });
+
+          setData((current) =>
+            current?.continuable_message_id === continueMessageId
+              ? { ...current, continuable_message_id: null }
+              : current,
           );
         }
+
+        void refresh().catch(() => {
+          // Keep the send error and current eligibility until a later refresh succeeds.
+        });
       }
     } finally {
       setSubmitted(undefined);
@@ -299,7 +335,7 @@ const SessionChat = ({
 
   const changeModel = async (execution: AgentProfile["execution"]) => {
     const { provider, model, effort } = execution;
-    if (!continueMessageId || (data?.claude_can_continue && provider !== "claude")) {
+    if (!eligibleContinueMessageId || (data?.claude_can_continue && provider !== "claude")) {
       updateTaskView(id, {
         followupProvider: provider,
         followupModel: model,
@@ -320,7 +356,7 @@ const SessionChat = ({
       await rpc("viber.session.prepareContinuation", {
         session_id: sessionId,
         profile_id: profile.id,
-        continue_message_id: continueMessageId,
+        continue_message_id: eligibleContinueMessageId,
         selection: { provider, model, effort },
       });
 
@@ -428,9 +464,15 @@ const SessionChat = ({
             !active &&
             !busy &&
             !stopping &&
-            (stopped || failedResume || sessionLost) &&
+            (stopped || failedResume || sessionLost || reopenFailed) &&
             previousTurn && (
               <>
+                {reopenFailed && (
+                  <p role="status" className="text-xs text-ink-muted">
+                    Couldn’t reopen the previous session. Your next message will start a new
+                    session.
+                  </p>
+                )}
                 {sessionLost && (
                   <p role="alert" className="failure text-xs">
                     Claude couldn’t save this session. Send a new message to start a fresh Claude
@@ -466,10 +508,10 @@ const SessionChat = ({
             sendLabel="Send message"
             onSend={() => void send()}
             onContinue={
-              continueMessageId && !active
+              eligibleContinueMessageId && !active
                 ? {
                     label: continueLabel,
-                    run: () => void send(continueLabel, continueMessageId),
+                    run: () => void send(continueLabel, eligibleContinueMessageId),
                   }
                 : undefined
             }

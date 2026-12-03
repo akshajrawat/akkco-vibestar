@@ -73,7 +73,10 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
           stream({ type: "message_stop" });
         }
 
-        const recovery = request.prompt.includes('"content": "Use the recovered context"');
+        const recovery = /"content": "(?:Use the recovered context|Read the existing edit)"/.test(
+          request.prompt,
+        );
+
         const edit = !recovery && request.prompt.includes("apply edit and stop");
         const lateAck = request.prompt.endsWith("acknowledge after stop");
         const hold = edit || lateAck || request.prompt.endsWith("hold this turn");
@@ -476,8 +479,15 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     await status(rejected).toBe("failed");
     const afterRejection = await detail();
     expect(afterRejection.session.threads.claude).toBeUndefined();
-    expect(afterRejection.messages.at(-1)?.error).toContain("Send a new message");
+    expect(afterRejection.session.threads.codex).toBeDefined();
+    expect(afterRejection.native_session_lost).toBe(true);
+    expect(afterRejection.continuable_message_id).toBeNull();
     expect(requests).toHaveLength(attempts + 1);
+
+    await completed(await send("Read the existing edit"));
+    expect(requests.at(-1)?.conversation?.threadId).toBeUndefined();
+    expect((await detail()).native_session_lost).toBeUndefined();
+    expect(await inspect()).toMatchObject({ text: "edited once\n" });
   } finally {
     if (desktop.listening) {
       const closed = once(desktop, "close");

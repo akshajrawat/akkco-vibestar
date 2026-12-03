@@ -628,12 +628,22 @@ it.each(["missing", "unavailable"])(
         acknowledge_uncertain: true,
       });
 
+      await settled("failed");
+      expect(requests).toHaveLength(3);
+      expect(requests[2].conversation).toMatchObject({ threadId, confirmResume: true });
+
       if (loadFailure === "missing") {
+        expect(detail()).toMatchObject({ native_session_lost: true, continuable_message_id: null });
+        expect(thread()).toBeNull();
+
+        const instruction = "Read the current files";
+        await send(instruction);
         await settled("completed");
         expect(requests).toHaveLength(4);
-        expect(requests[2].conversation).toMatchObject({ threadId, confirmResume: true });
         expect(requests[3].conversation).toEqual({ protocol: "acp" });
-        expect(requests[3].prompt).toContain("Original request to resume");
+        expect(requests[3].prompt).toContain("User: Original request to resume [Stopped]");
+        expect(requests[3].prompt).toContain(`"content": "${instruction}"`);
+        expect(detail().native_session_lost).toBeUndefined();
         expect(thread()?.thread_id).toBe(requests[3].runId);
         expect(await log()).toContain('"text":"First"');
 
@@ -654,8 +664,7 @@ it.each(["missing", "unavailable"])(
         expect(requests[5].prompt).toContain("Ordinary follow-up");
         expect(thread()?.thread_id).toBe(requests[5].runId);
       } else {
-        await settled("failed");
-        expect(requests).toHaveLength(3);
+        expect(detail().native_session_lost).toBeUndefined();
         expect(thread()?.thread_id).toBe(threadId);
 
         expect(

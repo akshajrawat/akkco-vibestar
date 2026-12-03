@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { defaultSettings } from "../../apps/core/domain";
 import { continueLabel } from "../../apps/core/vibers/contracts";
@@ -475,31 +475,156 @@ it("shows ordinary Send after Stop when the stopped turn has no usable session",
   expect(await screen.findByRole("button", { name: "Continue where you left off." })).toBeTruthy();
 });
 
-it("drops a stale Continue after core rejects it and refreshes the session", async () => {
+it("hides a definitively rejected Continue until a fresh detail confirms eligibility", async () => {
   const session = crypto.randomUUID();
-  let continuable: string | null = runningTurn.id;
+
+  const detail = {
+    ...stored,
+    session: { ...stored.session, id: session },
+    continuable_message_id: runningTurn.id,
+    messages: [{ ...runningTurn, status: "cancelled" }],
+  };
+
+  let rejectRefresh!: (error: Error) => void;
+
+  const refresh = new Promise<never>((_, reject) => {
+    rejectRefresh = reject;
+  });
+
+  rpc
+    .mockResolvedValueOnce(detail)
+    .mockRejectedValueOnce({
+      kind: "recovery",
+      message: "The stopped turn's session is no longer available.",
+    })
+    .mockReturnValueOnce(refresh);
+
+  rpc.mockResolvedValueOnce({ ...detail, continuable_message_id: null }).mockResolvedValue(detail);
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+
+  const chat = (revision: number) => (
+    <ViberSessionChat sessionId={session} profile={viberProfile} revision={revision} />
+  );
+
+  const { rerender } = render(chat(0));
+  const continueButton = { name: continueLabel };
+  fireEvent.click(await screen.findByRole("button", continueButton));
+
+  await screen.findByText("The stopped turn's session is no longer available.");
+  await screen.findByRole("button", { name: "Send message" });
+  expect(screen.queryByRole("button", continueButton)).toBeNull();
+  await act(async () => rejectRefresh(new Error("Detail unavailable")));
+  expect(screen.queryByRole("button", continueButton)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(3);
+
+  await act(async () => rerender(chat(1)));
+  expect(screen.queryByRole("button", continueButton)).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Send message" }));
+  expect(rpc.mock.calls.filter(([method]) => method === "viber.session.send")).toHaveLength(1);
+
+  rerender(chat(2));
+  fireEvent.click(await screen.findByRole("button", continueButton));
+  const sends = rpc.mock.calls.filter(([method]) => method === "viber.session.send");
+  expect(sends).toHaveLength(2);
+  expect(sends[1][1].request_id).not.toBe(sends[0][1].request_id);
+});
+
+it("retries Continue with the same request ID and payload after a lost response", async () => {
+  const session = crypto.randomUUID();
+  let attempts = 0;
 
   rpc.mockImplementation(async (method: string) => {
     if (method === "viber.session.send") {
-      continuable = null;
-      throw new Error("The stopped turn's session is no longer available.");
+      if (++attempts === 1) {
+        throw { kind: "helper_disconnected", message: "Connection lost" };
+      }
+
+      return {};
     }
 
     return {
       ...stored,
       session: { ...stored.session, id: session },
-      continuable_message_id: continuable,
+      continuable_message_id: runningTurn.id,
       messages: [{ ...runningTurn, status: "cancelled" }],
     };
   });
 
   Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
   render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Continue where you left off." }));
+  fireEvent.click(await screen.findByRole("button", { name: continueLabel }));
+  await screen.findByText("Connection lost");
+  fireEvent.click(await screen.findByRole("button", { name: continueLabel }));
+  await waitFor(() => expect(attempts).toBe(2));
+  const sends = rpc.mock.calls.filter(([method]) => method === "viber.session.send");
+  expect(sends[1]).toEqual(sends[0]);
+});
 
-  await screen.findByText("The stopped turn's session is no longer available.");
-  await screen.findByRole("button", { name: "Send message" });
-  expect(screen.queryByRole("button", { name: "Continue where you left off." })).toBeNull();
+it("shows the reopen notice in the same chat until the user sends a new message", async () => {
+  const session = crypto.randomUUID();
+  const requestId = crypto.randomUUID();
+
+  const messages = [
+    ...stored.messages,
+    { ...runningTurn, status: "cancelled" },
+    {
+      ...runningTurn,
+      id: requestId,
+      content: continueLabel,
+      status: "failed",
+      continue_message_id: runningTurn.id,
+    },
+  ];
+
+  let sent = false;
+
+  rpc.mockImplementation(async (method: string, input: { content: string; request_id: string }) => {
+    if (method === "viber.session.send") {
+      sent = true;
+      return { ...runningTurn, id: input.request_id, content: input.content, status: "completed" };
+    }
+
+    if (sent) {
+      throw new Error("Detail unavailable");
+    }
+
+    return {
+      ...stored,
+      session: { ...stored.session, id: session },
+      messages,
+      native_session_lost: true,
+      continuable_message_id: null,
+    };
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
+
+  const notice =
+    "Couldn’t reopen the previous session. Your next message will start a new session.";
+
+  expect(await screen.findByText(notice)).toBeTruthy();
+  expect(screen.getByText("Previous answer")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: continueLabel })).toBeNull();
+  expect(rpc.mock.calls.filter(([method]) => method === "viber.session.send")).toHaveLength(0);
+
+  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
+    target: { value: "Check what’s already there" },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Check what’s already there");
+  expect(screen.queryByText(notice)).toBeNull();
+  expect(screen.getByText("Previous answer")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Edit original prompt" })).toBeNull();
+
+  expect(rpc.mock.calls.filter(([method]) => method === "viber.session.send")).toEqual([
+    [
+      "viber.session.send",
+      expect.objectContaining({ session_id: session, content: "Check what’s already there" }),
+    ],
+  ]);
 });
 
 it("prepares a switched thread before allowing Continue to send", async () => {

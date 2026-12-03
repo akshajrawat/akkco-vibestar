@@ -223,6 +223,7 @@ export interface ViberSessionDetail {
   session: ViberSession;
   messages: ViberMessage[];
   continuable_message_id: string | null;
+  native_session_lost?: true;
   claude_can_continue?: boolean;
   claude_session_lost?: true;
   queued?: boolean;

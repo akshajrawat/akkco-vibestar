@@ -104,7 +104,7 @@ sequenceDiagram
     Note over Chat: Stop shows a pending state until cancellation settles<br/>A draft typed during the turn is kept
     alt Draft is empty and the stopped turn's native session is still usable
         Chat-->>User: Show the Continue play control
-    else Draft has text, or the session was replaced or cleared
+    else Draft has text, or the native session never opened, was replaced, or was cleared
         Chat-->>User: Show Send
     end
     opt User sends a new instruction instead
@@ -126,6 +126,8 @@ sequenceDiagram
             Chat-->>User: Context-only preload is unavailable. Keep the original provider selected
         else Target is OpenCode
             Chat-->>User: Context-only preload is unavailable. Continue with the original provider or start a new instruction
+        else Target is Claude and the stopped turn has a native session
+            Chat-->>User: Offer Continue with saved history as reference
         end
     end
     User->>Chat: Continue where you left off
@@ -137,19 +139,15 @@ sequenceDiagram
             Chat->>Provider: Send Continue where you left off with the original request to the same thread
         end
         Provider-->>Chat: Reply
-    else Confirmed missing Codex or ACP thread
-        alt Original provider
-            Chat->>Provider: Start a fresh thread with Viber instructions and the exact interrupted request
-            Note over Provider: Inspect workspace files and partial edits before continuing
-        else Prepared Codex thread is missing
-            Chat->>Codex: Start a fresh thread and append redacted reference history
-            Chat->>Codex: Send only Continue where you left off
-        end
-        Provider-->>Chat: Reply
-    else Resume outcome is uncertain or a saved print-mode thread is rejected
+    else Provider rejects the saved native session
+        Chat-->>User: Couldn’t reopen the previous session. Your next message will start a new session.
+        Note over Chat: Keep the chat, history, and partial edits
+        User->>Chat: Send a new instruction
+        Chat->>Provider: Start a new native session with history as reference and the new instruction
+    else Resume outcome is uncertain
         Chat-->>User: Show the failure and keep the saved thread
     end
-    Note over Chat: A missing native thread shows /clear guidance even after a connection interruption
+    Note over Chat: A rejected Continue stays hidden until fresh session details confirm eligibility<br/>A lost response can be retried with the same request ID
     User->>Chat: Send /clear
     alt Viber has an active turn
         Chat-->>User: Wait for the turn to finish
