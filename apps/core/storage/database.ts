@@ -720,15 +720,19 @@ export class Database {
         `SELECT d.id,r.output FROM viber_delegations d JOIN utility_runs r ON r.id=d.run_id
          WHERE d.status IN ('running','queued') AND r.status='completed' AND r.output IS NOT NULL`,
       )) {
-        const parsed = ConversationOutputSchema.safeParse(JSON.parse(delegation.output));
-        if (parsed.success) {
-          this.run(
-            "UPDATE viber_delegations SET status='completed',result=?,error=NULL,updated_at=? WHERE id=?",
-            redact(parsed.data.summary).slice(0, delegationResultLength),
-            now(),
-            delegation.id,
-          );
+        let summary: string;
+        try {
+          summary = ConversationOutputSchema.parse(JSON.parse(delegation.output)).summary;
+        } catch {
+          continue;
         }
+
+        this.run(
+          "UPDATE viber_delegations SET status='completed',result=?,error=NULL,updated_at=? WHERE id=?",
+          redact(summary).slice(0, delegationResultLength),
+          now(),
+          delegation.id,
+        );
       }
 
       this.run(

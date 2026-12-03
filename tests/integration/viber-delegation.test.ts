@@ -517,15 +517,13 @@ it("caps delegation fan-out for a single parent turn", async () => {
 });
 
 it("restores finished results and marks other unfinished delegations interrupted on restart", async () => {
-  provider.script = [delegate()];
+  provider.script = [delegate(), delegate({ task: "Check the changelog." })];
   await settled(send("Ask the Reviewer."));
-  const finished = detail().delegations[0];
+  const [finished, unreadable] = detail().delegations;
 
-  // The run completed, but the core stopped before the delegation recorded it.
-  engine.db.run(
-    "UPDATE viber_delegations SET status='running',result=NULL WHERE id=?",
-    finished.id,
-  );
+  // Both runs completed, but the core stopped before the delegations recorded them.
+  engine.db.run("UPDATE viber_delegations SET status='running',result=NULL");
+  engine.db.run("UPDATE utility_runs SET output='not json' WHERE id=?", unreadable.run_id);
 
   const id = randomUUID();
   const timestamp = new Date().toISOString();
@@ -578,6 +576,11 @@ it("restores finished results and marks other unfinished delegations interrupted
     error: null,
   });
 
+  expect(engine.delegations.store.get(unreadable.id)).toMatchObject({
+    status: "interrupted",
+    result: null,
+  });
+
   await workspaceRemoved(id);
-  expect(provider.children).toHaveLength(1);
+  expect(provider.children).toHaveLength(2);
 });
