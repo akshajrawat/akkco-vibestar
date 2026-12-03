@@ -620,9 +620,12 @@ export const runClaudeWorker = async (
           message.type === "system" &&
           message.subtype === "session_writes_lost" &&
           message.lost?.includes("transcript") &&
-          (!message.transcript_session_ids || message.transcript_session_ids.includes(sessionId))
+          (!message.transcript_session_ids || message.transcript_session_ids.includes(sessionId)) &&
+          !transcriptLost
         ) {
           transcriptLost = true;
+          // Reported before the result so Core sees it even when the turn fails.
+          emit({ type: "transcript_lost", session_id: sessionId });
         }
 
         observe(message);

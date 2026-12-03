@@ -638,6 +638,15 @@ export class AgentRunner {
                   );
                 }
               : undefined,
+          onTranscriptLost:
+            viberSession && provider.name === "claude"
+              ? (threadId) =>
+                  this.db.run(
+                    "UPDATE utility_runs SET execution=json_set(execution,'$.transcriptLost',?) WHERE id=?",
+                    threadId,
+                    id,
+                  )
+              : undefined,
           preload: awaitingContext
             ? {
                 instructions: "",

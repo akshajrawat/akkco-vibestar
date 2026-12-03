@@ -965,6 +965,37 @@ it("keeps the original prompt editable after a Claude resume fails", async () =>
   ).toBe(original.content);
 });
 
+it("asks for a new message without recovery actions after Claude loses its session", async () => {
+  const original = { ...stored.messages[0], status: "cancelled" };
+
+  const failed = {
+    ...original,
+    id: crypto.randomUUID(),
+    content: continueLabel,
+    status: "failed",
+    continue_message_id: original.id,
+  };
+
+  rpc.mockResolvedValue({ ...stored, claude_session_lost: true, messages: [original, failed] });
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+
+  const view = render(
+    <ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />,
+  );
+
+  expect((await screen.findByRole("alert")).textContent).toMatch(/send a new message/i);
+  expect(screen.queryByRole("button", { name: "Edit original prompt" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /continue where you left off/i })).toBeNull();
+
+  rpc.mockResolvedValue({
+    ...stored,
+    messages: [original, failed, { ...stored.messages[0], id: crypto.randomUUID() }],
+  });
+
+  view.rerender(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={1} />);
+  await waitFor(() => expect(screen.queryByText(/couldn’t save this session/i)).toBeNull());
+});
+
 it("shows Fable credits recovery in chat without a reset timer", () => {
   render(<RunError error={claudeFableCreditsMessage} />);
   expect(screen.getByText(/fable needs usage credits/i)).toBeTruthy();

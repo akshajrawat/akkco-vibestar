@@ -747,6 +747,10 @@ export class ClaudeProvider implements AgentProvider {
         accepted = true;
         request.preload?.onInjected?.(raw.session_id);
       }
+
+      if (raw.type === "transcript_lost" && typeof raw.session_id === "string") {
+        request.onTranscriptLost?.(raw.session_id);
+      }
     };
 
     return {

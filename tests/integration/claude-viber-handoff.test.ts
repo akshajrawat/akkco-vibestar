@@ -80,7 +80,15 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
         const creditsError = request.prompt.endsWith("Fable credit rejection");
         const fail = creditsError || (!recovery && request.prompt.includes("fail this turn"));
         const transcriptLost = request.prompt.endsWith("Simulate a lost Claude transcript");
-        if (fail) {
+        const failAfterLoss = request.prompt.endsWith("Fail after a lost Claude transcript");
+        if (failAfterLoss) {
+          frames.push(
+            { type: "accepted", session_id } as (typeof frames)[number],
+            { type: "transcript_lost", session_id } as (typeof frames)[number],
+          );
+        }
+
+        if (fail || failAfterLoss) {
           const observe = claudeEvents(
             (frame) => frames.push(frame as (typeof frames)[number]),
             request.runId,
@@ -162,7 +170,7 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
           } else {
             setInterval(() => {}, 1000);
           }
-        } else if (!${fail}) {
+        } else if (!${fail || failAfterLoss}) {
           console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
           console.log(JSON.stringify({
             type: "complete",
@@ -175,7 +183,7 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
         return {
           program: process.execPath,
           args: ["-e", code],
-          ...(provider === "claude" && request.preload?.onInjected
+          ...(provider === "claude" && (request.preload?.onInjected || failAfterLoss)
             ? {
                 inputProtocol: {
                   stdoutFormat: "jsonl" as const,
@@ -199,6 +207,10 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
                     const frame = JSON.parse(line);
                     if (frame.type === "accepted") {
                       request.preload?.onInjected?.(frame.session_id);
+                    }
+
+                    if (frame.type === "transcript_lost") {
+                      request.onTranscriptLost?.(frame.session_id);
                     }
                   },
                 },
@@ -422,6 +434,25 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     expect(requests.at(-1)?.conversation?.threadId).toBeUndefined();
     expect(requests.at(-1)?.prompt).toContain("Simulate a lost Claude transcript");
     expect((await detail()).session.threads.claude.thread_id).not.toBe(native);
+    const replacement = (await detail()).session.threads.claude.thread_id;
+
+    const failedSave = await send("Fail after a lost Claude transcript");
+    await status(failedSave).toBe("failed");
+    await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
+    const afterFailedSave = await detail();
+    expect(afterFailedSave.claude_session_lost).toBe(true);
+    expect(afterFailedSave.claude_can_continue).toBeUndefined();
+    expect(afterFailedSave.session.threads.claude).toBeUndefined();
+    const attemptsBeforeFresh = requests.length;
+
+    await completed(await send("Use the recovered context"));
+    expect(requests).toHaveLength(attemptsBeforeFresh + 1);
+    expect(requests.at(-1)?.conversation?.threadId).toBeUndefined();
+    expect(requests.at(-1)?.prompt).toContain("Simulate a lost Claude transcript");
+    expect(afterFailedSave.messages.some(({ id }) => id === failedSave)).toBe(true);
+    const afterFresh = await detail();
+    expect(afterFresh.claude_session_lost).toBeUndefined();
+    expect(afterFresh.session.threads.claude.thread_id).not.toBe(replacement);
 
     const held = await send("acknowledge after stop");
 

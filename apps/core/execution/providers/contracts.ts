@@ -158,6 +158,7 @@ export interface AgentRunRequest {
     suggest?: (value: unknown) => void;
   };
   onStoppedSession?: (threadId: string, usable: boolean) => void;
+  onTranscriptLost?: (threadId: string) => void;
   preload?: {
     instructions: string;
     context?: string;

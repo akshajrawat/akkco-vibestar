@@ -319,6 +319,7 @@ flowchart LR
     CLI --> Stop["Stop sends an immediate interrupt"]
     Stop -->|Native transcript confirmed| Continue["Continue in the same session"]
     Stop -->|Session unavailable| NewMessage["Send a new message · original prompt stays editable"]
+    CLI -->|Transcript not saved| Lost["Inline error · send a new message to start a fresh session in the same chat"]
     CLI -->|Fable Console credit error| Credits["Choose another model or open Claude Console Billing"]
     Probe --> Error["Installation or sandbox diagnostic"]
     Transcript[("Vibestar-owned Claude transcript")] --> Removal["Remove with Viber or Team"]

@@ -217,6 +217,7 @@ export interface ViberSessionDetail {
   messages: ViberMessage[];
   recovery_required: boolean;
   claude_can_continue?: boolean;
+  claude_session_lost?: true;
   queued?: boolean;
 }
 

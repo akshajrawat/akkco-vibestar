@@ -29,6 +29,11 @@ const plainSpan = new RegExp(
   "iy",
 );
 
+const atLineStart = (before: boolean, text: string) => {
+  const newline = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r"));
+  return (newline >= 0 || before) && /^[ \t-]*$/.test(text.slice(newline + 1));
+};
+
 export class StreamRedactor {
   private input = "";
 
@@ -41,6 +46,18 @@ export class StreamRedactor {
   private separated = false;
 
   private fieldSuffix = false;
+
+  // Older CLIs print a bare label and its value separated only by spaces or quotes.
+  // An unquoted value counts only when the label starts its line, keeping prose readable.
+  private bareLabel = false;
+
+  private lineLabel = false;
+
+  private spaced = false;
+
+  private lineStart = true;
+
+  private pendingAtLineStart = true;
 
   private cookieHeader = false;
 
@@ -83,6 +100,7 @@ export class StreamRedactor {
       this.mode = "separator";
       this.field = field;
       this.fieldSuffix = false;
+      this.bareLabel = false;
       this.separated = false;
       this.quote = "";
       return;
@@ -228,7 +246,9 @@ export class StreamRedactor {
       }
     }
 
-    if (this.mode === "separator" && !(this.fieldSuffix && /^[a-z0-9_.-]$/i.test(value))) {
+    if (this.mode === "separator" && this.fieldSuffix && /^[a-z0-9_.-]$/i.test(value)) {
+      this.bareLabel = false;
+    } else if (this.mode === "separator") {
       this.output += this.pending.map((unit) => unit.raw).join("");
       this.pending = [];
       this.fieldSuffix = false;
@@ -247,6 +267,11 @@ export class StreamRedactor {
           this.quote = raw;
         } else if (this.separated && /^[\r\n]$/.test(value)) {
           this.continuation = [];
+        } else if (this.bareLabel && /^[ \t]$/.test(value)) {
+          this.spaced = true;
+        } else if (this.bareLabel && this.spaced) {
+          this.separated = true;
+          this.quote = raw;
         }
 
         this.output += raw;
@@ -254,7 +279,8 @@ export class StreamRedactor {
         return;
       }
 
-      if (this.separated && (this.quote || !/^[\r\n,;}\]]$/.test(value))) {
+      const looseValue = this.bareLabel && this.lineLabel && this.spaced;
+      if ((this.separated || looseValue) && (this.quote || !/^[\r\n,;}\]]$/.test(value))) {
         this.output += "[REDACTED]";
         this.mode = "value";
         this.scheme = value;
@@ -264,6 +290,10 @@ export class StreamRedactor {
       }
 
       this.mode = "plain";
+    }
+
+    if (!this.pending.length) {
+      this.pendingAtLineStart = this.lineStart;
     }
 
     this.pending.push({ raw, value });
@@ -290,6 +320,9 @@ export class StreamRedactor {
         this.pending = [];
         this.field = text;
         this.previous = text.at(-1)!;
+        this.bareLabel = !insideWord;
+        this.lineLabel = this.pendingAtLineStart;
+        this.spaced = false;
         this.separated = false;
         this.fieldSuffix = true;
         this.quote = "";
@@ -305,6 +338,7 @@ export class StreamRedactor {
       this.output += unit.raw;
       if (unit.value) {
         this.previous = unit.value;
+        this.pendingAtLineStart = atLineStart(this.pendingAtLineStart, unit.value);
       }
     }
   };
@@ -321,6 +355,7 @@ export class StreamRedactor {
         if (ordinary) {
           this.output += ordinary;
           this.previous = ordinary.at(-1)!;
+          this.lineStart = atLineStart(this.lineStart, ordinary);
           offset = plainSpan.lastIndex;
           continue;
         }
@@ -367,7 +402,9 @@ export class StreamRedactor {
 
         const escaped = remaining.slice(0, length);
         if (/^\\u[\da-f]{4}$/i.test(escaped) || /^\\x[\da-f]{2}$/i.test(escaped)) {
-          this.consume(escaped, String.fromCharCode(parseInt(escaped.slice(2), 16)));
+          const decoded = String.fromCharCode(parseInt(escaped.slice(2), 16));
+          this.consume(escaped, decoded);
+          this.lineStart = atLineStart(this.lineStart, decoded);
           offset += length;
           continue;
         }
@@ -377,6 +414,7 @@ export class StreamRedactor {
             ({ n: "\n", r: "\r", t: "\t" } as Record<string, string>)[escaped[1]] || escaped[1];
 
           this.consume(escaped, value);
+          this.lineStart = atLineStart(this.lineStart, value);
           offset += 2;
           continue;
         }
@@ -390,6 +428,7 @@ export class StreamRedactor {
 
       const value = String.fromCodePoint(point);
       this.consume(value, value);
+      this.lineStart = atLineStart(this.lineStart, value);
       offset += value.length;
     }
 

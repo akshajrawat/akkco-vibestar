@@ -256,6 +256,53 @@ it.each([
   },
 );
 
+it("reports a lost transcript to Core even when the turn also fails", async () => {
+  await withClaudeFixture(
+    `console.log(JSON.stringify({ type: "system", subtype: "session_writes_lost", lost: ["transcript"], session_id }));
+    console.log(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, session_id }));
+    process.exitCode = 1;`,
+    async (running, emit) => {
+      await expect(running).rejects.toThrow();
+      const events = emit.mock.calls.map(([event]) => event);
+      const lost = events.find((event) => event.type === "transcript_lost");
+      expect(lost).toEqual({ type: "transcript_lost", session_id: expect.any(String) });
+      expect(events.indexOf(lost)).toBeLessThan(events.findIndex(({ type }) => type === "failure"));
+    },
+  );
+
+  const home = await mkdtemp(join(tmpdir(), "vibestar-claude-transcript-"));
+  try {
+    vi.stubEnv("HOME", home);
+    await saveClaudeApiKey("sk-ant-api03-fixture-test-key");
+    const onTranscriptLost = vi.fn();
+
+    const invocation = await new ClaudeProvider().invocation({
+      runId: "test",
+      cwd: "/isolated",
+      stage: 0,
+      access: "read-only",
+      config: { model: "claude-sonnet-5-5", effort: "high", timeout_secs: 10 },
+      prompt: "Test",
+      schemaPath: "",
+      schema: {},
+      conversation: { threadId: turn.resume },
+      onTranscriptLost,
+    });
+
+    invocation.inputProtocol.receive(JSON.stringify({ type: "failure", message: "Failed" }));
+    expect(onTranscriptLost).not.toHaveBeenCalled();
+
+    invocation.inputProtocol.receive(
+      JSON.stringify({ type: "transcript_lost", session_id: turn.resume }),
+    );
+
+    expect(onTranscriptLost).toHaveBeenCalledWith(turn.resume);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it("reports other structured startup failures without trying to resume", async () => {
   await withClaudeFixture(
     `console.log(JSON.stringify({

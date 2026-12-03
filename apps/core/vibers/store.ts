@@ -509,6 +509,9 @@ export class ViberSessionStore {
       ...(stoppedClaude
         ? { claude_can_continue: this.claudeTurnCanContinue(session, latest) }
         : {}),
+      ...(latest?.status === "failed" && latest.transcript_lost
+        ? { claude_session_lost: true as const }
+        : {}),
       messages: this.db
         .all(
           "SELECT *,json_extract(configuration,'$.continue_message_id') AS continue_message_id,CASE WHEN timeline_kind IS NOT NULL THEN 1 END AS local_schedule FROM viber_messages WHERE session_id=? ORDER BY rowid",
@@ -736,10 +739,12 @@ export class ViberSessionStore {
       conversation_id: string | null;
       provider: string | null;
       stopped_session: string | null;
+      transcript_lost: string | null;
     }>(
       `SELECT m.id,m.status,m.content,m.configuration,r.conversation_id,
          r.provider,
-         json_extract(r.execution,'$.stoppedSession') AS stopped_session
+         json_extract(r.execution,'$.stoppedSession') AS stopped_session,
+         json_extract(r.execution,'$.transcriptLost') AS transcript_lost
        FROM viber_messages m LEFT JOIN utility_runs r ON r.id=m.run_id
        WHERE m.session_id=? AND m.role='user' AND m.timeline_kind IS NULL ORDER BY m.rowid DESC LIMIT 1`,
       sessionId,
@@ -1374,8 +1379,15 @@ export class ViberSessionStore {
     error?: string,
   ) =>
     this.db.transaction(() => {
-      const row = this.db.all<{ session_id: string; run_id: string | null; effects: string }>(
-        "SELECT session_id,run_id,effects FROM viber_messages WHERE id=? AND status='pending'",
+      const row = this.db.all<{
+        session_id: string;
+        run_id: string | null;
+        effects: string;
+        transcript_lost: string | null;
+      }>(
+        `SELECT m.session_id,m.run_id,m.effects,json_extract(r.execution,'$.transcriptLost') AS transcript_lost
+         FROM viber_messages m LEFT JOIN utility_runs r ON r.id=m.run_id
+         WHERE m.id=? AND m.status='pending'`,
         messageId,
       )[0];
 
@@ -1409,7 +1421,9 @@ export class ViberSessionStore {
 
       this.db.run("UPDATE viber_sessions SET updated_at=? WHERE id=?", now(), row.session_id);
 
-      if (status === "completed" || row.effects !== "none") {
+      // Claude reported that this native session was not saved; it cannot be resumed.
+      const lostThread = status === "failed" ? row.transcript_lost : null;
+      if (status === "completed" || row.effects !== "none" || lostThread) {
         const nextStatus = status === "completed" ? "ready" : "uncertain";
 
         const owner = this.db.all<{ profile_id: string }>(
@@ -1418,6 +1432,23 @@ export class ViberSessionStore {
         )[0]!;
 
         const session = this.session(row.session_id, owner.profile_id);
+        if (lostThread && session.threads.claude?.thread_id === lostThread) {
+          const threads = { ...session.threads };
+          delete threads.claude;
+
+          this.saveThreads(
+            row.session_id,
+            session.thread?.provider === "claude" ? null : session.thread,
+            threads,
+          );
+
+          return;
+        }
+
+        if (lostThread && row.effects === "none") {
+          return;
+        }
+
         if (session.thread) {
           if (response?.transcriptLost) {
             const threads = { ...session.threads };
