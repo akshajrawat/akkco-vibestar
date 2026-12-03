@@ -654,7 +654,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             input.request_id,
             signal.aborted ? (this.state.closed ? "interrupted" : "cancelled") : "failed",
             undefined,
-            String(error),
+            signal.aborted ? undefined : String(error),
           );
         } finally {
           this.host.changed();

@@ -496,9 +496,19 @@ export class ViberSessionStore {
   detail = (sessionId: string, profileId: string): ViberSessionDetail => {
     const session = this.session(sessionId, profileId);
 
+    const latest = this.lastUserTurn(sessionId);
+
+    const stoppedClaude =
+      latest &&
+      ["cancelled", "interrupted"].includes(latest.status) &&
+      this.turnProvider(session, latest) === "claude";
+
     return {
       session,
       recovery_required: this.requiresRecovery(sessionId, profileId),
+      ...(stoppedClaude
+        ? { claude_can_continue: this.claudeTurnCanContinue(session, latest) }
+        : {}),
       messages: this.db
         .all(
           "SELECT *,json_extract(configuration,'$.continue_message_id') AS continue_message_id,CASE WHEN timeline_kind IS NOT NULL THEN 1 END AS local_schedule FROM viber_messages WHERE session_id=? ORDER BY rowid",
@@ -717,18 +727,45 @@ export class ViberSessionStore {
     return history.slice(start);
   };
 
-  private stoppedTurn = (session: ViberSession, messageId: string) => {
-    const previous = this.db.all<{
+  private lastUserTurn = (sessionId: string) =>
+    this.db.all<{
       id: string;
       status: string;
       content: string;
       configuration: string | null;
       conversation_id: string | null;
-      run_provider: string | null;
+      provider: string | null;
+      stopped_session: string | null;
     }>(
-      "SELECT m.id,m.status,m.content,m.configuration,r.conversation_id,r.provider AS run_provider FROM viber_messages m LEFT JOIN utility_runs r ON r.id=m.run_id WHERE m.session_id=? AND m.role='user' AND m.timeline_kind IS NULL ORDER BY m.rowid DESC LIMIT 1",
-      session.id,
+      `SELECT m.id,m.status,m.content,m.configuration,r.conversation_id,
+         r.provider,
+         json_extract(r.execution,'$.stoppedSession') AS stopped_session
+       FROM viber_messages m LEFT JOIN utility_runs r ON r.id=m.run_id
+       WHERE m.session_id=? AND m.role='user' AND m.timeline_kind IS NULL ORDER BY m.rowid DESC LIMIT 1`,
+      sessionId,
     )[0];
+
+  private turnProvider = (
+    session: ViberSession,
+    turn: NonNullable<ReturnType<ViberSessionStore["lastUserTurn"]>>,
+    capturedProvider?: AgentExecution["provider"],
+  ) =>
+    capturedProvider ??
+    (turn.provider && providerIds.includes(turn.provider as never)
+      ? (turn.provider as (typeof providerIds)[number])
+      : (session.thread?.provider ?? session.selection.provider));
+
+  private claudeTurnCanContinue = (
+    session: ViberSession,
+    turn: NonNullable<ReturnType<ViberSessionStore["lastUserTurn"]>>,
+  ) =>
+    !!turn.stopped_session &&
+    ["cancelled", "interrupted"].includes(turn.status) &&
+    turn.conversation_id === turn.stopped_session &&
+    session.threads.claude?.thread_id === turn.stopped_session;
+
+  private stoppedTurn = (session: ViberSession, messageId: string) => {
+    const previous = this.lastUserTurn(session.id);
 
     if (previous?.id !== messageId || !["cancelled", "interrupted"].includes(previous.status)) {
       throw new AdeError(
@@ -741,13 +778,18 @@ export class ViberSessionStore {
       ? this.db.viberSnapshots.read(previous.configuration, session.id, messageId)
       : null;
 
+    const provider = this.turnProvider(session, previous, snapshot?.execution.provider);
+
+    if (provider === "claude" && !this.claudeTurnCanContinue(session, previous)) {
+      throw new AdeError(
+        "recovery",
+        "The Claude session is unavailable. Send a new message to continue.",
+      );
+    }
+
     return {
       originalPrompt: snapshot?.originalPrompt ?? snapshot?.request.content ?? previous.content,
-      provider:
-        snapshot?.execution.provider ??
-        (previous.run_provider && providerIds.includes(previous.run_provider as never)
-          ? (previous.run_provider as (typeof providerIds)[number])
-          : (session.thread?.provider ?? session.selection.provider)),
+      provider,
       threadId: previous.conversation_id,
       referenceOnly: snapshot?.referenceOnly,
     };
@@ -778,6 +820,13 @@ export class ViberSessionStore {
   continuationPreparation = (input: ContinuationSelection, replaceThread = false) => {
     const session = this.writableSession(input.session_id, input.profile_id);
     const stopped = this.stoppedTurn(session, input.continue_message_id);
+    if (stopped.provider === "claude" && input.selection.provider !== "claude") {
+      throw new AdeError(
+        "recovery",
+        "Send a new message to switch providers after stopping Claude.",
+      );
+    }
+
     if (stopped.provider === input.selection.provider) {
       return null;
     }
@@ -902,6 +951,15 @@ export class ViberSessionStore {
 
       const targetProvider = execution.provider;
       const candidateThread = this.compatibleThread(session, execution, profile.instructions);
+      if (
+        interrupted?.provider === "claude" &&
+        (targetProvider !== "claude" || candidateThread?.thread_id !== interrupted.threadId)
+      ) {
+        throw new AdeError(
+          "recovery",
+          "The Claude session is unavailable. Send a new message to continue.",
+        );
+      }
 
       if (targetProvider === "claude" && input.new_thread) {
         throw new AdeError("context", "Send /clear to start a fresh Claude session.");
@@ -1193,6 +1251,26 @@ export class ViberSessionStore {
           : undefined,
         historyRowid: history.at(-1)?.rowid,
       };
+    });
+
+  forgetClaudeThread = (sessionId: string, threadId: string) =>
+    this.db.transaction(() => {
+      const owner = this.db.all<{ profile_id: string }>(
+        "SELECT profile_id FROM viber_sessions WHERE id=?",
+        sessionId,
+      )[0];
+
+      const session = this.session(sessionId, owner.profile_id);
+      if (session.threads.claude?.thread_id === threadId) {
+        const threads = { ...session.threads };
+        delete threads.claude;
+
+        this.saveThreads(
+          sessionId,
+          session.thread?.provider === "claude" ? null : session.thread,
+          threads,
+        );
+      }
     });
 
   assertThread = (sessionId: string, provider: AgentExecution["provider"], threadId: string) => {

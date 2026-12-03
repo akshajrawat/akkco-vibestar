@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, screen, dialog } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, screen, dialog, shell } from "electron";
 import { mkdir, writeFile, cp, access } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -9,6 +9,7 @@ import { z } from "zod";
 import { CoreBridge, readDesktopConfig, saveDesktopConfig } from "./bridge";
 import { configureWindowControls } from "./window-controls";
 import { AdeError } from "../core/domain";
+import { claudeUsageSettingsUrl } from "../core/execution/providers/contracts";
 
 const exec = promisify(execFile);
 const isWslg = process.platform === "linux" && !!process.env.WSL_DISTRO_NAME;
@@ -334,7 +335,17 @@ const main = async () => {
   ipcMain.handle("window:drag-end", (event) => windowControls(event).dragEnd());
 
   window.setMenu(null);
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (url === claudeUsageSettingsUrl) {
+      void shell.openExternal(url).catch((error) => {
+        console.error("Could not open Claude usage settings.", error);
+      });
+    }
+
+    return { action: "deny" };
+  });
+
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
   if (process.env.VIBESTAR_DEV_URL && !app.isPackaged) {

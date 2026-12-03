@@ -10,8 +10,14 @@ import { AdeError } from "../../domain";
 import { sharedFilesMount } from "../../computers/contracts";
 import { StreamRedactor } from "../output/stream-redactor";
 import { inside } from "../../workspace/paths";
-import { claudeConfig, claudeLoginInstructions, type ClaudeTurn } from "./claude";
-import { object } from "./contracts";
+import {
+  claudeApiKeyInstructions,
+  claudeConfig,
+  claudeLoginInstructions,
+  isValidClaudeApiKey,
+  type ClaudeTurn,
+} from "./claude";
+import { claudeFableCreditsMessage, object } from "./contracts";
 import { OutputBudget } from "../output/bounded-output";
 
 const write = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
@@ -214,6 +220,7 @@ type ClaudeMessage = {
       type: "system";
       subtype: string;
       model?: string;
+      apiKeySource?: string;
       lost?: string[];
       transcript_session_ids?: string[];
     }
@@ -226,6 +233,7 @@ type ClaudeMessage = {
       is_error?: boolean;
       startup_failure_reason?: string;
       result?: string;
+      errors?: string[];
       structured_output?: unknown;
       usage?: {
         input_tokens: number;
@@ -236,11 +244,18 @@ type ClaudeMessage = {
     }
 );
 
-export const claudeEvents = (emit: (value: unknown) => void, promptId: string) => {
+const isFableCreditsError = (text: string) =>
+  /(?:usage|extra) credits?|extra usage/i.test(text) &&
+  /requir|enable|insufficien|not enough|out of|needs?|top up|exhaust|balance|deplet|spend limit|disabled/i.test(
+    text,
+  );
+
+export const claudeEvents = (emit: (value: unknown) => void, promptId: string, model = "") => {
   let answerId = "";
   let streamed = false;
   let accepted = false;
   let assistantError: string | undefined;
+  let assistantCreditError = false;
   const structuredCalls = new Set<string>();
   let redactor = new StreamRedactor();
 
@@ -289,6 +304,11 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
     if (message.type === "assistant" && !message.parent_tool_use_id) {
       assistantError = message.error;
       if (assistantError) {
+        assistantCreditError ||=
+          message.message?.content?.some(
+            (block) => block.type === "text" && isFableCreditsError(block.text),
+          ) ?? false;
+
         return;
       }
 
@@ -338,10 +358,18 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
       };
 
       if (message.subtype !== "success" || message.is_error || assistantError) {
+        const creditsError =
+          /^(?:claude-)?fable(?:-|$)/i.test(model) &&
+          (assistantCreditError ||
+            [message.result, ...(message.errors ?? [])].some(
+              (detail) => typeof detail === "string" && isFableCreditsError(detail),
+            ));
+
         emit({
           type: "failure",
-          message:
-            assistantError === "authentication_failed"
+          message: creditsError
+            ? claudeFableCreditsMessage
+            : assistantError === "authentication_failed"
               ? claudeLoginInstructions
               : `Claude Code reported ${assistantError ?? message.subtype}.`,
           usage: tokens,
@@ -403,9 +431,28 @@ export const runClaudeWorker = async (
     }
 
     const turn: ClaudeTurn = JSON.parse(first.value);
+    if (!isValidClaudeApiKey(turn.apiKey)) {
+      throw new AdeError("authentication", claudeApiKeyInstructions);
+    }
+
+    const cancellation = new AbortController();
+
+    void reader
+      .next()
+      .then(({ done, value }) => {
+        if (done || JSON.parse(value).kind === "cancel") {
+          cancellation.abort();
+        }
+      })
+      .catch(() => cancellation.abort());
+
     const cwd = await realpath(process.cwd());
 
     const transcript = turn.resume ? await findClaudeTranscript(configDir, turn.resume) : undefined;
+
+    if (cancellation.signal.aborted) {
+      return;
+    }
 
     if (turn.resume && !transcript) {
       emit({ type: "resume_missing" });
@@ -422,6 +469,7 @@ export const runClaudeWorker = async (
         HOME: configDir,
         LANG: process.env.LANG,
         CLAUDE_CONFIG_DIR: configDir,
+        ANTHROPIC_API_KEY: turn.apiKey,
         CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1",
         DISABLE_NONESSENTIAL_TRAFFIC: "1",
       },
@@ -454,30 +502,24 @@ export const runClaudeWorker = async (
       }) + "\n",
     );
 
-    let cancelled = false;
-
-    void reader
-      .next()
-      .then(({ done, value }) => {
-        if (done || JSON.parse(value).kind === "cancel") {
-          cancelled = true;
-          child.kill("SIGINT");
-        }
-      })
-      .catch(() => child.kill());
+    cancellation.signal.addEventListener("abort", () => child.kill("SIGINT"), { once: true });
 
     let completion: unknown;
     let accepted = false;
 
-    const observe = claudeEvents((value) => {
-      const type = object(value).type;
-      if (type === "complete") {
-        completion = value;
-      } else {
-        accepted ||= type === "accepted";
-        emit(value);
-      }
-    }, promptId);
+    const observe = claudeEvents(
+      (value) => {
+        const type = object(value).type;
+        if (type === "complete") {
+          completion = value;
+        } else {
+          accepted ||= type === "accepted";
+          emit(value);
+        }
+      },
+      promptId,
+      turn.model,
+    );
 
     const budget = new OutputBudget();
     let outputError: unknown;
@@ -531,6 +573,18 @@ export const runClaudeWorker = async (
 
         if (
           message.type === "system" &&
+          message.subtype === "init" &&
+          typeof message.apiKeySource === "string" &&
+          message.apiKeySource !== "ANTHROPIC_API_KEY"
+        ) {
+          throw new AdeError(
+            "authentication",
+            "Claude Code did not authenticate with the configured API key.",
+          );
+        }
+
+        if (
+          message.type === "system" &&
           message.subtype === "session_writes_lost" &&
           message.lost?.includes("transcript") &&
           (!message.transcript_session_ids || message.transcript_session_ids.includes(sessionId))
@@ -543,6 +597,7 @@ export const runClaudeWorker = async (
       }
 
       const [code] = await closed;
+      const cancelled = cancellation.signal.aborted;
       if (outputError) {
         throw outputError;
       }
@@ -554,6 +609,11 @@ export const runClaudeWorker = async (
 
       if (!cancelled && (code !== 0 || !resulted)) {
         throw startupError ?? new Error("Claude Code did not finish the turn.");
+      }
+
+      if (cancelled && (accepted || (turn.resume && transcriptLost))) {
+        const usable = !transcriptLost && !!(await findClaudeTranscript(configDir, sessionId));
+        emit({ type: "stopped_session", session_id: sessionId, usable });
       }
 
       if (!cancelled && completion) {

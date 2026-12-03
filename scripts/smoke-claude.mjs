@@ -66,7 +66,8 @@ const call = async (method, params = {}) => {
 try {
   const providers = await call("providers.detect");
   const claude = providers.find((provider) => provider.provider === "claude");
-  assert.ok(claude?.connected, claude?.error ?? "Claude Code provider unavailable.");
+  assert.equal(claude?.claudeAuth?.mode, "api_key", "Select Claude API key to run the live smoke.");
+  assert.ok(claude.connected, claude.error ?? "Claude Code provider unavailable.");
   const model = claude.models.find((entry) => entry.id === "claude-haiku-5-5");
   assert.ok(model, "The Claude picker did not offer the pinned Haiku 5.5 model.");
   const selection = { provider: "claude", model: model.id, effort: "low" };

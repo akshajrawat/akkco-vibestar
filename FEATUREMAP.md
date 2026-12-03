@@ -120,10 +120,7 @@ sequenceDiagram
         end
     end
     User->>Chat: Continue where you left off
-    opt Previous turn may have changed files or run commands
-        Chat-->>User: Show activity and request acknowledgment
-        User->>Chat: Acknowledge the possible effects
-    end
+    Note over Chat: Send and Continue act on the click · prior activity stays in the timeline
     alt Provider confirms the saved thread
         Chat->>Provider: Send only Continue where you left off to the saved or prepared thread
         Provider-->>Chat: Reply
@@ -313,10 +310,16 @@ flowchart LR
 ```mermaid
 flowchart LR
     Providers["Providers"] --> Probe["Detect Claude Code version in sandbox"]
-    Probe --> Auth["Native Claude Code sign-in"]
-    Auth --> Picker["Choose a Claude model · top four first, Show more for the rest"]
+    Probe --> API["Claude API key"]
+    Probe --> Subscription["Claude Code subscription · native browser sign-in and status"]
+    Subscription --> Gate["Vibestar dispatch requires Anthropic approval"]
+    API --> Picker["Choose a Claude model · top four first, Show more for the rest"]
     Picker --> CLI["Stream Viber turns through the installed CLI"]
     CLI --> Transcript
+    CLI --> Stop["Stop sends an immediate interrupt"]
+    Stop -->|Native transcript confirmed| Continue["Continue in the same session"]
+    Stop -->|Session unavailable| NewMessage["Send a new message · original prompt stays editable"]
+    CLI -->|Fable usage credits error| Credits["Choose another model or manage usage credits"]
     Probe --> Error["Installation or sandbox diagnostic"]
     Transcript[("Vibestar-owned Claude transcript")] --> Removal["Remove with Viber or Team"]
     Clear["/clear"] --> Session["Start a fresh session"]

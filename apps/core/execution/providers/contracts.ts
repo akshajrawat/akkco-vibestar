@@ -4,6 +4,11 @@ import type { NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
+export const claudeUsageSettingsUrl = "https://claude.ai/settings/usage";
+
+export const claudeFableCreditsMessage =
+  "Claude reported that Fable requires usage credits or that your available usage credits are insufficient.";
+
 export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
 
 export const providerCapability = {
@@ -53,12 +58,33 @@ export const VerificationCheckSchema = z
   })
   .strict();
 
+export type ClaudeAuthMode = "api_key" | "subscription";
+
+export interface ClaudeNativeAuthStatus {
+  loggedIn: boolean;
+  authMethod?: string;
+  apiProvider?: string;
+  planTier?: string;
+  subscriptionType?: string;
+  email?: string;
+  orgName?: string;
+  loginExpiresAt?: string | null;
+  error?: string | null;
+}
+
+export interface ClaudeAuthState {
+  mode: ClaudeAuthMode;
+  apiKeyConfigured: boolean;
+  subscription?: ClaudeNativeAuthStatus;
+}
+
 export interface ProviderDetection {
   provider: string;
   installed: boolean;
   version: string;
   connected: boolean;
   accountLabel?: string;
+  claudeAuth?: ClaudeAuthState;
   subscriptionLimits?: {
     reportedAt: string;
     planType?: string;
@@ -123,6 +149,7 @@ export interface AgentRunRequest {
   viberMemory?: {
     suggest?: (value: unknown) => void;
   };
+  onStoppedSession?: (threadId: string, usable: boolean) => void;
   preload?: {
     instructions: string;
     context?: string;

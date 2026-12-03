@@ -19,8 +19,15 @@ const fields = [
   "set-cookie",
 ];
 
+export const credentialKey = new RegExp(fields.join("|"), "i");
+
 const tokens = ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "ya29."];
 const prefixes = [...fields, ...tokens];
+
+const plainSpan = new RegExp(
+  String.raw`[^\x1b\\\uD800-\uDBFF${[...new Set(prefixes.map((prefix) => prefix[0]))].join("")}]+`,
+  "iy",
+);
 
 export class StreamRedactor {
   private input = "";
@@ -32,6 +39,10 @@ export class StreamRedactor {
   private field = "";
 
   private separated = false;
+
+  private fieldSuffix = false;
+
+  private cookieHeader = false;
 
   private quote = "";
 
@@ -81,12 +92,12 @@ export class StreamRedactor {
     }
 
     if (this.mode === "value") {
-      if (this.afterScheme && /^[ \t]$/.test(value)) {
+      if (this.afterScheme && /^[ \t\r\n]$/.test(value)) {
         return;
       }
 
       this.afterScheme = false;
-      const cookie = this.field === "cookie" || this.field === "set-cookie";
+      const cookie = this.cookieHeader;
       if (
         this.quote
           ? raw === this.quote
@@ -95,7 +106,7 @@ export class StreamRedactor {
         if (
           this.field.endsWith("authorization") &&
           this.firstWord &&
-          /^[ \t]$/.test(value) &&
+          /^[ \t\r\n]$/.test(value) &&
           /^(bearer|basic|token|digest)$/i.test(this.scheme)
         ) {
           this.firstWord = false;
@@ -104,6 +115,9 @@ export class StreamRedactor {
         }
 
         this.mode = "plain";
+        if (value === "]" && this.scheme === "[REDACTED") {
+          return;
+        }
       } else {
         if (this.scheme.length < 16) {
           this.scheme += value;
@@ -114,10 +128,23 @@ export class StreamRedactor {
     }
 
     if (this.mode === "separator") {
-      if (this.quote ? raw === this.quote : /^[ \t"':=]$/.test(value)) {
+      if (this.fieldSuffix && /^[a-z0-9_.-]$/i.test(value)) {
+        this.output += raw;
+        this.previous = value;
+        return;
+      }
+
+      this.fieldSuffix = false;
+      const whitespace = this.separated ? /^[ \t\r\n]$/ : /^[ \t]$/;
+      if (this.quote ? raw === this.quote : whitespace.test(value) || /^["':=]$/.test(value)) {
         if (this.quote) {
           this.mode = "plain";
         } else if (value === ":" || value === "=") {
+          if (!this.separated) {
+            this.cookieHeader =
+              value === ":" && (this.field === "cookie" || this.field === "set-cookie");
+          }
+
           this.separated = true;
         } else if (this.separated && (value === '"' || value === "'")) {
           this.quote = raw;
@@ -147,7 +174,7 @@ export class StreamRedactor {
         .join("")
         .toLowerCase();
 
-      const candidates = /[a-z0-9_]/i.test(this.previous) ? [] : prefixes;
+      const candidates = /[a-z0-9_]/i.test(this.previous) ? fields : prefixes;
       if (candidates.includes(text) && tokens.includes(text)) {
         this.output += "[REDACTED]";
         this.pending = [];
@@ -161,6 +188,7 @@ export class StreamRedactor {
         this.field = text;
         this.previous = text.at(-1)!;
         this.separated = false;
+        this.fieldSuffix = true;
         this.quote = "";
         this.mode = "separator";
         return;
@@ -184,6 +212,17 @@ export class StreamRedactor {
     this.output = "";
     let offset = 0;
     while (offset < text.length) {
+      if (this.mode === "plain" && !this.pending.length && !this.osc) {
+        plainSpan.lastIndex = offset;
+        const ordinary = plainSpan.exec(text)?.[0];
+        if (ordinary) {
+          this.output += ordinary;
+          this.previous = ordinary.at(-1)!;
+          offset = plainSpan.lastIndex;
+          continue;
+        }
+      }
+
       const remaining = text.slice(offset);
       if (this.osc || remaining.startsWith("\x1b]")) {
         const end = remaining.search(/\x07|\x1b\\/);

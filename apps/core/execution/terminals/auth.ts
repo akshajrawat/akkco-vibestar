@@ -5,7 +5,7 @@ import { spawn, type IPty } from "node-pty";
 import { AdeError, type CoreEvent } from "../../domain";
 import { cleanEnvironment, terminateGroup } from "../runtime/process";
 import { StreamRedactor } from "../output/stream-redactor";
-import { claudeLoginDirectory } from "../providers/claude";
+import { claudeLoginDirectory, readClaudeAuthMode } from "../providers/claude";
 import { OutputBudget } from "../output/bounded-output";
 
 export class AuthSessions {
@@ -36,6 +36,13 @@ export class AuthSessions {
 
     const env = cleanEnvironment();
     if (program === "claude") {
+      if ((await readClaudeAuthMode()) !== "subscription") {
+        throw new AdeError(
+          "invalid_state",
+          "Switch Claude authentication to Claude Code subscription before starting native CLI sign-in.",
+        );
+      }
+
       env.CLAUDE_CONFIG_DIR = await claudeLoginDirectory(true);
     }
 

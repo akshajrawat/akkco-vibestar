@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 
 import { AdeError } from "../../domain";
-import { StreamRedactor } from "../output/stream-redactor";
+import { credentialKey, StreamRedactor } from "../output/stream-redactor";
 import { OutputBudget } from "../output/bounded-output";
 
 export interface ProcessInputProtocol {
@@ -46,28 +46,9 @@ interface ProcessOutput {
   stderr_truncated?: boolean;
 }
 
-const credentialField =
-  "(?:(?:proxy-)?authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|oauth[_-]?token|cookie|set-cookie)";
-
-const credentialKey = new RegExp(`^${credentialField}$`, "i");
-
-const quotedCredential = new RegExp(
-  String.raw`(\b${credentialField}["']?\s*[:=]\s*)("(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*')`,
-  "gi",
-);
-
-const credentials = new RegExp(
-  String.raw`(\b${credentialField}["']?[ \t]*[:=][\\ \t]*(?:(?:bearer|basic|token|digest)[\\\s]+)?)[^\s"',;}]+|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9_.-]+)`,
-  "gi",
-);
-
 export const redact = (text: string) => {
-  if (text.includes("\x1b") || /\\u[\da-f]{4}/i.test(text)) {
-    const redactor = new StreamRedactor();
-    return redactor.push(text) + redactor.finish(true);
-  }
-
-  return text.replace(credentials, "$1[REDACTED]");
+  const redactor = new StreamRedactor();
+  return redactor.push(text) + redactor.finish(true);
 };
 
 const redactJsonLine = (line: string) => {
@@ -80,14 +61,7 @@ const redactJsonLine = (line: string) => {
 
   const sanitize = (value: unknown, structured = false, sensitive = false): unknown => {
     if (typeof value === "string") {
-      return sensitive
-        ? "[REDACTED]"
-        : redact(
-            value.replace(quotedCredential, (_match, prefix: string, quoted: string) => {
-              const quote = quoted[0];
-              return `${prefix}${quote}[REDACTED]${quote}`;
-            }),
-          );
+      return sensitive ? "[REDACTED]" : redact(value);
     }
 
     if (Array.isArray(value)) {
@@ -247,9 +221,14 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
     const send = (message: unknown) => child.stdin.write(JSON.stringify(message) + "\n");
     const jsonStdout = r.inputProtocol?.stdoutFormat === "jsonl";
 
+    const plainRedactors = {
+      stdout: jsonStdout ? undefined : new StreamRedactor(),
+      stderr: new StreamRedactor(),
+    };
+
     const line = (stream: "stdout" | "stderr", value: string) => {
       try {
-        const safe = stream === "stdout" && jsonStdout ? redactJsonLine(value) : redact(value);
+        const safe = stream === "stdout" && jsonStdout ? redactJsonLine(value) : value;
         if (!aborted) {
           if (stream === "stdout") {
             r.inputProtocol?.validate?.(safe);
@@ -333,7 +312,7 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
         return;
       }
 
-      buffers[stream] += text;
+      buffers[stream] += plainRedactors[stream]?.push(text) ?? text;
       if (buffers[stream].length > 2 * 1024 * 1024) {
         aborted ||= new AdeError("output_limit", "Provider emitted a line larger than 2 MiB");
         if (child.pid) {
@@ -499,7 +478,8 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
           );
         }
 
-        buffers[stream] += remaining;
+        const redactor = plainRedactors[stream];
+        buffers[stream] += redactor ? redactor.push(remaining) + redactor.finish(true) : remaining;
         if (stream === "stdout") {
           stdout += remaining;
         } else {

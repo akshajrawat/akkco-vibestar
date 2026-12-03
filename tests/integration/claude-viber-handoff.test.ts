@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
-import type { CoreEvent } from "../../apps/core/domain";
+import { AdeError, type CoreEvent } from "../../apps/core/domain";
 import { sharedCommandUrl, sharedServicesMount } from "../../apps/core/computers/contracts";
 import { ClaudeProvider } from "../../apps/core/execution/providers/claude";
 import { claudeEvents } from "../../apps/core/execution/providers/claude-worker";
@@ -25,12 +25,20 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
   const root = await mkdtemp(join(tmpdir(), "vibestar-claude-handoff-"));
   const requests: AgentRunRequest[] = [];
   const adapter = new ClaudeProvider();
+  let rejectClaudeResume = false;
 
   const openEngine = () =>
     createFixtureEngine(root, (_stage, provider = "codex") => ({
       ...adapter,
       name: provider,
-      detect: async () => ({ ...(await detectFixtureProvider()), provider }),
+      detect: async () => {
+        const detection = await detectFixtureProvider();
+        return {
+          ...detection,
+          provider,
+          models: [...detection.models, { id: "claude-fable-5-2", supportedEfforts: ["high"] }],
+        };
+      },
       invocation: (request) => {
         requests.push(request);
         const session_id = request.conversation?.threadId ?? request.runId;
@@ -67,19 +75,32 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
 
         const recovery = request.prompt.includes('"content": "Use the recovered context"');
         const edit = !recovery && request.prompt.includes("apply edit and stop");
-        const hold = edit || request.prompt.endsWith("hold this turn");
-        const fail = !recovery && request.prompt.includes("fail this turn");
+        const lateAck = request.prompt.endsWith("acknowledge after stop");
+        const hold = edit || lateAck || request.prompt.endsWith("hold this turn");
+        const creditsError = request.prompt.endsWith("Fable credit rejection");
+        const fail = creditsError || (!recovery && request.prompt.includes("fail this turn"));
         const transcriptLost = request.prompt.endsWith("Simulate a lost Claude transcript");
         if (fail) {
           const observe = claudeEvents(
             (frame) => frames.push(frame as (typeof frames)[number]),
             request.runId,
+            request.config.model,
           );
+
+          if (creditsError) {
+            observe({
+              type: "user",
+              session_id,
+              uuid: request.runId,
+              message: { content: request.prompt },
+            });
+          }
 
           observe({
             type: "result",
             subtype: "error_max_structured_output_retries",
             is_error: true,
+            ...(creditsError ? { errors: ["Fable requires usage credits"] } : {}),
             session_id,
             usage: {
               input_tokens: 2,
@@ -97,11 +118,29 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
             : "") +
           " && cat || exit\nprintf 'edited once\\n' >> claude-stop.txt\nexit 7";
 
+        const rejectResume =
+          provider === "claude" && rejectClaudeResume && !!request.conversation?.threadId;
+
         const code = `
+        if (${rejectResume}) {
+          console.log(JSON.stringify({ type: "resume_missing" }));
+          process.exit(0);
+        }
         for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame));
         if (${hold}) {
           if (${edit} || ${JSON.stringify(provider)} !== "claude") {
             console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
+          }
+          if (${JSON.stringify(provider)} === "claude") {
+            process.stdin.once("data", () => {
+              if (${lateAck}) {
+                console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
+              }
+              if (${edit || lateAck}) {
+                console.log(JSON.stringify({ type: "stopped_session", usable: true, session_id: ${JSON.stringify(session_id)} }));
+              }
+              process.exit(0);
+            });
           }
           if (${edit}) {
             const request = require("node:http").request(
@@ -140,7 +179,22 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
             ? {
                 inputProtocol: {
                   stdoutFormat: "jsonl" as const,
-                  start: (_send: (value: unknown) => void, end: () => void) => end(),
+                  start: () => {},
+                  cancel: (send: (value: unknown) => void) => send({ kind: "cancel" }),
+                  receiveCancellation: (line: string) => {
+                    const frame = JSON.parse(line);
+                    if (frame.type === "stopped_session") {
+                      request.onStoppedSession?.(frame.session_id, frame.usable);
+                    }
+                  },
+                  validate: (line: string) => {
+                    if (JSON.parse(line).type === "resume_missing") {
+                      throw new AdeError(
+                        "thread_resume_rejected",
+                        "Claude could not find the saved session.",
+                      );
+                    }
+                  },
                   receive: (line: string) => {
                     const frame = JSON.parse(line);
                     if (frame.type === "accepted") {
@@ -252,6 +306,20 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     expect(requests.at(-1)?.prompt).toContain("Codex work before the unsuccessful switch");
     expect(requests.at(-1)?.conversation?.threadId).toBe(native);
 
+    const creditFailure = await send("Fable credit rejection", {
+      ...claude,
+      model: "claude-fable-5-2",
+    });
+
+    await status(creditFailure).toBe("failed");
+    const afterCreditFailure = await detail();
+
+    expect(afterCreditFailure.messages.at(-1)).toMatchObject({
+      error: expect.stringContaining("requires usage credits"),
+    });
+
+    await completed(await send("Switch models after credit rejection", claude));
+
     await completed(await send("New Codex context", codex));
     const stopped = await send("hold this turn");
     await expect.poll(async () => (await detail()).session.thread?.status).toBe("uncertain");
@@ -282,12 +350,23 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
       run({ files, socket }),
     );
 
+    const stoppedEarly = await send("hold this turn");
+    await expect.poll(() => requests.at(-1)?.prompt.endsWith("hold this turn")).toBe(true);
+    await rpc.call("viber.session.cancel", scope);
+    await status(stoppedEarly).toBe("cancelled");
+    expect((await detail()).claude_can_continue).toBe(false);
+
+    await expect(send(continueLabel, undefined, stoppedEarly)).rejects.toMatchObject({
+      kind: "recovery",
+    });
+
     const stoppedClaude = await send("apply edit and stop", undefined, undefined, true);
     await expect.poll(() => inspect().catch(() => null)).toMatchObject({ text: "edited once\n" });
     expect(desktopCommands).toEqual(["POST /exec scrot desktop.png"]);
     await expect.poll(async () => (await detail()).session.thread?.status).toBe("uncertain");
     await rpc.call("viber.session.cancel", scope);
     await status(stoppedClaude).toBe("cancelled");
+    expect((await detail()).claude_can_continue).toBe(true);
     await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
     const profile = engine.vibers.profile(profile_id);
 
@@ -343,6 +422,31 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     expect(requests.at(-1)?.conversation?.threadId).toBeUndefined();
     expect(requests.at(-1)?.prompt).toContain("Simulate a lost Claude transcript");
     expect((await detail()).session.threads.claude.thread_id).not.toBe(native);
+
+    const held = await send("acknowledge after stop");
+
+    await expect
+      .poll(
+        () =>
+          engine.db.all(
+            "SELECT 1 FROM utility_events WHERE run_id=? AND kind='run.started'",
+            requests.at(-1)?.runId,
+          ).length && requests.at(-1)?.prompt.endsWith("acknowledge after stop"),
+      )
+      .toBe(true);
+
+    await rpc.call("viber.session.cancel", scope);
+    await status(held).toBe("cancelled");
+    expect((await detail()).claude_can_continue).toBe(true);
+
+    rejectClaudeResume = true;
+    const attempts = requests.length;
+    const rejected = await send(continueLabel, undefined, held);
+    await status(rejected).toBe("failed");
+    const afterRejection = await detail();
+    expect(afterRejection.session.threads.claude).toBeUndefined();
+    expect(afterRejection.messages.at(-1)?.error).toContain("Send a new message");
+    expect(requests).toHaveLength(attempts + 1);
   } finally {
     if (desktop.listening) {
       const closed = once(desktop, "close");

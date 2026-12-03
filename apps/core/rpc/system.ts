@@ -3,6 +3,12 @@ import { z } from "zod";
 
 import { AdeError, SettingsSchema } from "../domain";
 import { capture, checked, redact } from "../execution/runtime/process";
+import {
+  claudeSubscriptionLogout,
+  clearClaudeApiKey,
+  saveClaudeApiKey,
+  saveClaudeAuthMode,
+} from "../execution/providers/claude";
 import { Usage } from "../execution/output/usage";
 import { Editors } from "../workspace/editors";
 import type { RpcServices } from "./services";
@@ -16,6 +22,10 @@ export const systemMethods = [
   "usage.list",
   "settings.save",
   "providers.detect",
+  "claude.auth.setMode",
+  "claude.apiKey.set",
+  "claude.apiKey.clear",
+  "claude.subscription.logout",
   "auth.connect",
   "auth.input",
   "auth.close",
@@ -121,6 +131,36 @@ export const callSystem = async (
           capabilities: ["Repository access"],
         },
       ];
+    }
+
+    case "claude.auth.setMode": {
+      const p = z.object({ mode: z.enum(["api_key", "subscription"]) }).parse(input);
+      await saveClaudeAuthMode(p.mode);
+      e.clearProviderDetection();
+      e.changed();
+      return { mode: p.mode };
+    }
+
+    case "claude.apiKey.set": {
+      const p = z.object({ apiKey: z.string().min(1).max(512) }).parse(input);
+      await saveClaudeApiKey(p.apiKey);
+      e.clearProviderDetection();
+      e.changed();
+      return { configured: true };
+    }
+
+    case "claude.apiKey.clear": {
+      await clearClaudeApiKey();
+      e.clearProviderDetection();
+      e.changed();
+      return { configured: false };
+    }
+
+    case "claude.subscription.logout": {
+      await claudeSubscriptionLogout(e.root);
+      e.clearProviderDetection();
+      e.changed();
+      return null;
     }
 
     case "auth.connect":

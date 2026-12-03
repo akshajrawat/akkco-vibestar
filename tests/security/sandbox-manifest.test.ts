@@ -16,6 +16,12 @@ import { openCodeAcpConversation } from "../../apps/core/execution/providers/ope
 import { viberSnapshotKeyPath } from "../../apps/core/storage/viber-snapshots";
 import { openNativeTools } from "../../apps/core/tools/transport";
 import { createLayout } from "../../apps/core/workspace/paths";
+import {
+  claudeAuthPath,
+  claudeConfig,
+  claudeKeyPath,
+  claudeLoginPath,
+} from "../../apps/core/execution/providers/claude";
 import type { WorkspaceAssignment } from "../../apps/core/domain";
 import { createFixtureEngine, fixtureRepository, prepareFixtureTask } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
@@ -836,6 +842,68 @@ it("stops OpenCode probe preparation at the detection deadline", async () => {
     expect(Date.now() - started).toBeLessThan(5000);
   } finally {
     vi.unstubAllEnvs();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("blocks Claude native login and private auth files from execution sandboxes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-claude-sandbox-"));
+  fixture.home = join(dir, "home");
+  const configDir = join(fixture.home, ".config", "akkco-vibestar");
+  await mkdir(join(configDir, "claude-code"), { recursive: true });
+  await writeFile(join(configDir, "claude-code", ".credentials.json"), "NATIVE_SUB_SECRET");
+  await writeFile(claudeKeyPath(fixture.home), "sk-ant-api03-fixture-secret", { mode: 0o600 });
+
+  await writeFile(claudeAuthPath(fixture.home), JSON.stringify({ mode: "api_key" }), {
+    mode: 0o600,
+  });
+
+  const bin = join(fixture.home, ".local", "bin");
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+
+  const engine = await createFixtureEngine(join(dir, "data"));
+  try {
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    const { repo } = await fixtureRepository(engine, dir);
+    const task = await prepareFixtureTask(engine, repo, "claude-sandbox");
+
+    for (const privatePath of [
+      claudeLoginPath(fixture.home),
+      claudeKeyPath(fixture.home),
+      claudeAuthPath(fixture.home),
+    ]) {
+      await expect(
+        sandboxInvocation(engine.root, engine.db, task, { program: privatePath, args: [] }, true),
+      ).rejects.toMatchObject({ kind: "isolation" });
+    }
+
+    const invocation = await sandboxInvocation(
+      engine.root,
+      engine.db,
+      task,
+      {
+        program: process.execPath,
+        args: [
+          "-e",
+          `const fs=require('node:fs');
+           if(fs.existsSync(${JSON.stringify(join(claudeConfig, ".credentials.json"))}))process.exit(1);
+           if(fs.existsSync(${JSON.stringify(claudeKeyPath(fixture.home))}))process.exit(2);
+           if(fs.existsSync(${JSON.stringify(claudeAuthPath(fixture.home))}))process.exit(3);`,
+        ],
+      },
+      true,
+      undefined,
+      "claude",
+    );
+
+    expect(invocation.args).not.toContain(claudeLoginPath(fixture.home));
+    const output = await execute({ ...invocation, cwd: task.worktree_path });
+    expect(output.code, output.stderr).toBe(0);
+  } finally {
+    vi.unstubAllEnvs();
+    await engine.close();
+    fixture.home = "";
     await rm(dir, { recursive: true, force: true });
   }
 });

@@ -23,7 +23,13 @@ import { taskRuntime } from "../../workspace/runtime";
 import { assertManagedWorkspace } from "../../workspace/managed";
 import { ViberSessionStore } from "../../vibers/store";
 import { GitWorkspace } from "../../workspace/git";
-import { claudeConfig, claudeLoginDirectory, claudeLoginPath } from "../providers/claude";
+import {
+  claudeAuthPath,
+  claudeConfig,
+  claudeKeyPath,
+  claudeLoginDirectory,
+  claudeLoginPath,
+} from "../providers/claude";
 import { nativeToolSocketMount, type NativeToolAttachment } from "../providers/contracts";
 
 const sandboxBase = async (cwd: string, home: string, workspaceMounted = false) => {
@@ -250,14 +256,6 @@ const mountClaudeWorker = async (args: string[], workerArg: string) => {
   args.push("--ro-bind", worker, worker, "--ro-bind", runtime, runtime);
 };
 
-const mountClaudeLogin = async (args: string[], executable: string) => {
-  const login = await claudeLoginDirectory();
-
-  args.push("--bind", login, claudeConfig, "--setenv", "VIBESTAR_CLAUDE_EXECUTABLE", executable);
-
-  return login;
-};
-
 export const claudeProbeInvocation = async (
   cwd: string,
   deadline: number,
@@ -275,6 +273,12 @@ export const claudeProbeInvocation = async (
 
   const { args, mountExecutable } = await sandboxBase(cwd, await realpath(homedir()));
   const executable = await mountExecutable(cli);
+  const nodeLookup = await execute({ program: "which", args: ["node"], cwd, deadline, signal });
+  const node = nodeLookup.code === 0 ? nodeLookup.stdout.trim() : "";
+  if (node) {
+    await mountExecutable(node);
+  }
+
   if (probe === "auth-status") {
     args.push(
       "--ro-bind",
@@ -424,7 +428,6 @@ export const sandboxInvocation = async (
   }
 
   let claudeProjects: string | undefined;
-  let claudeLogin: string | undefined;
   if (invocation.claudeCli) {
     if (cwd === claudeConfig || inside(cwd, claudeConfig) || inside(claudeConfig, cwd)) {
       throw new AdeError(
@@ -434,7 +437,10 @@ export const sandboxInvocation = async (
     }
 
     await mountClaudeWorker(args, invocation.args[0]);
-    claudeLogin = await mountClaudeLogin(args, await mountExecutable("claude"));
+    const claudeExecutable = await mountExecutable("claude");
+
+    args.push("--tmpfs", claudeConfig, "--setenv", "VIBESTAR_CLAUDE_EXECUTABLE", claudeExecutable);
+
     if (task && !background) {
       const projects = await claudeProjectsPath(root, task.id);
       await mkdir(projects, { recursive: true, mode: 0o700 });
@@ -781,7 +787,8 @@ export const sandboxInvocation = async (
   // File overlays follow directory mounts so a source mount cannot expose its project configuration again.
   args.push(...configurationMounts);
   const databasePath = join(root, "state", VIBESTAR_DB_NAME);
-  const keyPath = join(home, ".config", "akkco-vibestar", "claude-api-key");
+  const keyPath = claudeKeyPath(home);
+  const authPath = claudeAuthPath(home);
   const claudeSessions = claudeProjectsRoot(root);
   const claudeLoginPathname = claudeLoginPath(home);
   const keyDirectory = await realpath(dirname(keyPath)).catch(() => dirname(keyPath));
@@ -791,6 +798,8 @@ export const sandboxInvocation = async (
     viberSnapshotKeyPath(databasePath),
     keyPath,
     join(keyDirectory, basename(keyPath)),
+    authPath,
+    join(keyDirectory, basename(authPath)),
   ];
 
   const mounts = args.flatMap((arg, index) =>
@@ -804,10 +813,9 @@ export const sandboxInvocation = async (
     mounted.some(
       (source) =>
         privatePaths.some((path) => source === path || inside(source, path)) ||
-        (source !== claudeLogin &&
-          (source === claudeLoginPathname ||
-            inside(source, claudeLoginPathname) ||
-            inside(claudeLoginPathname, source))) ||
+        source === claudeLoginPathname ||
+        inside(source, claudeLoginPathname) ||
+        inside(claudeLoginPathname, source) ||
         (source !== claudeProjects &&
           (source === claudeSessions ||
             inside(source, claudeSessions) ||

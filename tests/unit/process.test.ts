@@ -277,3 +277,47 @@ it.each([
     }
   },
 );
+
+it("masks longer credential fields before emitting or returning process output", async () => {
+  const seen: string[] = [];
+
+  const result = await execute({
+    program: process.execPath,
+    cwd: process.cwd(),
+    args: [
+      "-e",
+      `console.log("ANTHROPIC_API_KEY:\\n  fakeCredential123");
+      console.error("upstreamOAuthToken: 'fakeQuoted value'");`,
+    ],
+    onLine: (_stream, line) => seen.push(line),
+  });
+
+  expect(seen.join("\n")).toContain("ANTHROPIC_API_KEY:\n  [REDACTED]");
+  expect(result.stdout).toContain("ANTHROPIC_API_KEY:\n  [REDACTED]");
+  expect(result.stderr).toContain("upstreamOAuthToken: '[REDACTED]'");
+  expect(seen.join("\n")).not.toMatch(/fakeCredential123|fakeQuoted value/);
+});
+
+it("masks credential fields with prefixes and suffixes in JSON protocol frames", async () => {
+  const frame = {
+    vendorAccessTokenValue: "fakeCredential123",
+    text: "api_key: \n 'fakeQuoted value'",
+  };
+
+  const seen: unknown[] = [];
+
+  await execute({
+    program: process.execPath,
+    cwd: process.cwd(),
+    args: ["-e", "console.log(process.argv[1])", JSON.stringify(frame)],
+    inputProtocol: {
+      stdoutFormat: "jsonl",
+      start: (_send, end) => end(),
+      receive: (line) => seen.push(JSON.parse(line)),
+    },
+  });
+
+  expect(seen).toEqual([
+    { vendorAccessTokenValue: "[REDACTED]", text: "api_key: \n '[REDACTED]'" },
+  ]);
+});

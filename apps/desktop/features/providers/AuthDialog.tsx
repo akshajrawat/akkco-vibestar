@@ -41,11 +41,14 @@ export const AuthDialog = ({
 
       void rpc<import("../../lib/types").Detection[]>("providers.detect")
         .then((providers) => {
-          if (
-            alive &&
-            providers.find((p) => p.provider === provider)?.connected &&
-            (finished || !initiallyConnected)
-          ) {
+          const entry = providers.find((p) => p.provider === provider);
+
+          const ready =
+            provider === "claude"
+              ? Boolean(entry?.claudeAuth?.subscription?.loggedIn)
+              : Boolean(entry?.connected);
+
+          if (alive && ready && (finished || !initiallyConnected)) {
             setConnected(true);
           }
         })
@@ -189,7 +192,9 @@ export const AuthDialog = ({
         </div>
 
         <p className="subtle">
-          Complete the official CLI login. Credentials stay with the provider.
+          {provider === "claude"
+            ? "Complete the unmodified Claude Code CLI sign-in. Tokens stay with the CLI; subscription discovery and Vibestar turns remain gated."
+            : "Complete the official CLI login. Credentials stay with the provider."}
         </p>
         <div ref={container} className="auth-terminal overflow-hidden px-0 py-2.5" />
         {error && (
@@ -200,7 +205,13 @@ export const AuthDialog = ({
             {error}
           </p>
         )}
-        {connected && <p className="success">✓ Connected successfully. Select Done to continue.</p>}
+        {connected && (
+          <p className="success">
+            {provider === "claude"
+              ? "✓ Native CLI login completed. Select Done to continue."
+              : "✓ Connected successfully. Select Done to continue."}
+          </p>
+        )}
         {ended && !connected && (
           <p className="subtle">Login process ended. Select Done to refresh your connection.</p>
         )}

@@ -3,13 +3,23 @@ import { chmod, lstat, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { configurationError } from "../../apps/core/execution/providers/contracts";
 
 import {
   ClaudeProvider,
+  claudeApiKeyInstructions,
+  claudeAuthPath,
+  claudeKeyPath,
   claudeLoginInstructions,
   claudeLoginDirectory,
+  claudeSubscriptionBlocked,
+  claudeSubscriptionLogout,
+  clearClaudeApiKey,
+  readClaudeApiKey,
+  readClaudeAuthMode,
+  saveClaudeApiKey,
+  saveClaudeAuthMode,
   type ClaudeTurn,
 } from "../../apps/core/execution/providers/claude";
 import {
@@ -19,8 +29,17 @@ import {
   findClaudeTranscript,
   runClaudeWorker,
 } from "../../apps/core/execution/providers/claude-worker";
+import { AuthSessions } from "../../apps/core/execution/terminals/auth";
+import { callSystem } from "../../apps/core/rpc/system";
+import type { RpcServices } from "../../apps/core/rpc/services";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 const turn: ClaudeTurn = {
+  apiKey: "sk-ant-api03-fixture-test-key",
   prompt: "Read the worktree",
   model: "sonnet",
   effort: "high",
@@ -76,8 +95,9 @@ it("runs the CLI with the workspace tool allowlist and an explicit permission ho
 
 const withClaudeFixture = async (
   script: string,
-  run: (running: Promise<void>, emit: ReturnType<typeof vi.fn>) => Promise<void>,
+  run: (running: Promise<void>, emit: ReturnType<typeof vi.fn>, stop: () => void) => Promise<void>,
   resume?: string,
+  overrideTurn?: Partial<ClaudeTurn>,
 ) => {
   const directory = await mkdtemp(join(tmpdir(), "vibestar-claude-exit-"));
   try {
@@ -105,9 +125,12 @@ process.stdin.on("end", () => {
     }
 
     const input = new PassThrough();
-    input.write(JSON.stringify({ ...turn, resume }) + "\n");
+    input.write(JSON.stringify({ ...turn, resume, ...overrideTurn }) + "\n");
     const emit = vi.fn();
-    await run(runClaudeWorker(input, emit, directory), emit);
+
+    await run(runClaudeWorker(input, emit, directory), emit, () => {
+      input.write(JSON.stringify({ kind: "cancel" }) + "\n");
+    });
   } finally {
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
@@ -306,9 +329,17 @@ it("normalizes CLI streaming messages and counts only the current turn's tokens"
     },
   });
 
-  expect(frames.flatMap((frame) => provider.normalize(frame)).map((event) => event.kind)).toEqual([
+  const events = frames.flatMap((frame) => provider.normalize(frame));
+
+  expect(
+    events
+      .filter(({ kind }) => kind === "message")
+      .map(({ data }) => (data as { text_delta: string }).text_delta)
+      .join(""),
+  ).toBe("Hello");
+
+  expect(events.filter(({ kind }) => kind !== "message").map((event) => event.kind)).toEqual([
     "run.started",
-    "message",
     "command.started",
     "command.finished",
     "run.completed",
@@ -328,7 +359,46 @@ it("normalizes CLI streaming messages and counts only the current turn's tokens"
   expect(JSON.stringify(frames)).not.toContain("Private prompt");
 });
 
-it("checks native sign-in separately from sandbox startup", async () => {
+it("enforces API key authentication in the worker without native credential fallback", async () => {
+  await withClaudeFixture(
+    `console.log(JSON.stringify({ type: "result", subtype: "success", result: "unreachable", session_id }));`,
+    async (running) => {
+      await expect(running).rejects.toMatchObject({
+        kind: "authentication",
+        message: claudeApiKeyInstructions,
+      });
+    },
+    undefined,
+    { apiKey: "" },
+  );
+
+  await withClaudeFixture(
+    `console.log(JSON.stringify({ type: "result", subtype: "success", result: "unreachable", session_id }));`,
+    async (running) => {
+      await expect(running).rejects.toMatchObject({
+        kind: "authentication",
+        message: claudeApiKeyInstructions,
+      });
+    },
+    undefined,
+    { apiKey: "sk-ant-oat01-subscription-token" },
+  );
+
+  await withClaudeFixture(
+    `if (process.env.ANTHROPIC_API_KEY !== ${JSON.stringify(turn.apiKey)}) {
+      throw new Error("Expected ANTHROPIC_API_KEY in worker env");
+    }
+    console.log(JSON.stringify({ type: "system", subtype: "init", apiKeySource: "none", session_id }));`,
+    async (running) => {
+      await expect(running).rejects.toMatchObject({
+        kind: "authentication",
+        message: expect.stringContaining("configured API key"),
+      });
+    },
+  );
+});
+
+it("handles explicit Claude API key vs subscription discovery, gating, and native CLI status", async () => {
   const home = await mkdtemp(join(tmpdir(), "vibestar-claude-discovery-"));
   try {
     vi.stubEnv("HOME", home);
@@ -344,8 +414,16 @@ case "$1" in
     [ "$PWD" = /tmp ] && [ ! -e "$HOME/.claude" ] && printf '2.1.334 (Claude fixture)\\n'
     ;;
   auth)
-    [ "$2 $3" = "status --json" ] && [ -f "$CLAUDE_CONFIG_DIR/signed-in" ] &&
-      cat "$CLAUDE_CONFIG_DIR/signed-in"
+    if [ "$2 $3" = "status --json" ]; then
+      if [ -f "$CLAUDE_CONFIG_DIR/signed-in" ]; then
+        cat "$CLAUDE_CONFIG_DIR/signed-in"
+      else
+        printf '{"loggedIn":false,"authMethod":"none"}\n'
+        exit 1
+      fi
+    elif [ "$2" = "logout" ]; then
+      rm -f "$CLAUDE_CONFIG_DIR/signed-in"
+    fi
     ;;
 esac
 `,
@@ -353,15 +431,9 @@ esac
     );
 
     const provider = new ClaudeProvider();
+    await expect(readClaudeAuthMode()).resolves.toBe("api_key");
 
-    expect(await provider.detect(home)).toMatchObject({
-      installed: true,
-      connected: false,
-      version: "2.1.334 (Claude fixture)",
-      models: [],
-      error: claudeLoginInstructions,
-    });
-
+    // Seed native subscription credentials to prove API key mode fails closed with no fallback.
     const login = await claudeLoginDirectory(true);
     const statusFile = join(login, "signed-in");
 
@@ -370,37 +442,109 @@ esac
       apiProvider: "firstParty",
       authMethod: "claude.ai",
       planTier: "pro",
+      email: "user@example.com",
+      orgName: "Personal",
     };
 
     await writeFile(statusFile, JSON.stringify(personalStatus));
 
     expect(await provider.detect(home)).toMatchObject({
       installed: true,
+      connected: false,
+      version: "2.1.334 (Claude fixture)",
+      models: [],
+      capabilities: [],
+      error: claudeApiKeyInstructions,
+      claudeAuth: { mode: "api_key", apiKeyConfigured: false },
+    });
+
+    await expect(
+      provider.invocation({
+        runId: "test",
+        cwd: home,
+        stage: 0,
+        access: "read-only",
+        config: { model: "claude-opus-5-5", effort: "high", timeout_secs: 10 },
+        prompt: "Test",
+        schemaPath: "",
+        schema: {},
+      }),
+    ).rejects.toMatchObject({ kind: "authentication", message: claudeApiKeyInstructions });
+
+    await expect(saveClaudeApiKey("sk-ant-oat01-oauth-token")).rejects.toMatchObject({
+      kind: "invalid_input",
+    });
+
+    await saveClaudeApiKey("sk-ant-api03-valid-test-key");
+    await expect(readClaudeApiKey()).resolves.toBe("sk-ant-api03-valid-test-key");
+
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ error: { message: "invalid" } }), { status: 401 }),
+    );
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await provider.detect(home)).toMatchObject({
+      installed: true,
+      connected: false,
+      models: [],
+      error: "Claude Console rejected the configured API key.",
+      claudeAuth: { mode: "api_key", apiKeyConfigured: true },
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.objectContaining({ href: "https://api.anthropic.com/v1/models?limit=100" }),
+      expect.objectContaining({
+        headers: {
+          "x-api-key": "sk-ant-api03-valid-test-key",
+          "anthropic-version": "2023-06-01",
+        },
+        redirect: "error",
+      }),
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: "claude-opus-5-5", display_name: "Claude Opus 5.5" },
+            { id: "claude-sonnet-5-5", display_name: "Claude Sonnet 5.5" },
+            { id: "claude-haiku-5-5", display_name: "Claude Haiku 5.5" },
+            { id: "claude-haiku-4-5-20251001", display_name: "Claude Haiku 4.5" },
+          ],
+          has_more: false,
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const apiDetection = await provider.detect(home);
+
+    expect(apiDetection).toMatchObject({
+      installed: true,
       connected: true,
       version: "2.1.334 (Claude fixture)",
+      accountLabel: "Claude Console API key",
       error: null,
-      models: expect.arrayContaining([
+      claudeAuth: { mode: "api_key", apiKeyConfigured: true },
+    });
+
+    expect(apiDetection.models.some(({ id }) => id.startsWith("claude-fable-"))).toBe(false);
+
+    expect(apiDetection.models).toEqual(
+      expect.arrayContaining([
         expect.objectContaining({
           id: "claude-opus-5-5",
           label: "Claude Opus 5.5",
           supportedEfforts: ["low", "medium", "high", "xhigh", "max", "default"],
         }),
         expect.objectContaining({
-          id: "claude-fable-5-2",
-          label: expect.stringContaining("credits"),
+          id: "claude-haiku-4-5-20251001",
+          label: "Claude Haiku 4.5",
+          supportedEfforts: ["default"],
         }),
-        expect.objectContaining({ id: "claude-haiku-4-5", supportedEfforts: ["default"] }),
       ]),
-    });
-
-    const personal = await provider.detect(home);
-
-    expect(
-      personal.models
-        .filter(({ hidden }) => !hidden)
-        .slice(0, 4)
-        .map(({ id }) => id),
-    ).toEqual(["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"]);
+    );
 
     for (const model of [
       "",
@@ -411,23 +555,81 @@ esac
       "opus[1m]",
       "sonnet[1m]",
       "claude-opus-5-5",
+      "claude-haiku-4-5-20251001",
     ]) {
       expect(
-        configurationError(personal, { model, effort: "default", timeout_secs: 30 }),
+        configurationError(apiDetection, { model, effort: "default", timeout_secs: 30 }),
       ).toBeNull();
     }
 
-    for (const status of [
-      { ...personalStatus, planTier: "enterprise" },
-      { ...personalStatus, authMethod: "console" },
-      { ...personalStatus, planTier: undefined },
-    ]) {
-      await writeFile(statusFile, JSON.stringify(status));
-      const detection = await provider.detect(home);
-      expect(detection.connected).toBe(true);
-      expect(detection.models.some(({ id }) => id.startsWith("claude-fable-"))).toBe(false);
-      expect(detection.models.some(({ id }) => id === "claude-opus-5-5")).toBe(true);
-    }
+    // Unsafe API key permissions must fail closed.
+    await chmod(claudeKeyPath(home), 0o644);
+
+    expect(await provider.detect(home)).toMatchObject({
+      installed: true,
+      connected: false,
+      error: expect.stringContaining("0600 regular file"),
+    });
+
+    await saveClaudeApiKey("sk-ant-api03-valid-test-key");
+
+    // Switching to subscription keeps discovery and dispatch gated while probing native CLI status.
+    await saveClaudeAuthMode("subscription");
+    await expect(readClaudeAuthMode()).resolves.toBe("subscription");
+    fetchMock.mockClear();
+
+    const subDetection = await provider.detect(home);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    expect(subDetection).toMatchObject({
+      installed: true,
+      connected: false,
+      models: [],
+      efforts: [],
+      capabilities: [],
+      error: claudeSubscriptionBlocked,
+      claudeAuth: {
+        mode: "subscription",
+        apiKeyConfigured: true,
+        subscription: {
+          loggedIn: true,
+          authMethod: "claude.ai",
+          apiProvider: "firstParty",
+          planTier: "pro",
+          email: "user@example.com",
+          orgName: "Personal",
+        },
+      },
+    });
+
+    await expect(
+      provider.invocation({
+        runId: "test",
+        cwd: home,
+        stage: 0,
+        access: "read-only",
+        config: { model: "claude-opus-5-5", effort: "high", timeout_secs: 10 },
+        prompt: "Test",
+        schemaPath: "",
+        schema: {},
+      }),
+    ).rejects.toMatchObject({
+      kind: "provider_unavailable",
+      message: claudeSubscriptionBlocked,
+    });
+
+    await claudeSubscriptionLogout(home);
+
+    expect(await provider.detect(home)).toMatchObject({
+      installed: true,
+      connected: false,
+      error: claudeSubscriptionBlocked,
+      claudeAuth: {
+        mode: "subscription",
+        apiKeyConfigured: true,
+        subscription: { loggedIn: false, authMethod: "none" },
+      },
+    });
 
     await writeFile(
       join(bin, "bwrap"),
@@ -443,10 +645,30 @@ esac
     expect(await provider.detect(home)).toMatchObject({
       installed: true,
       connected: false,
-      error: "The Claude Code sign-in check sandbox could not start.",
+      error: claudeSubscriptionBlocked,
+      claudeAuth: {
+        mode: "subscription",
+        subscription: {
+          loggedIn: false,
+          error: "The Claude Code sign-in check sandbox could not start.",
+        },
+      },
     });
 
     await rm(join(bin, "bwrap"));
+
+    // Corrupt auth mode file fails closed.
+    await writeFile(claudeAuthPath(home), '{"mode":"unexpected"}', { mode: 0o600 });
+
+    expect(await provider.detect(home)).toMatchObject({
+      installed: false,
+      connected: false,
+      error: "Claude authentication configuration is invalid.",
+    });
+
+    await saveClaudeAuthMode("api_key");
+    await clearClaudeApiKey();
+    await expect(readClaudeApiKey()).rejects.toMatchObject({ kind: "authentication" });
 
     await writeFile(join(bin, "claude"), "#!/bin/sh\nprintf '2.1.333 (Claude Code)\\n'\n", {
       mode: 0o700,
@@ -469,6 +691,50 @@ esac
     expect(failed.error).toContain("discovery sandbox could not start");
     expect(failed.error).not.toMatch(/sign-in|synthetic private diagnostic/i);
   } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("gates native CLI browser login to subscription mode and uses CLAUDE_CONFIG_DIR without copying tokens", async () => {
+  const home = await mkdtemp(join(tmpdir(), "vibestar-claude-login-mode-"));
+  const auth = new AuthSessions(home, vi.fn());
+  try {
+    vi.stubEnv("HOME", home);
+    const bin = join(home, ".local", "bin");
+    await mkdir(bin, { recursive: true });
+    await mkdir(join(home, ".claude"), { recursive: true });
+    await writeFile(join(home, ".claude", ".credentials.json"), "host-native-secret");
+
+    await writeFile(
+      join(bin, "claude"),
+      `#!/bin/sh
+if [ "$1 $2" = "auth login" ]; then
+  printf 'CLAUDE_CONFIG_DIR=%s\n' "$CLAUDE_CONFIG_DIR"
+fi
+`,
+      { mode: 0o700 },
+    );
+
+    await expect(auth.connect("claude")).rejects.toMatchObject({
+      kind: "invalid_state",
+      message: expect.stringContaining("Claude Code subscription"),
+    });
+
+    await saveClaudeAuthMode("subscription");
+    const session = await auth.connect("claude");
+    expect(session.session_id).toBeTruthy();
+
+    await expect(
+      lstat(join(home, ".config", "akkco-vibestar", "claude-code", ".credentials.json")),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    auth.close(session.session_id);
+  } finally {
+    auth.dispose();
     vi.unstubAllEnvs();
     await rm(home, { recursive: true, force: true });
   }
@@ -504,32 +770,40 @@ it("requires a private app-owned login directory and ignores the regular Claude 
   }
 });
 
-it("only treats missing-session frames as recoverable before acceptance", () => {
-  const provider = new ClaudeProvider();
+it("only treats missing-session frames as recoverable before acceptance", async () => {
+  const home = await mkdtemp(join(tmpdir(), "vibestar-claude-invocation-"));
+  try {
+    vi.stubEnv("HOME", home);
+    await saveClaudeApiKey("sk-ant-api03-fixture-test-key");
+    const provider = new ClaudeProvider();
 
-  const invocation = provider.invocation({
-    runId: "test",
-    cwd: "/isolated",
-    stage: 0,
-    access: "read-only",
-    config: { model: "claude-sonnet-5-5", effort: "high", timeout_secs: 10 },
-    prompt: "Test",
-    schemaPath: "",
-    schema: {},
-    conversation: { threadId: turn.resume },
-  });
+    const invocation = await provider.invocation({
+      runId: "test",
+      cwd: "/isolated",
+      stage: 0,
+      access: "read-only",
+      config: { model: "claude-sonnet-5-5", effort: "high", timeout_secs: 10 },
+      prompt: "Test",
+      schemaPath: "",
+      schema: {},
+      conversation: { threadId: turn.resume },
+    });
 
-  const missing = JSON.stringify({ type: "resume_missing" });
+    const missing = JSON.stringify({ type: "resume_missing" });
 
-  expect(() => invocation.inputProtocol.validate(missing)).toThrow(
-    expect.objectContaining({ kind: "thread_resume_rejected" }),
-  );
+    expect(() => invocation.inputProtocol.validate(missing)).toThrow(
+      expect.objectContaining({ kind: "thread_resume_rejected" }),
+    );
 
-  invocation.inputProtocol.receive(JSON.stringify({ type: "accepted", session_id: turn.resume }));
+    invocation.inputProtocol.receive(JSON.stringify({ type: "accepted", session_id: turn.resume }));
 
-  expect(() => invocation.inputProtocol.validate(missing)).toThrow(
-    expect.objectContaining({ kind: "provider_failed" }),
-  );
+    expect(() => invocation.inputProtocol.validate(missing)).toThrow(
+      expect.objectContaining({ kind: "provider_failed" }),
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 it("acknowledges handoff only after Claude accepts this turn's input", () => {
@@ -592,5 +866,133 @@ it("finds a saved transcript in another project inside the Viber’s private mou
     );
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(["unaccepted", "missing", "lost", "usable"] as const)(
+  "interrupts Claude and confirms a stopped session only when its transcript is usable (%s)",
+  async (state) => {
+    await withClaudeFixture(
+      `const fs = require("node:fs");
+      process.on("SIGINT", () => process.exit(0));
+      if (${state === "usable" || state === "lost"}) {
+        const directory = process.env.CLAUDE_CONFIG_DIR + "/projects/fixture";
+        fs.mkdirSync(directory, { recursive: true });
+        fs.writeFileSync(directory + "/" + session_id + ".jsonl", "{}\\n");
+      }
+      console.log(JSON.stringify({ type: "system", subtype: "init", session_id }));
+      if (${state !== "unaccepted"}) {
+        console.log(JSON.stringify({ type: "user", uuid, session_id, message: { content: "prompt" } }));
+      }
+      if (${state === "lost"}) {
+        console.log(JSON.stringify({ type: "system", subtype: "session_writes_lost", lost: ["transcript"], session_id }));
+      }
+      setInterval(() => {}, 1000);`,
+      async (running, emit, stop) => {
+        await expect
+          .poll(() =>
+            emit.mock.calls.some(
+              ([frame]) => frame.type === (state === "unaccepted" ? "session" : "accepted"),
+            ),
+          )
+          .toBe(true);
+
+        stop();
+        await running;
+
+        const evidence = emit.mock.calls.filter(
+          ([frame]) => frame.type === "stopped_session" && frame.usable,
+        );
+
+        expect(evidence).toHaveLength(state === "usable" ? 1 : 0);
+        if (state === "usable") {
+          expect(evidence[0][0].session_id).toBe(emit.mock.calls[0][0].session_id);
+        }
+
+        expect(emit.mock.calls.some(([frame]) => frame.type === "failure")).toBe(false);
+      },
+    );
+  },
+);
+
+it.each([
+  ["Fable requires usage credits. Resets Friday.", true],
+  ["Insufficient usage credits for this model.", true],
+  ["You reached your weekly limit. Resets Friday.", false],
+])("distinguishes a Fable usage-credit error from usage limits: %s", (detail, credits) => {
+  const emit = vi.fn();
+  const observe = claudeEvents(emit, "prompt", "claude-fable-5-2");
+
+  observe({
+    type: "result",
+    session_id: turn.resume!,
+    subtype: "error_during_execution",
+    is_error: true,
+    errors: [detail],
+  } as Parameters<typeof observe>[0]);
+
+  expect(emit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "failure",
+      message: credits
+        ? expect.stringContaining("requires usage credits")
+        : "Claude Code reported error_during_execution.",
+    }),
+  );
+
+  expect(JSON.stringify(emit.mock.calls)).not.toContain("Resets Friday");
+});
+
+it("handles Claude auth mode, API key, and subscription logout RPC methods", async () => {
+  const home = await mkdtemp(join(tmpdir(), "vibestar-claude-rpc-"));
+  try {
+    vi.stubEnv("HOME", home);
+    const bin = join(home, ".local", "bin");
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+
+    const clearProviderDetection = vi.fn();
+    const changed = vi.fn();
+
+    const services = {
+      engine: {
+        root: home,
+        clearProviderDetection,
+        changed,
+      },
+      auth: new AuthSessions(home, vi.fn()),
+      github: { client: { detect: vi.fn() } },
+    } as unknown as Pick<RpcServices, "engine" | "auth" | "github">;
+
+    await expect(
+      callSystem(services, "claude.apiKey.set", { apiKey: "sk-ant-oat01-wrong" }),
+    ).rejects.toMatchObject({ kind: "invalid_input" });
+
+    await expect(
+      callSystem(services, "claude.apiKey.set", { apiKey: "sk-ant-api03-rpc-key" }),
+    ).resolves.toEqual({ configured: true });
+
+    await expect(readClaudeApiKey()).resolves.toBe("sk-ant-api03-rpc-key");
+
+    await expect(
+      callSystem(services, "claude.auth.setMode", { mode: "subscription" }),
+    ).resolves.toEqual({ mode: "subscription" });
+
+    await expect(readClaudeAuthMode()).resolves.toBe("subscription");
+
+    const login = await claudeLoginDirectory(true);
+    await writeFile(join(login, "signed-in"), "{}");
+    await expect(callSystem(services, "claude.subscription.logout", {})).resolves.toBeNull();
+
+    await expect(callSystem(services, "claude.apiKey.clear", {})).resolves.toEqual({
+      configured: false,
+    });
+
+    await expect(readClaudeApiKey()).rejects.toMatchObject({ kind: "authentication" });
+    expect(clearProviderDetection).toHaveBeenCalledTimes(4);
+    expect(changed).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
   }
 });
