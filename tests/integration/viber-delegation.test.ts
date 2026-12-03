@@ -7,7 +7,11 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import type { Engine } from "../../apps/core/execution/engine";
 import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import type { AgentRunRequest } from "../../apps/core/execution/providers/contracts";
-import type { ViberMessage, ViberSession } from "../../apps/core/vibers/contracts";
+import {
+  continueLabel,
+  type ViberMessage,
+  type ViberSession,
+} from "../../apps/core/vibers/contracts";
 import { createFixtureEngine, detectFixtureProvider } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
 
@@ -247,33 +251,37 @@ it("starts the other Viber's chat when it has none and labels only the delivered
   expect(messages(chat).at(-2)).toMatchObject({ content: "Thanks.", sent_by: undefined });
 });
 
-it("queues a message for a Viber busy in its own chat and sends it when that turn ends", async () => {
+it("queues messages for a Viber busy in its own chat and sends them in order when it is free", async () => {
   const chat = createSession(target);
   const hold = sendTo(chat, "Hold until released.");
   await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(1);
 
-  provider.script = [call("list_vibers"), delegate()];
-  const asking = send("Ask the Reviewer.");
+  provider.script = [call("list_vibers"), delegate(), delegate({ task: "Check the plan." })];
+  await settled(send("Ask the Reviewer."));
 
-  await expect.poll(() => delegationRows()[0]?.status, { timeout: 15000 }).toBe("queued");
-  expect(provider.children).toEqual([]);
-
-  await release(chat);
-  await settled(hold);
-  await settled(asking);
-
-  const [roster, outcome] = results();
+  // The sender is told the messages are queued instead of holding its slot while it waits.
+  const [roster, first, second] = results();
 
   expect(roster.result!.vibers).toEqual(
     expect.arrayContaining([expect.objectContaining({ id: target, availability: "busy" })]),
   );
 
-  expect(outcome.result).toMatchObject({ status: "completed", result: "Child result. " });
+  expect([first.result!.status, second.result!.status]).toEqual(["queued", "queued"]);
+  expect(provider.children).toEqual([]);
+
+  await release(chat);
+  await settled(hold);
+
+  await expect
+    .poll(() => delegationRows().map(({ status }) => status), { timeout: 15000 })
+    .toEqual(["completed", "completed"]);
 
   expect(transcript(chat)).toEqual([
     "user: Hold until released.",
     "assistant: Held.",
     "user (from Implementer): Review the release notes.",
+    "assistant: Child result. ",
+    "user (from Implementer): Check the plan.",
     "assistant: Child result. ",
   ]);
 });
@@ -300,37 +308,40 @@ it("queues a message for a Viber busy in a Team until it is free", async () => {
   );
 
   provider.script = [delegate()];
-  const asking = send("Ask the Reviewer.");
-  await expect.poll(() => delegationRows()[0]?.status, { timeout: 15000 }).toBe("queued");
+  await settled(send("Ask the Reviewer."));
+  expect(results()[0].result).toMatchObject({ status: "queued" });
 
   // The Team turn ends, releasing its execution slot.
   engine.db.run("UPDATE viber_team_messages SET status='completed' WHERE id=?", turn);
   engine.delegations.dispatch();
 
-  await settled(asking);
-  expect(results()[0].result).toMatchObject({ status: "completed" });
+  await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
   expect(provider.children).toHaveLength(1);
 });
 
 it("lets a user message waiting for the same Viber run before the queued Viber message", async () => {
   engine.db.saveSettings({ ...engine.db.settings(), concurrency: 2 });
   const busy = createSession(third);
-  const hold = sendTo(busy, "Hold until released.");
-  await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(1);
+  const holds = [sendTo(busy, "Hold until released."), send("Hold until released.")];
+  await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(2);
 
-  // The sender takes the last slot, so its message to the Reviewer waits for one.
-  provider.script = [delegate()];
-  const asking = send("Ask the Reviewer.");
-  await expect.poll(() => delegationRows()[0]?.status, { timeout: 15000 }).toBe("queued");
+  // Both slots are taken, so the message to the Reviewer waits for one.
+  await expect(
+    engine.delegations.delegate(
+      { sessionId: session.id, profileId: source, messageId: randomUUID() },
+      { viber_id: target, task: "Review the release notes." },
+      AbortSignal.timeout(5000),
+    ),
+  ).resolves.toMatchObject({ status: "queued" });
 
   const chat = chatOf(target);
   const typed = sendTo(chat, "Check the changelog first.");
   await expect.poll(() => engine.viberSessions.detail(chat.id, target).queued).toBe(true);
 
   await release(busy);
-  await settled(hold);
+  await settled(holds[0]);
   await settled(typed);
-  await settled(asking);
+  await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
 
   expect(transcript(chat)).toEqual([
     "user: Check the changelog first.",
@@ -338,9 +349,12 @@ it("lets a user message waiting for the same Viber run before the queued Viber m
     "user (from Implementer): Review the release notes.",
     "assistant: Child result. ",
   ]);
+
+  await release(session);
+  await settled(holds[1]);
 });
 
-it("stops a delivered message from the other Viber's chat as usual", async () => {
+it("stops a delivered message from the other Viber's chat as usual and continues it in the sender's checkout", async () => {
   provider.child = "wait";
   provider.script = [delegate()];
   const asking = send("Ask the Reviewer.");
@@ -351,7 +365,24 @@ it("stops a delivered message from the other Viber's chat as usual", async () =>
   await settled(asking);
 
   expect(results()[0].result).toMatchObject({ status: "cancelled", result: null });
-  expect(messages(chat)[0]).toMatchObject({ status: "cancelled", sent_by: "Implementer" });
+  const [stopped] = messages(chat);
+  expect(stopped).toMatchObject({ status: "cancelled", sent_by: "Implementer" });
+
+  await settled(
+    engine.viberSessions.send({
+      session_id: chat.id,
+      profile_id: target,
+      request_id: randomUUID(),
+      content: continueLabel,
+      history_ids: [],
+      continue_message_id: stopped.id,
+      acknowledge_uncertain: true,
+    }),
+  );
+
+  expect(provider.turns.at(-1)!.cwd).toBe(
+    engine.viberSessions.store.workspace(session.id).worktree_path,
+  );
 });
 
 it("reports a failed delivered message once and waits for the user's recovery choice", async () => {
@@ -459,9 +490,8 @@ it("keeps queued messages across a restart and never sends a message twice", asy
     timestamp,
   );
 
-  provider.script = [delegate(), delegate({ task: "Check the plan." })];
-  void send("Ask the Reviewer twice.");
-  await expect.poll(() => delegationRows().length, { timeout: 15000 }).toBe(1);
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
 
   // The first request is queued; the second was already posted when the core stopped.
   const [queued] = delegationRows();

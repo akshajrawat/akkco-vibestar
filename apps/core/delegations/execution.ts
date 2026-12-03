@@ -103,6 +103,15 @@ export class ViberDelegations {
     return target;
   };
 
+  private assertTurnLimit = (messageId: string) => {
+    if (this.store.requested(messageId) >= delegationsPerTurn) {
+      throw new AdeError(
+        "limit",
+        `A single turn can delegate at most ${delegationsPerTurn} tasks. Use the results you have.`,
+      );
+    }
+  };
+
   delegate = async (origin: DelegationOrigin, raw: unknown, signal: AbortSignal) => {
     const parsed = DelegateInput.parse(raw);
     const request = { task: redact(parsed.task), context: redact(parsed.context) };
@@ -122,19 +131,7 @@ export class ViberDelegations {
 
     const target = this.target(origin.profileId, parsed.viber_id);
 
-    if (this.store.requested(origin.messageId) >= delegationsPerTurn) {
-      throw new AdeError(
-        "limit",
-        `A single turn can delegate at most ${delegationsPerTurn} tasks. Use the results you have.`,
-      );
-    }
-
-    if (this.store.reverses(origin.profileId, target.id)) {
-      throw new AdeError(
-        "cycle",
-        `${target.name} is waiting on a task from ${source.name}, so this would create a cycle.`,
-      );
-    }
+    this.assertTurnLimit(origin.messageId);
 
     // The sender's checkout must still belong to its session when the message is recorded.
     await this.host.viberSessions.prepareWorkspace(origin.sessionId, origin.profileId, signal);
@@ -146,6 +143,8 @@ export class ViberDelegations {
     if (duplicate) {
       return this.outcome(duplicate, signal);
     }
+
+    this.assertTurnLimit(origin.messageId);
 
     const sessionId =
       this.chat(target.id) ??
@@ -249,6 +248,9 @@ export class ViberDelegations {
     const done = turn.done
       .then(() => {
         this.store.finish(delegation.id);
+        // The slot was released while this message still counted as running, so its target's
+        // next queued message is sent now.
+        this.dispatch();
       })
       .finally(() => {
         this.pending.delete(delegation.id);
@@ -268,12 +270,13 @@ export class ViberDelegations {
   };
 
   /**
-   * Waits for the reply while the sending turn runs. A message still queued or running when the
-   * wait ends keeps going, and its reply appears in the other Viber's chat.
+   * Waits for the reply to a delivered message while the sending turn runs. A queued message
+   * returns at once, because a waiting sender holds an execution slot and could wait on Vibers
+   * that wait on it in turn. A delivered turn cannot delegate, so waiting on it cannot deadlock.
+   * A message still queued or running when the call returns replies in the other Viber's chat.
    */
   private outcome = async (id: string, signal: AbortSignal) => {
-    // With one execution slot, the waiting sender would hold the slot its message needs.
-    if (this.host.db.settings().concurrency > 1 && !terminal(this.store.get(id).status)) {
+    if (this.store.get(id).status === "running") {
       const wait = AbortSignal.any([
         signal,
         this.shutdown,

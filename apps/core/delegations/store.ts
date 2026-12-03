@@ -59,13 +59,19 @@ export class DelegationStore {
       `SELECT ${columns} FROM viber_delegations WHERE status='queued' ORDER BY created_at,rowid`,
     );
 
-  /** A pending delegation in the opposite direction would make the two Vibers wait on each other. */
-  reverses = (sourceId: string, targetId: string) =>
-    this.db.all(
-      `SELECT 1 FROM viber_delegations WHERE source_profile_id=? AND target_profile_id=? AND ${active}`,
-      targetId,
-      sourceId,
-    ).length > 0;
+  /** The sender's checkout for a delivered message, or for a continuation of one. */
+  checkout = (messageId: string) =>
+    this.db.all<{ sessionId: string; profileId: string }>(
+      `WITH RECURSIVE chain(id) AS (
+         SELECT ?
+         UNION SELECT json_extract(m.configuration,'$.continue_message_id')
+         FROM viber_messages m JOIN chain ON m.id=chain.id
+         WHERE json_extract(m.configuration,'$.continue_message_id') IS NOT NULL
+       )
+       SELECT origin_session_id AS sessionId,source_profile_id AS profileId
+       FROM viber_delegations WHERE target_message_id IN (SELECT id FROM chain)`,
+      messageId,
+    )[0];
 
   create = (
     id: string,

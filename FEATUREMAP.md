@@ -320,24 +320,25 @@ sequenceDiagram
     User->>Chat: Ask the Viber to involve another Viber
     Note over Chat: Tool instruction: only delegate when the user asks · the model judges intent
     Chat->>Core: list_vibers · then delegate_to_viber with task and minimal context
-    alt Self or unknown Viber, cycle, more than 3 per turn, or chat awaiting recovery
+    alt Self or unknown Viber, more than 3 per turn, or chat awaiting recovery
         Core-->>Chat: Rejected · nothing sent · no other Viber chosen
     else Same request again in this turn
         Core-->>Chat: Same delegation and outcome
     else Accepted
         Core->>Core: Record as queued · checkout must belong to the sender
-        alt Busy in its chat, a schedule, a Team or another Viber's message
+        alt Busy in its chat, a schedule, a Team or another Viber's message, or no free slot
+            Core-->>Chat: Queued · the reply will appear in the other chat
             Note over Core: Waits in the queue · kept across restarts
         end
         Note over Core: When any turn ends: queued user messages first, then the oldest queued Viber message per free Viber
         Core->>Target: Normal message · "Sent by" label · its native thread · created if no chat yet
-        Note over Target: Works in the sender's checkout, uncommitted changes included · its own permissions · cannot delegate again
+        Note over Target: Works in the sender's checkout, uncommitted changes included, also on Continue · its own permissions · cannot delegate again
         alt Replied
             Target-->>Core: Reply shown in its chat
         else Failed, or stopped from its chat
             Target-->>Core: Error or cancelled
         end
-        Core-->>Chat: Reply or status · a still queued or running message replies in the other chat
+        Core-->>Chat: Reply to a message sent at once · a turn still running replies in the other chat
     end
     Note over Core: After restart: queued messages stay queued · posted ones are never sent again · answered ones keep the reply, others interrupted
 ```

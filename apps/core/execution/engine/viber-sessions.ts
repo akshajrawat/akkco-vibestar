@@ -426,6 +426,14 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     }
 
     const snapshot = this.store.capture(input, delivered?.framing);
+
+    // Continuing a delivered message keeps working in the sender's checkout.
+    const checkout =
+      delivered?.checkout ??
+      (input.continue_message_id
+        ? this.host.delegations.store.checkout(input.continue_message_id)
+        : undefined);
+
     const allowed = () => this.host.db.settings().allow_viber_communication;
 
     const resource = shareWorkspace
@@ -451,13 +459,13 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       this.state.repositoryController.signal,
       async (signal) => {
         try {
-          if (delivered) {
-            this.store.activeSession(delivered.checkout.sessionId, delivered.checkout.profileId);
+          if (checkout) {
+            this.store.activeSession(checkout.sessionId, checkout.profileId);
           }
 
           const workspace = await this.prepareWorkspace(
-            delivered?.checkout.sessionId ?? input.session_id,
-            delivered?.checkout.profileId ?? input.profile_id,
+            checkout?.sessionId ?? input.session_id,
+            checkout?.profileId ?? input.profile_id,
             signal,
           );
 
@@ -472,7 +480,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           };
 
           const userMessage =
-            !delivered && !input.continue_message_id && !/^\s*\/[\w-]+(?:\s|$)/.test(input.content);
+            !checkout && !input.continue_message_id && !/^\s*\/[\w-]+(?:\s|$)/.test(input.content);
 
           const suggestionSignal = userMessage ? memory.suggestionSignal(input.content) : undefined;
 
@@ -493,7 +501,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
             const evidence = scheduleEvidenceTools(
               this.host,
-              this.store.workspace(delivered?.checkout.sessionId ?? input.session_id),
+              this.store.workspace(input.session_id),
             );
 
             const tools = [
@@ -511,7 +519,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 providerTraits(snapshot.execution.provider).schedules,
               ),
               // A delivered message cannot be passed on, so delegation stays one level deep.
-              ...(delivered
+              ...(checkout
                 ? []
                 : delegationTools(this.host.delegations, {
                     sessionId: input.session_id,
@@ -554,7 +562,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   viberSession: {
                     sessionId: input.session_id,
                     messageId: input.request_id,
-                    checkoutSessionId: delivered?.checkout.sessionId,
+                    checkoutSessionId: checkout?.sessionId,
                   },
                   memory: {
                     service: memory,
