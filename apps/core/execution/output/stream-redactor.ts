@@ -44,6 +44,8 @@ export class StreamRedactor {
 
   private cookieHeader = false;
 
+  private continuation: { raw: string; value: string }[] | undefined;
+
   private quote = "";
 
   private scheme = "";
@@ -58,7 +60,56 @@ export class StreamRedactor {
 
   private previous = "";
 
+  private flushContinuation = (separator = "") => {
+    const units = this.continuation;
+    this.continuation = undefined;
+    if (!units) {
+      return;
+    }
+
+    const label = units
+      .map(({ value }) => value)
+      .join("")
+      .trim();
+
+    const match = /^"([a-z0-9_.-]+)"$|^'([a-z0-9_.-]+)'$|^([a-z0-9_.-]+)$/i.exec(label);
+    const key = (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").toLowerCase();
+    const field = fields.find((name) => key.includes(name));
+
+    if (field && /^[:=]$/.test(separator)) {
+      this.output += key === field ? units.map(({ raw }) => raw).join("") : "[REDACTED]";
+
+      this.mode = "separator";
+      this.field = field;
+      this.fieldSuffix = false;
+      this.separated = false;
+      this.quote = "";
+      return;
+    }
+
+    for (const unit of units) {
+      this.consume(unit.raw, unit.value);
+    }
+  };
+
   private consume = (raw: string, value: string) => {
+    if (this.continuation) {
+      const labelChar = !value || /^[a-z0-9_.\-"' \t]$/i.test(value);
+      if (this.continuation.length < 128 && labelChar) {
+        this.continuation.push({ raw, value });
+        return;
+      }
+
+      if (this.continuation.length === 128 && labelChar) {
+        this.continuation = undefined;
+        this.mode = "opaque";
+        this.output += "[REDACTED]";
+        return;
+      }
+
+      this.flushContinuation(value);
+    }
+
     if (this.mode === "opaque") {
       if (!/^[\r\n]$/.test(value)) {
         return;
@@ -108,6 +159,10 @@ export class StreamRedactor {
     if (this.mode === "value") {
       if (this.afterScheme) {
         if (/^[ \t\r\n]$/.test(value)) {
+          if (/^[\r\n]$/.test(value)) {
+            this.continuation = [];
+          }
+
           return;
         }
 
@@ -144,6 +199,10 @@ export class StreamRedactor {
         ) {
           this.firstWord = false;
           this.afterScheme = true;
+          if (/^[\r\n]$/.test(value)) {
+            this.continuation = [];
+          }
+
           return;
         }
 
@@ -177,6 +236,8 @@ export class StreamRedactor {
           this.separated = true;
         } else if (this.separated && (value === '"' || value === "'")) {
           this.quote = raw;
+        } else if (this.separated && /^[\r\n]$/.test(value)) {
+          this.continuation = [];
         }
 
         this.output += raw;
@@ -328,11 +389,16 @@ export class StreamRedactor {
 
   finish = (preserveIncomplete = false) => {
     // An unresolved token/key/escape prefix is never flushed as raw text.
-    const tail = preserveIncomplete
-      ? this.pending.map((unit) => unit.raw).join("") + this.input
-      : this.pending.length || this.input
-        ? "[REDACTED]"
-        : "";
+    this.output = "";
+    this.flushContinuation();
+
+    const tail =
+      this.output +
+      (preserveIncomplete
+        ? this.pending.map((unit) => unit.raw).join("") + this.input
+        : this.pending.length || this.input
+          ? "[REDACTED]"
+          : "");
 
     this.pending = [];
     this.input = "";

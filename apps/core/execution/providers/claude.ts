@@ -447,7 +447,7 @@ const buildClaudeApiModels = (
     models.push({
       id: item.id,
       label: item.label || item.id,
-      supportedEfforts: allEfforts,
+      supportedEfforts: automaticEffort,
     });
   }
 

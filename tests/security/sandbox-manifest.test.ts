@@ -26,11 +26,30 @@ import type { WorkspaceAssignment } from "../../apps/core/domain";
 import { createFixtureEngine, fixtureRepository, prepareFixtureTask } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
 
-const fixture = vi.hoisted(() => ({ home: "" }));
+const fixture = vi.hoisted(() => ({ home: "", worker: "" }));
 
 vi.mock("node:os", async (original) => {
   const module = await original<typeof import("node:os")>();
   return { ...module, homedir: () => fixture.home || module.homedir() };
+});
+
+vi.mock("node:fs/promises", async (original) => {
+  const module = await original<typeof import("node:fs/promises")>();
+  return {
+    ...module,
+    realpath: (...args: Parameters<typeof module.realpath>) => {
+      const [path] = args;
+      if (
+        fixture.worker &&
+        typeof path === "string" &&
+        path.endsWith("/execution/runtime/sandbox.ts")
+      ) {
+        return module.realpath(fixture.worker);
+      }
+
+      return module.realpath(...args);
+    },
+  };
 });
 
 it("mounts only the selected provider state and toolchain from a home outside /home, hiding host files and Unix sockets", async () => {
@@ -866,7 +885,7 @@ it("blocks Claude native login and private auth files from execution sandboxes",
   try {
     vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
     const { repo } = await fixtureRepository(engine, dir);
-    const task = await prepareFixtureTask(engine, repo, "claude-sandbox");
+    const task = await prepareFixtureTask(engine, repo, randomUUID());
 
     for (const privatePath of [
       claudeLoginPath(fixture.home),
@@ -878,20 +897,27 @@ it("blocks Claude native login and private auth files from execution sandboxes",
       ).rejects.toMatchObject({ kind: "isolation" });
     }
 
+    const runtime = join(dir, "runtime");
+    fixture.worker = join(runtime, "core.cjs");
+    await mkdir(join(runtime, "node_modules"), { recursive: true });
+
+    await writeFile(
+      fixture.worker,
+      `
+      const fs = require("node:fs");
+      if (!process.env.VIBESTAR_CLAUDE_EXECUTABLE) process.exit(1);
+      if (!fs.statSync(${JSON.stringify(claudeConfig)}).isDirectory()) process.exit(2);
+      if (fs.existsSync(${JSON.stringify(join(claudeConfig, ".credentials.json"))})) process.exit(3);
+      if (fs.existsSync(${JSON.stringify(claudeKeyPath(fixture.home))})) process.exit(4);
+      if (fs.existsSync(${JSON.stringify(claudeAuthPath(fixture.home))})) process.exit(5);
+    `,
+    );
+
     const invocation = await sandboxInvocation(
       engine.root,
       engine.db,
       task,
-      {
-        program: process.execPath,
-        args: [
-          "-e",
-          `const fs=require('node:fs');
-           if(fs.existsSync(${JSON.stringify(join(claudeConfig, ".credentials.json"))}))process.exit(1);
-           if(fs.existsSync(${JSON.stringify(claudeKeyPath(fixture.home))}))process.exit(2);
-           if(fs.existsSync(${JSON.stringify(claudeAuthPath(fixture.home))}))process.exit(3);`,
-        ],
-      },
+      { program: process.execPath, args: [fixture.worker], claudeCli: true },
       true,
       undefined,
       "claude",
@@ -904,6 +930,7 @@ it("blocks Claude native login and private auth files from execution sandboxes",
     vi.unstubAllEnvs();
     await engine.close();
     fixture.home = "";
+    fixture.worker = "";
     await rm(dir, { recursive: true, force: true });
   }
 });

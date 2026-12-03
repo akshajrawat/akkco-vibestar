@@ -13,7 +13,6 @@ import { inside } from "../../workspace/paths";
 import {
   claudeApiKeyInstructions,
   claudeConfig,
-  claudeLoginInstructions,
   isValidClaudeApiKey,
   type ClaudeTurn,
 } from "./claude";
@@ -397,7 +396,7 @@ export const claudeEvents = (
               ? claudeConsoleCreditsMessage
               : claudeFableCreditsMessage
             : assistantError === "authentication_failed"
-              ? claudeLoginInstructions
+              ? claudeApiKeyInstructions
               : `Claude Code reported ${assistantError ?? message.subtype}.`,
           usage: tokens,
         });
@@ -430,7 +429,7 @@ const claudeStartupError = (stderr: string, model: string) => {
   }
 
   if (/not logged in|please run \/login|login required/i.test(stderr)) {
-    return new AdeError("authentication", claudeLoginInstructions);
+    return new AdeError("authentication", claudeApiKeyInstructions);
   }
 
   if (/invalid settings|failed to (?:load|parse) settings/i.test(stderr)) {

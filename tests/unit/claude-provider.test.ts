@@ -11,7 +11,6 @@ import {
   claudeApiKeyInstructions,
   claudeAuthPath,
   claudeKeyPath,
-  claudeLoginInstructions,
   claudeLoginDirectory,
   claudeSubscriptionBlocked,
   claudeSubscriptionLogout,
@@ -128,9 +127,20 @@ process.stdin.on("end", () => {
     input.write(JSON.stringify({ ...turn, resume, ...overrideTurn }) + "\n");
     const emit = vi.fn();
 
-    await run(runClaudeWorker(input, emit, directory), emit, () => {
-      input.write(JSON.stringify({ kind: "cancel" }) + "\n");
-    });
+    const running = runClaudeWorker(input, emit, directory);
+
+    const stop = () => {
+      if (!input.destroyed && !input.writableEnded) {
+        input.end(JSON.stringify({ kind: "cancel" }) + "\n");
+      }
+    };
+
+    try {
+      await run(running, emit, stop);
+    } finally {
+      stop();
+      await running.catch(() => {});
+    }
   } finally {
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
@@ -215,7 +225,7 @@ it("forwards reconnect guidance for a CLI authentication failure on stdout", asy
       const [failure] = emit.mock.calls[0];
 
       expect(new ClaudeProvider().normalize(failure)).toEqual([
-        { kind: "run.failed", data: { message: claudeLoginInstructions } },
+        { kind: "run.failed", data: { message: claudeApiKeyInstructions } },
       ]);
     },
   );
@@ -280,7 +290,7 @@ it("recognizes a sign-in error after verbose stderr even across writes", async (
     async (running) => {
       await expect(running).rejects.toMatchObject({
         kind: "authentication",
-        message: claudeLoginInstructions,
+        message: claudeApiKeyInstructions,
       });
     },
   );
@@ -511,6 +521,7 @@ esac
             { id: "claude-sonnet-5-5", display_name: "Claude Sonnet 5.5" },
             { id: "claude-haiku-5-5", display_name: "Claude Haiku 5.5" },
             { id: "claude-haiku-4-5-20251001", display_name: "Claude Haiku 4.5" },
+            { id: "claude-future-model", display_name: "Claude Future Model" },
           ],
           has_more: false,
         }),
@@ -537,6 +548,10 @@ esac
           id: "claude-opus-5-5",
           label: "Claude Opus 5.5",
           supportedEfforts: ["low", "medium", "high", "xhigh", "max", "default"],
+        }),
+        expect.objectContaining({
+          id: "claude-future-model",
+          supportedEfforts: ["default"],
         }),
         expect.objectContaining({
           id: "claude-haiku-4-5-20251001",
