@@ -17,6 +17,7 @@ import { ConversationOutputSchema } from "../execution/contracts";
 import { redact } from "../execution/runtime/process";
 import { teamAssignments } from "../teams/context";
 import { teamSchema } from "../teams/schema";
+import { delegationSchema } from "../delegations/schema";
 import { PersistedRecords } from "./records";
 import { RepositoryRecordSchema, sqliteFilePaths } from "./contracts";
 import { ViberSnapshots, loadViberSnapshotKey, viberSnapshotKeyPath } from "./viber-snapshots";
@@ -427,6 +428,7 @@ export class Database {
 
       this.transaction(() => {
         this.connection.exec(teamSchema);
+        this.connection.exec(delegationSchema);
         if (
           !this.connection
             .prepare("SELECT 1 FROM pragma_table_info('viber_teams') WHERE name='logo'")
@@ -710,6 +712,11 @@ export class Database {
 
       this.run(
         "UPDATE viber_team_messages SET status='interrupted',error='Execution core stopped. Send a new message to continue.' WHERE status IN ('running','queued')",
+      );
+
+      this.run(
+        "UPDATE viber_delegations SET status='interrupted',error='Execution core stopped. The delegated task was not repeated.',updated_at=? WHERE status IN ('running','queued')",
+        now(),
       );
 
       this.run(

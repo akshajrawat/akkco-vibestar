@@ -20,13 +20,16 @@ import { RunError } from "../chat/RunError";
 import { ViberModelPicker } from "./ViberModelPicker";
 import { ViberRecoveryDialog } from "./ViberRecoveryDialog";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
+import { ViberDelegations } from "./ViberDelegations";
 import { useProviders } from "../../hooks/useWorkspace";
 import { configurationError } from "../../../core/execution/providers/contracts";
+import type { ViberDelegation } from "../../../core/delegations/contracts";
 
 type SessionDetail = ViberSessionDetail & {
   runs: Run[];
   events: AgentEvent[];
   user_actions?: { id: string; hostname: string; initiating_hostname?: string }[];
+  delegations?: ViberDelegation[];
 };
 
 export const ViberSessionChat = (props: {
@@ -347,6 +350,7 @@ const SessionChat = ({
           <>
             {data && <ViberGreeting name={profile.name} />}
             {renderTimeline(true)}
+            {data?.delegations && <ViberDelegations delegations={data.delegations} />}
             {data?.user_actions?.map(({ id: actionId, hostname, initiating_hostname }) => {
               const scope = { session_id: sessionId, profile_id: profile.id, action_id: actionId };
 

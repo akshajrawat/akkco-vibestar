@@ -309,3 +309,38 @@ flowchart LR
     Panel --> Schedules["Schedules dropdown · every member's schedules with owner"]
     Team --> Colors["Sender names and mentions in avatar colors · face added when colors match"]
 ```
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Chat as Solo Viber chat
+    participant Core as Core delegation
+    participant Target as Other Viber · delegated run
+
+    User->>Chat: Ask the Viber to involve another Viber
+    Chat->>Core: list_vibers
+    Core-->>Chat: Stable ID, name, description, availability · no chats or memory
+    Chat->>Core: delegate_to_viber · task, minimal context, approved workspace files
+    alt Self, unknown Viber, hidden or key file, link or outside path
+        Core-->>Chat: Rejected · nothing dispatched
+    else Busy target, cycle, more than 3 per turn or no free slot
+        Core-->>Chat: Rejected · no other Viber chosen
+    else Same request again in this turn
+        Core-->>Chat: Existing delegation and its single result
+    else Accepted
+        Core->>Core: Record delegation before dispatch
+        Core->>Target: Fresh run in its own workspace · its own provider, model and access
+        Note over Target: No Vibestar tools, saved thread, memory or private chat<br/>Approved files copied into ./inputs
+        alt Completed
+            Target-->>Core: Result
+        else Failed
+            Target-->>Core: Error
+        else User stops the parent turn
+            Core->>Target: Cancel
+        end
+        Core->>Core: Keep the first terminal state · remove the workspace
+        Core-->>Chat: Status with result or error
+    end
+    Note over Chat: Delegated tasks card · target, task, shared files, status and result
+    Note over Core: After restart, unfinished delegations are shown as interrupted and never repeated
+```

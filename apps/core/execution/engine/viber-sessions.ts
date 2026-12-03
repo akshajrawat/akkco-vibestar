@@ -2,6 +2,7 @@ import type { z } from "zod";
 import { ScheduledOutputSchema, type ScheduledOutput } from "../../vibers/scheduled-output";
 import type { ViberSchedule } from "../../vibers/schedule-contracts";
 import { schedulingTools } from "../../tools/scheduling/tools";
+import { delegationTools } from "../../tools/delegation/tools";
 import { openNativeTools, type NativeTool } from "../../tools/transport";
 import { browserTool } from "../../tools/computer/browser";
 import { UserActions } from "../../tools/user-actions/service";
@@ -44,6 +45,7 @@ export class ViberSessions {
       | "memory"
       | "computers"
       | "schedules"
+      | "delegations"
     >,
     private readonly state: ExecutionState,
     private readonly runner: AgentRunner,
@@ -486,6 +488,11 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   assertScheduleEvidence(instructions, browser?.verified, evidence.files),
                 providerTraits(snapshot.execution.provider).schedules,
               ),
+              ...delegationTools(this.host.delegations, {
+                sessionId: input.session_id,
+                profileId: input.profile_id,
+                messageId: input.request_id,
+              }),
             ];
 
             if (browser) {
@@ -606,6 +613,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       ...detail,
       user_actions: this.userActions.list(sessionId),
       queued: this.operations.isQueued(`viber:${sessionId}`),
+      delegations: this.host.delegations.store.list(sessionId),
       runs: this.host.db.all(
         "SELECT * FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
         sessionId,

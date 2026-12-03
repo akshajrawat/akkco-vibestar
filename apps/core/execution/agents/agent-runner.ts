@@ -45,6 +45,13 @@ interface TeamConversation {
   freshPrompt: () => string;
 }
 
+/** A delegated task runs once in its own workspace and never joins a saved conversation. */
+interface DelegatedRun {
+  id: string;
+  workspace: WorkspaceAssignment;
+  bindRun: (runId: string) => void;
+}
+
 interface AgentRunOptions {
   prompt: string;
   purpose: string;
@@ -61,6 +68,7 @@ interface AgentRunOptions {
   detachedSessionId?: string;
   viberSession?: { sessionId: string; messageId: string };
   teamConversation?: TeamConversation;
+  delegatedRun?: DelegatedRun;
   memory?: {
     service: ViberMemory;
     scope: MemoryTurnScope;
@@ -272,8 +280,26 @@ export class AgentRunner {
       throw new AdeError("isolation", "A team turn requires its own conversation workspace.");
     }
 
-    const sessionId = options.viberSession?.sessionId ?? team?.id;
-    const assignment = viberWorkspace ?? team?.workspace;
+    const delegated = options.delegatedRun;
+    if (
+      delegated &&
+      (!conversation ||
+        options.viberSession ||
+        team ||
+        options.memory ||
+        options.conversation ||
+        options.nativeTools ||
+        options.sharedComputer ||
+        options.background ||
+        t.id !== delegated.workspace.id ||
+        delegated.workspace.workspace_kind !== "managed" ||
+        delegated.workspace.repo_id !== null)
+    ) {
+      throw new AdeError("isolation", "A delegated task requires its own fresh workspace.");
+    }
+
+    const sessionId = options.viberSession?.sessionId ?? team?.id ?? delegated?.id;
+    const assignment = viberWorkspace ?? team?.workspace ?? delegated?.workspace;
     if (!assignment && !options?.workspace) {
       throw new AdeError("invalid_state", "No workspace path specified for execution");
     }
@@ -330,6 +356,7 @@ export class AgentRunner {
       }
 
       team?.bindRun(id);
+      delegated?.bindRun(id);
     });
 
     this.emit({ event: "usage.changed", session_id: sessionId });
@@ -360,7 +387,13 @@ export class AgentRunner {
     const dir = join(
       this.root,
       "logs",
-      options.viberSession ? `viber-${options.viberSession.sessionId}` : team ? `team-${t.id}` : id,
+      options.viberSession
+        ? `viber-${options.viberSession.sessionId}`
+        : team
+          ? `team-${t.id}`
+          : delegated
+            ? `delegation-${delegated.id}`
+            : id,
     );
 
     let cwd = "";
