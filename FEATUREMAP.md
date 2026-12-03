@@ -129,10 +129,7 @@ sequenceDiagram
         end
     end
     User->>Chat: Continue where you left off
-    opt Turn ended by a crash or failure that may have changed files or run commands
-        Chat-->>User: Show activity and request acknowledgment
-        User->>Chat: Acknowledge the possible effects
-    end
+    Note over Chat: Send and Continue act on the click · prior activity stays in the timeline
     alt Provider confirms the saved thread
         alt Provider reported the stopped turn
             Chat->>Provider: Send only Continue where you left off to the saved or prepared thread
@@ -321,4 +318,69 @@ flowchart LR
     Panel --> Models["Model picker per member · used from the next reply"]
     Panel --> Schedules["Schedules dropdown · every member's schedules with owner"]
     Team --> Colors["Sender names and mentions in avatar colors · face added when colors match"]
+```
+
+```mermaid
+flowchart LR
+    Providers["Providers"] --> Probe["Detect Claude Code version in sandbox"]
+    Probe --> API["Claude API key"]
+    Probe --> Subscription["Claude Code subscription · native browser sign-in and status"]
+    Subscription --> Gate["Vibestar dispatch requires Anthropic approval"]
+    API --> Picker["Choose a Claude model · top four first, Show more for the rest"]
+    Picker --> CLI["Stream Viber turns through the installed CLI"]
+    CLI --> Transcript
+    CLI --> Stop["Stop sends an immediate interrupt"]
+    Stop -->|Native transcript confirmed| Continue["Continue in the same session"]
+    Stop -->|Session unavailable| NewMessage["Send a new message · original prompt stays editable"]
+    CLI -->|Transcript not saved| Lost["Inline error · send a new message to start a fresh session in the same chat"]
+    CLI -->|Fable Console credit error| Credits["Choose another model or open Claude Console Billing"]
+    Probe --> Error["Installation or sandbox diagnostic"]
+    Transcript[("Vibestar-owned Claude transcript")] --> Removal["Remove with Viber or Team"]
+    Clear["/clear"] --> Session["Start a fresh session"]
+```
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Chat as Sending Viber chat
+    participant Core as Core delegation
+    participant Target as Other Viber's own chat
+
+    User->>Chat: Ask the Viber to involve another Viber
+    Note over Chat: Tool instruction: only delegate when the user asks · the model judges intent
+    Chat->>Core: list_vibers · then delegate_to_viber with task and minimal context
+    alt Self or unknown Viber, more than 3 per turn, or chat awaiting recovery
+        Core-->>Chat: Rejected · nothing sent · no other Viber chosen
+    else Same request again in this turn
+        Core-->>Chat: Same delegation and outcome
+    else Accepted
+        Core->>Core: Record as queued in SQLite · checkout must belong to the sender
+        Core-->>Chat: Delegation ID · queued · nothing waits inside the tool call
+        opt wait_for_vibers with delegation IDs
+            alt All already finished
+                Core-->>Chat: Results at once
+            else Still queued or running
+                Core->>Core: Record the wait in SQLite
+                Core-->>Chat: Suspended · the model ends its turn and frees its execution slot
+                Note over Chat: Banner on the prompt box: "Waiting for Reviewer to return" with Stop waiting · the user can still send messages
+            end
+        end
+        Note over Chat,Core: delegation_status returns status, reply and error for this chat's own delegations
+        Note over Core: When any turn ends, a chat is cleared, maintenance ends or the core starts: queued user messages first, then the oldest queued Viber message per free Viber and idle sender checkout · busy or recovering targets keep it queued · a deleted target chat fails it
+        Core->>Target: Normal message · "Sent by" label · its native thread · created if no chat yet
+        Note over Target: Works in the sender's checkout, uncommitted changes included, also on Continue · the sender cannot start a turn there until it ends · its own permissions · cannot delegate again
+        alt Replied
+            Target-->>Core: Reply shown in its chat
+        else Failed, or stopped from its chat
+            Target-->>Core: Error or cancelled
+            Core-->>Chat: Warning in the sender's chat if it or a Continue may have changed the checkout · stopping the sender alone never stops it
+        end
+        opt The sender waits and every awaited delegation finished
+            Note over Core: After queued user messages · once the sender's chat and checkout are free
+            Core->>Chat: New turn in its existing chat and native thread with every awaited reply or error as Markdown · labeled with the Vibers' names · delegation IDs only in the hidden framing · long replies shortened
+            Chat-->>User: Continues the original task
+        end
+        Note over Chat,Core: Stop or /clear in the waiting chat ends the wait · the delegated work keeps running
+    end
+    Note over Core: After restart: queued messages stay queued · posted ones are never sent again · they keep a recorded reply, failure or stop, others interrupted · waits are kept and resume the sender, unless its suspended turn was interrupted and awaits the user's recovery choice
 ```

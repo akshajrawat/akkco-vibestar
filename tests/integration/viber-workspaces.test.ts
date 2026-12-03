@@ -77,6 +77,25 @@ it("keeps each session's owned workspace and removes it when its Viber is delete
     release();
     await expect(rpc.call("profile.delete", { profile_id })).rejects.toThrow();
 
+    const transcriptDirectory = (sessionId: string) =>
+      join(
+        engine.root,
+        "state",
+        "claude-sessions",
+        engine.viberSessions.store.workspace(sessionId).id,
+      );
+
+    const transcript = transcriptDirectory(managed.id);
+    const siblingTranscript = transcriptDirectory(sibling.id);
+    const nativeHistory = join(directory, "native-home", ".claude", "projects");
+    for (const path of [transcript, siblingTranscript, nativeHistory]) {
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, "synthetic.jsonl"), "synthetic transcript");
+    }
+
+    engine.viberSessions.store.clearContext(managed.id, profile_id, randomUUID());
+    await expect(stat(transcript)).resolves.toBeDefined();
+
     const logs = join(engine.root, "logs", `viber-${managed.id}`);
     await symlink(siblingFiles, logs);
 
@@ -90,6 +109,12 @@ it("keeps each session's owned workspace and removes it when its Viber is delete
     await writeFile(join(logs, "run.jsonl"), "synthetic log");
     await rpc.call("profile.delete", { profile_id, confirmed: true });
     await expect(stat(logs)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(transcript)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const path of [siblingTranscript, nativeHistory]) {
+      await expect(readFile(join(path, "synthetic.jsonl"), "utf8")).resolves.toBe(
+        "synthetic transcript",
+      );
+    }
 
     const workspace = engine.viberSessions.store.workspace(repository.id);
     const branch = `refs/heads/${workspace.branch_name}`;

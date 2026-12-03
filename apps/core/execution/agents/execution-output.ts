@@ -15,7 +15,10 @@ export const executionSchema = (execution: AgentExecution, custom?: z.ZodType) =
   }
 
   return {
-    conversation: ConversationOutputSchema,
+    conversation:
+      execution.provider === "claude"
+        ? ConversationOutputSchema
+        : ConversationOutputSchema.omit({ transcriptLost: true }),
     summary: z.object({ summary: z.string() }).strict(),
     plan: planSchemas[1],
     refinement: planSchemas[2],

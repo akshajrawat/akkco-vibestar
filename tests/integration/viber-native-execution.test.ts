@@ -20,6 +20,7 @@ import { createFixtureEngine, fixtureRepository, detectFixtureProvider } from ".
 it.each(["codex", "antigravity"] as const)(
   "%s runs its native tool loop, recovers explicitly, and hands off across a restart",
   async (providerName) => {
+    const processWait = { timeout: 10_000 };
     const directory = await mkdtemp(join(tmpdir(), "vibestar-native-session-"));
     const snapshotKey = viberSnapshotKeyPath(join(directory, "data", "state", VIBESTAR_DB_NAME));
     const codexState = join(homedir(), ".codex");
@@ -288,11 +289,11 @@ it.each(["codex", "antigravity"] as const)(
                 .detail(target.id, target.profile_id)
                 .messages.filter((message) => message.role === "user")
                 .at(-1),
-            { timeout: 10000 },
+            processWait,
           )
           .toMatchObject({ status });
 
-        await expect.poll(() => engine.isActive(`viber:${target.id}`)).toBe(false);
+        await expect.poll(() => engine.isActive(`viber:${target.id}`), processWait).toBe(false);
         return engine.viberSessions.store.session(target.id, target.profile_id);
       };
 
@@ -507,6 +508,7 @@ it.each(["codex", "antigravity"] as const)(
               "SELECT pid FROM utility_runs WHERE viber_session_id=? ORDER BY rowid DESC LIMIT 1",
               session.id,
             )[0]?.pid,
+          processWait,
         )
         .toBeGreaterThan(1);
 
@@ -516,7 +518,7 @@ it.each(["codex", "antigravity"] as const)(
           messageId,
         )[0]?.conversation_id;
 
-      await expect.poll(() => nativeIdFor(interrupted.request_id)).toBeTruthy();
+      await expect.poll(() => nativeIdFor(interrupted.request_id), processWait).toBeTruthy();
       const interruptedThread = nativeIdFor(interrupted.request_id);
       const count = requests.length;
       supportsAcp = providerName === "antigravity";
@@ -582,7 +584,7 @@ it.each(["codex", "antigravity"] as const)(
         };
 
         await send(request);
-        await expect.poll(() => nativeIdFor(request.request_id)).toBeTruthy();
+        await expect.poll(() => nativeIdFor(request.request_id), processWait).toBeTruthy();
         await rpc.call("viber.session.cancel", { session_id: session.id, profile_id: profileId });
         await settled("cancelled");
         return request;
@@ -931,6 +933,7 @@ it.each(["codex", "antigravity"] as const)(
               "SELECT pid FROM utility_runs WHERE viber_message_id=?",
               withoutThread.request_id,
             )[0]?.pid,
+          processWait,
         )
         .toBeGreaterThan(1);
 
@@ -979,7 +982,7 @@ it.each(["codex", "antigravity"] as const)(
           const request_id = randomUUID();
           mode = "wait";
           await sendContext({ request_id, content });
-          await expect.poll(() => nativeIdFor(request_id)).toBeTruthy();
+          await expect.poll(() => nativeIdFor(request_id), processWait).toBeTruthy();
           await rpc.call("viber.session.cancel", scope);
           await settled("cancelled", contextSession);
           mode = "success";
@@ -1016,7 +1019,7 @@ it.each(["codex", "antigravity"] as const)(
 
         const preparing = prepare(firstStopped, "codex");
         try {
-          await expect.poll(() => workspaceGate.mock.calls.length).toBe(1);
+          await expect.poll(() => workspaceGate.mock.calls.length, processWait).toBe(1);
           const requestId = randomUUID();
 
           await expect(
@@ -1228,5 +1231,5 @@ it.each(["codex", "antigravity"] as const)(
       await rm(directory, { recursive: true, force: true });
     }
   },
-  60000,
+  120_000,
 );

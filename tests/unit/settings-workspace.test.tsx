@@ -1,9 +1,20 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 import { defaultSettings } from "../../apps/core/domain";
 import { SettingsPage } from "../../apps/desktop/features/settings/SettingsPage";
+import { AuthDialog } from "../../apps/desktop/features/providers/AuthDialog";
+import { ProvidersPage } from "../../apps/desktop/features/providers/ProvidersPage";
 import { useProviders } from "../../apps/desktop/hooks/useWorkspace";
 import { GlobalNotifications } from "../../apps/desktop/app/GlobalNotifications";
 import { notifications } from "../../apps/desktop/lib/notifications";
@@ -126,17 +137,17 @@ it("saves setting changes automatically across categories", async () => {
   expect(screen.queryByText("Local repository discovery")).toBeNull();
 });
 
-it("uses switches for Viber sharing and Memory under Viber Workspaces with independent provider memory controls", async () => {
+it("uses switches for Viber sharing and Memory under Viber Workspaces without provider recall controls", async () => {
   vi.mocked(useProviders).mockReturnValue({
-    providers: ["codex", "antigravity", "opencode"].map((provider) => ({
+    providers: ["codex", "antigravity", "opencode", "claude"].map((provider) => ({
       provider,
       installed: true,
-      connected: true,
+      connected: provider !== "claude",
       version: "fixture",
       models: [],
       efforts: [],
       capabilities: [],
-      error: null,
+      error: provider === "claude" ? "Connect Claude Code in Settings → Providers." : null,
     })),
     loading: false,
     error: "",
@@ -189,6 +200,13 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces with indep
 
   expect(screen.getByRole("heading", { name: "OpenAI Codex" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Google Antigravity" })).toBeTruthy();
+
+  expect(screen.getByRole("heading", { name: "Claude Code" })).toBeTruthy();
+  expect(screen.getByText("Connect Claude Code in Settings → Providers.")).toBeTruthy();
+  const claudeSection = screen.getByRole("heading", { name: "Claude Code" }).closest("section")!;
+  expect(within(claudeSection).getByLabelText("Claude API key")).toBeTruthy();
+  expect(within(claudeSection).queryByRole("button", { name: /Connect/i })).toBeNull();
+
   expect(screen.queryByRole("checkbox", { name: /share recalled memories/i })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "General" }));
@@ -501,4 +519,266 @@ it("protects a repository connection draft without changing its connection RPC",
   fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
   expect((path as HTMLInputElement).value).toBe("/unsaved/repository");
   expect(rpc).not.toHaveBeenCalled();
+});
+
+it("manages explicit Claude API key vs subscription auth modes in Providers", async () => {
+  const refreshProviders = vi.fn(async () => {});
+  let authMode: "api_key" | "subscription" = "api_key";
+  let apiKeyConfigured = false;
+  let loggedIn = false;
+
+  const setMockProviders = () => {
+    vi.mocked(useProviders).mockReturnValue({
+      providers: [
+        {
+          provider: "claude",
+          installed: true,
+          connected: authMode === "api_key" && apiKeyConfigured,
+          version: "2.1.335 (Claude Code)",
+          accountLabel:
+            authMode === "api_key" && apiKeyConfigured ? "Claude Console API key" : undefined,
+          claudeAuth: {
+            mode: authMode,
+            apiKeyConfigured,
+            ...(authMode === "subscription"
+              ? {
+                  subscription: {
+                    loggedIn,
+                    ...(loggedIn
+                      ? {
+                          authMethod: "claude.ai",
+                          planTier: "pro",
+                          email: "user@example.com",
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
+          },
+          models: [],
+          efforts: [],
+          capabilities: [],
+          error:
+            authMode === "subscription"
+              ? "Claude Code subscription discovery and Vibestar turns are disabled without Anthropic approval."
+              : apiKeyConfigured
+                ? null
+                : "Configure a Claude Console API key in Settings → Providers.",
+        },
+      ],
+      loading: false,
+      error: "",
+      refresh: refreshProviders,
+    });
+  };
+
+  rpc.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+    if (method === "claude.apiKey.set") {
+      if (!String(params.apiKey).startsWith("sk-ant-api")) {
+        throw new Error("Enter a valid Claude Console API key starting with sk-ant-api.");
+      }
+
+      apiKeyConfigured = true;
+      setMockProviders();
+      return { configured: true };
+    }
+
+    if (method === "claude.apiKey.clear") {
+      apiKeyConfigured = false;
+      setMockProviders();
+      return { configured: false };
+    }
+
+    if (method === "claude.auth.setMode") {
+      authMode = params.mode as "api_key" | "subscription";
+      setMockProviders();
+      return { mode: authMode };
+    }
+
+    if (method === "claude.subscription.logout") {
+      loggedIn = false;
+      setMockProviders();
+      return null;
+    }
+
+    return {};
+  });
+
+  setMockProviders();
+  const { rerender } = render(<ProvidersPage />);
+
+  expect(screen.getByRole("button", { name: "Claude API key" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+
+  expect(screen.queryByRole("button", { name: "Connect Claude Code" })).toBeNull();
+
+  const input = screen.getByLabelText("Claude API key");
+  fireEvent.change(input, { target: { value: "sk-ant-oat01-token" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save API key" }));
+  await screen.findByRole("alert");
+  expect(screen.getByRole("alert").textContent).toContain("sk-ant-api");
+
+  fireEvent.change(input, { target: { value: "sk-ant-api03-test-key" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save API key" }));
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith("claude.apiKey.set", { apiKey: "sk-ant-api03-test-key" }),
+  );
+
+  rerender(<ProvidersPage />);
+  expect(screen.getByText("Connected")).toBeTruthy();
+  expect(screen.getByText("Claude Console API key")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove API key" }));
+  await waitFor(() => expect(rpc).toHaveBeenCalledWith("claude.apiKey.clear", {}));
+  rerender(<ProvidersPage />);
+  expect(screen.queryByRole("button", { name: "Remove API key" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Claude Code subscription" }));
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith("claude.auth.setMode", { mode: "subscription" }),
+  );
+
+  rerender(<ProvidersPage />);
+  expect(screen.getByText("Subscription gated")).toBeTruthy();
+  expect(screen.getByText("Native CLI: Not signed in")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Connect Claude Code" })).toBeTruthy();
+
+  loggedIn = true;
+  setMockProviders();
+  rerender(<ProvidersPage />);
+
+  expect(
+    screen.getByText("Native CLI: Signed in · claude.ai · pro · user@example.com"),
+  ).toBeTruthy();
+
+  expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  await waitFor(() => expect(rpc).toHaveBeenCalledWith("claude.subscription.logout", {}));
+});
+
+it("recognizes native Claude CLI sign-in completion in AuthDialog while subscription stays gated", async () => {
+  let listener:
+    ((event: { event: string; session_id?: string; text?: string }) => void) | undefined;
+
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => ({
+      matches: false,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })),
+  );
+
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe = () => {};
+
+      disconnect = () => {};
+    },
+  );
+
+  Object.defineProperty(window, "vibestar", {
+    configurable: true,
+    value: {
+      rpc,
+      subscribe: (cb: typeof listener) => {
+        listener = cb;
+        return Promise.resolve(() => {});
+      },
+      saveDesktopSettings: saveDesktop,
+      desktopSettings: async () => ({
+        config: { distro: "", data_home: "", helper_path: "" },
+        distros: [],
+        native_windows: false,
+      }),
+    },
+  });
+
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "auth.connect") {
+      return { session_id: sessionId };
+    }
+
+    if (method === "providers.detect") {
+      return [
+        {
+          provider: "claude",
+          installed: true,
+          connected: false,
+          version: "2.1.335 (Claude Code)",
+          models: [],
+          efforts: [],
+          capabilities: [],
+          claudeAuth: {
+            mode: "subscription",
+            apiKeyConfigured: false,
+            subscription: { loggedIn: true, authMethod: "claude.ai", planTier: "pro" },
+          },
+          error:
+            "Claude Code subscription discovery and Vibestar turns are disabled without Anthropic approval.",
+        },
+      ];
+    }
+
+    return null;
+  });
+
+  const done = vi.fn();
+  render(<AuthDialog provider="claude" initiallyConnected={false} done={done} />);
+  await waitFor(() => expect(rpc).toHaveBeenCalledWith("auth.connect", { provider: "claude" }));
+
+  act(() => {
+    listener?.({ event: "auth.closed", session_id: sessionId });
+  });
+
+  await screen.findByText("✓ Native CLI login completed. Select Done to continue.");
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(done).toHaveBeenCalledOnce();
+});
+
+it("starts fresh provider detection after an in-flight request predating an auth change", async () => {
+  const { useProviders: useLiveProviders } = await vi.importActual<
+    typeof import("../../apps/desktop/hooks/useWorkspace")
+  >("../../apps/desktop/hooks/useWorkspace");
+
+  let completeStale!: (providers: unknown) => void;
+
+  const stale = new Promise((resolve) => {
+    completeStale = resolve;
+  });
+
+  const fresh = [{ provider: "claude", connected: true }];
+
+  rpc.mockReset();
+  rpc.mockReturnValueOnce(stale).mockResolvedValueOnce(fresh);
+
+  const { result } = renderHook(() => useLiveProviders());
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+  let refreshed!: Promise<void>;
+
+  act(() => {
+    refreshed = result.current.refresh(true, true);
+  });
+
+  expect(rpc).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    completeStale([{ provider: "claude", connected: false }]);
+    await refreshed;
+  });
+
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+    "providers.detect",
+    "providers.detect",
+  ]);
+
+  expect(result.current.providers).toEqual(fresh);
 });

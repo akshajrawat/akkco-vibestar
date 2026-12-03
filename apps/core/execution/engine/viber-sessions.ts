@@ -1,7 +1,8 @@
-import type { z } from "zod";
+import { z } from "zod";
 import { ScheduledOutputSchema, type ScheduledOutput } from "../../vibers/scheduled-output";
 import type { ViberSchedule } from "../../vibers/schedule-contracts";
 import { schedulingTools } from "../../tools/scheduling/tools";
+import { delegationTools } from "../../tools/delegation/tools";
 import { openNativeTools, type NativeTool } from "../../tools/transport";
 import { browserTool } from "../../tools/computer/browser";
 import { UserActions } from "../../tools/user-actions/service";
@@ -20,8 +21,21 @@ import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
 import { providerTraits } from "../providers/registry";
+import { execute, redact } from "../runtime/process";
+import { sandboxInvocation } from "../runtime/sandbox";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
+
+/**
+ * A message Vibestar posts as an ordinary turn of this chat: another Viber's request, or the
+ * results a suspended Viber waited for.
+ */
+export interface DeliveredMessage {
+  /** Tells the Viber where the message came from; it is not shown in the chat. */
+  framing: string;
+  /** The sender's session, whose checkout a request from another Viber works in. */
+  checkout?: { sessionId: string; profileId: string };
+}
 
 /** Explicit turns use the same foreground admission, cancellation and runner as other executions. */
 export class ViberSessions {
@@ -33,6 +47,9 @@ export class ViberSessions {
 
   /** Settles once each session's latest turn has recorded its final status. */
   private readonly turns = new Map<string, Promise<unknown>>();
+
+  /** Sessions whose checkout a turn in another Viber's chat is using. */
+  private readonly lentCheckouts = new Set<string>();
 
   constructor(
     private readonly host: Pick<
@@ -47,6 +64,7 @@ export class ViberSessions {
       | "memory"
       | "computers"
       | "schedules"
+      | "delegations"
     >,
     private readonly state: ExecutionState,
     private readonly runner: AgentRunner,
@@ -103,7 +121,7 @@ export class ViberSessions {
         this.state.repositoryController.signal,
         async (signal) => {
           let preparation = this.store.continuationPreparation(input);
-          if (!preparation) {
+          if (!preparation || preparation.execution.provider === "claude") {
             this.store.finishContinuationPreparation(input);
             return;
           }
@@ -172,11 +190,27 @@ export class ViberSessions {
       }
 
       const cleared = this.store.clearContext(input.session_id, input.profile_id, input.request_id);
+      // A cleared chat no longer has the task its awaited results belong to.
+      this.host.delegations.store.dropWait(input.session_id);
       this.host.changed();
+      // A chat that waited for the user's recovery choice can now take queued Viber messages.
+      this.host.delegations.dispatch();
       return cleared;
     }
 
-    return this.sendTurn(input);
+    const turn = this.sendTurn(input);
+
+    void turn.done.catch((error: unknown) => {
+      process.stderr.write(`Could not finish a Viber turn: ${redact(String(error))}\n`);
+    });
+
+    return turn.message;
+  };
+
+  deliver = (raw: z.input<typeof ViberSessionSendSchema>, delivered: DeliveredMessage) => {
+    const input = ViberSessionSendSchema.parse(raw);
+    this.host.assertAvailable();
+    return this.sendTurn(input, delivered);
   };
 
   takeUserAction = (sessionId: string, profileId: string, actionId: string) => {
@@ -397,7 +431,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     );
   };
 
-  private sendTurn = (input: SendRequest) => {
+  private sendTurn = (input: SendRequest, delivered?: DeliveredMessage) => {
     const key = `viber:${input.session_id}`;
     if (this.preparing.has(key) || this.operations.isQueued(key)) {
       throw new AdeError("busy", "This Viber is already preparing or handling a queued message.");
@@ -412,7 +446,33 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       throw new AdeError("busy", "A user is signing in on Shared Computer.");
     }
 
-    const snapshot = this.store.capture(input);
+    // Continuing a delivered message keeps working in the sender's checkout.
+    const checkout =
+      delivered?.checkout ??
+      (input.continue_message_id
+        ? this.host.delegations.store.checkout(input.continue_message_id)
+        : undefined);
+
+    // One turn at a time writes to a checkout.
+    if (checkout) {
+      const senderKey = `viber:${checkout.sessionId}`;
+      if (
+        this.lentCheckouts.has(checkout.sessionId) ||
+        this.host.isActive(senderKey) ||
+        this.preparing.has(senderKey) ||
+        this.operations.isQueued(senderKey)
+      ) {
+        throw new AdeError("busy", "The sender's checkout is in use. Try again when it is free.");
+      }
+    } else if (this.lentCheckouts.has(input.session_id)) {
+      throw new AdeError(
+        "busy",
+        "Another Viber is working in this chat's checkout. Wait for it to finish.",
+      );
+    }
+
+    const snapshot = this.store.capture(input, delivered?.framing);
+
     const allowed = () => this.host.db.settings().allow_viber_communication;
 
     const resource = shareWorkspace
@@ -438,7 +498,18 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       this.state.repositoryController.signal,
       async (signal) => {
         try {
-          const workspace = await this.prepareWorkspace(input.session_id, input.profile_id, signal);
+          if (checkout) {
+            this.store.activeSession(checkout.sessionId, checkout.profileId);
+          }
+
+          // Every workspace tool uses the checkout this turn works in.
+          const workspaceSessionId = checkout?.sessionId ?? input.session_id;
+
+          const workspace = await this.prepareWorkspace(
+            workspaceSessionId,
+            checkout?.profileId ?? input.profile_id,
+            signal,
+          );
 
           const memory = this.host.memory;
 
@@ -451,7 +522,10 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           };
 
           const userMessage =
-            !input.continue_message_id && !/^\s*\/[\w-]+(?:\s|$)/.test(input.content);
+            !delivered &&
+            !checkout &&
+            !input.continue_message_id &&
+            !/^\s*\/[\w-]+(?:\s|$)/.test(input.content);
 
           const suggestionSignal = userMessage ? memory.suggestionSignal(input.content) : undefined;
 
@@ -472,7 +546,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
             const evidence = scheduleEvidenceTools(
               this.host,
-              this.store.workspace(input.session_id),
+              this.store.workspace(workspaceSessionId),
             );
 
             const tools = [
@@ -489,10 +563,93 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   assertScheduleEvidence(instructions, browser?.verified, evidence.files),
                 providerTraits(snapshot.execution.provider).schedules,
               ),
+              // A delivered message cannot be passed on, so delegation stays one level deep.
+              ...(checkout
+                ? []
+                : delegationTools(this.host.delegations, {
+                    sessionId: input.session_id,
+                    profileId: input.profile_id,
+                    messageId: input.request_id,
+                  })),
             ];
 
             if (browser) {
               tools.push(browser.tool, this.userActions.browserAction(input.session_id, browser));
+            }
+
+            if (snapshot.execution.provider === "claude") {
+              const readOnly = snapshot.execution.access === "read-only";
+
+              tools.push({
+                name: "run_shell",
+                description:
+                  "Run a Bash script in the current Viber workspace sandbox. Use this for shell commands, Git, tests, and the Shared Computer command endpoint when available. Use a new call for each script.",
+                input: z.strictObject({
+                  script: z
+                    .string()
+                    .trim()
+                    .min(1)
+                    .max(32000)
+                    .refine((script) => !script.includes("\0")),
+                }),
+                run: async (input, toolSignal) => {
+                  const { script } = input as { script: string };
+                  const assignment = this.store.workspace(workspaceSessionId);
+
+                  const invocation = await sandboxInvocation(
+                    this.host.root,
+                    this.host.db,
+                    assignment,
+                    {
+                      program: "/bin/bash",
+                      args: ["--noprofile", "--norc", "-c", script],
+                    },
+                    readOnly,
+                    undefined,
+                    undefined,
+                    undefined,
+                    [],
+                    workspaceSessionId,
+                    sharedComputer,
+                  );
+
+                  if (!readOnly) {
+                    await this.host.git.assertWritableWorkspaceEntries(assignment);
+                  }
+
+                  const result = await execute({
+                    ...invocation,
+                    cwd: workspace,
+                    signal: toolSignal,
+                    timeoutMs: 125_000,
+                    beforeSpawn: () => {
+                      if (sharedComputer) {
+                        if (!allowed()) {
+                          throw new AdeError(
+                            "computer_permission",
+                            "Shared Computer access was revoked.",
+                          );
+                        }
+
+                        assertNoTakeover();
+                      }
+                    },
+                  });
+
+                  const limit = 16000;
+                  return {
+                    code: result.code,
+                    stdout: result.stdout.slice(0, limit),
+                    stderr: result.stderr.slice(0, limit),
+                    truncated: Boolean(
+                      result.stdout_truncated ||
+                      result.stderr_truncated ||
+                      result.stdout.length > limit ||
+                      result.stderr.length > limit,
+                    ),
+                  };
+                },
+              });
             }
 
             const nativeTools = await openNativeTools(this.host.root, tools, signal);
@@ -519,10 +676,23 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   sharedComputer,
                   assertSharedComputerAvailable: sharedComputer ? assertNoTakeover : undefined,
                   nativeTools,
-                  systemInstructions,
+                  systemInstructions:
+                    snapshot.execution.provider === "claude"
+                      ? [
+                          systemInstructions,
+                          snapshot.profile.instructions,
+                          "Use the run_shell tool for workspace commands and for the Shared Computer shell when enabled.",
+                        ]
+                          .filter(Boolean)
+                          .join("\n\n")
+                      : systemInstructions,
                   conversation: snapshot.conversation,
                   originalPrompt: snapshot.originalPrompt,
-                  viberSession: { sessionId: input.session_id, messageId: input.request_id },
+                  viberSession: {
+                    sessionId: input.session_id,
+                    messageId: input.request_id,
+                    checkoutSessionId: checkout?.sessionId,
+                  },
                   memory: {
                     service: memory,
                     scope,
@@ -571,7 +741,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             input.request_id,
             signal.aborted ? (this.state.closed ? "interrupted" : "cancelled") : "failed",
             undefined,
-            String(error),
+            signal.aborted ? undefined : String(error),
           );
         } finally {
           this.host.changed();
@@ -581,32 +751,51 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     );
 
     // A failed admission must finish the captured message even if no turn started.
-    const settled = completed
-      .catch((error) => {
-        const status = this.state.closed
-          ? "interrupted"
-          : error instanceof AdeError && error.kind === "cancelled"
-            ? "cancelled"
-            : "failed";
+    const finished = completed.then(undefined, (error: unknown) => {
+      const status = this.state.closed
+        ? "interrupted"
+        : error instanceof AdeError && error.kind === "cancelled"
+          ? "cancelled"
+          : "failed";
 
-        this.store.finish(
-          input.request_id,
-          status,
-          undefined,
-          status === "failed" ? String(error) : undefined,
-        );
+      this.store.finish(
+        input.request_id,
+        status,
+        undefined,
+        status === "failed" ? String(error) : undefined,
+      );
 
-        this.host.changed();
-      })
-      .finally(() => {
-        if (this.turns.get(key) === settled) {
-          this.turns.delete(key);
-        }
-      });
+      this.host.changed();
+    });
+
+    const settled = finished.finally(() => {
+      if (this.turns.get(key) === settled) {
+        this.turns.delete(key);
+      }
+    });
 
     this.turns.set(key, settled);
+
+    if (checkout) {
+      this.lentCheckouts.add(checkout.sessionId);
+    }
+
+    const done = checkout
+      ? finished.finally(() => {
+          this.lentCheckouts.delete(checkout.sessionId);
+          // A delivered message warns its sender through its delegation; a Continue warns here.
+          if (!delivered) {
+            this.host.delegations.store.warnContinuation(
+              input.request_id,
+              checkout.sessionId,
+              snapshot.profile.name,
+            );
+          }
+        })
+      : finished;
+
     this.host.changed();
-    return this.store.previous(input)!;
+    return { message: this.store.previous(input)!, done };
   };
 
   detail = (sessionId: string, profileId: string) => {
@@ -616,6 +805,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       ...detail,
       user_actions: this.userActions.list(sessionId),
       queued: this.operations.isQueued(`viber:${sessionId}`),
+      waiting_for: this.host.delegations.store.waitingFor(sessionId),
       runs: this.host.db.all(
         "SELECT * FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
         sessionId,
@@ -627,13 +817,18 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     };
   };
 
+  /** Stops the running turn and any wait for other Vibers, so the chat is not resumed later. */
   cancel = async (sessionId: string, profileId: string) => {
     this.store.session(sessionId, profileId);
+    this.host.delegations.store.dropWait(sessionId);
 
     const stopped = this.turns.get(`viber:${sessionId}`);
     await this.operations.stopActivity(`run:viber:${sessionId}`);
     await stopped;
 
+    // The stopped turn may have suspended itself before it ended.
+    this.host.delegations.store.dropWait(sessionId);
+    this.host.changed(sessionId);
     return this.detail(sessionId, profileId);
   };
 }

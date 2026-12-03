@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { AdeError, now } from "../domain";
-import type { AgentExecution } from "../execution/contracts";
+import { transcriptLostNotice, type AgentExecution } from "../execution/contracts";
 import { redact } from "../execution/runtime/process";
 import type { Database } from "../storage/database";
 import { ViberWorkspaceSchema, type AgentProfile, type ViberWorkspace } from "../vibers/contracts";
@@ -555,7 +555,8 @@ export class TeamStore {
     )[0];
 
     return saved?.status === "ready" &&
-      saved.configuration === threadConfiguration(profile.execution, profile.instructions)
+      (profile.execution.provider === "claude" ||
+        saved.configuration === threadConfiguration(profile.execution, profile.instructions))
       ? saved
       : undefined;
   };
@@ -668,6 +669,7 @@ export class TeamStore {
     status: "completed" | "failed" | "cancelled" | "interrupted",
     result?: {
       summary: string;
+      transcriptLost?: true;
       profile: AgentProfile;
       receivedThrough: number;
       roster?: TeamRosterMember[];
@@ -696,7 +698,11 @@ export class TeamStore {
         status,
         content,
         JSON.stringify(mentions),
-        error ? redact(String(error)).slice(0, 32000) : null,
+        result?.transcriptLost
+          ? transcriptLostNotice
+          : error
+            ? redact(String(error)).slice(0, 32000)
+            : null,
         result ? this.nextPublication() : null,
         status,
         timestamp,
@@ -705,8 +711,9 @@ export class TeamStore {
 
       if (result) {
         this.db.run(
-          "UPDATE viber_team_threads SET received_through=?,status='ready' WHERE team_id=? AND profile_id=? AND provider=?",
+          "UPDATE viber_team_threads SET received_through=?,status=? WHERE team_id=? AND profile_id=? AND provider=?",
           result.receivedThrough,
+          result.transcriptLost ? "uncertain" : "ready",
           teamId,
           result.profile.id,
           result.profile.execution.provider,

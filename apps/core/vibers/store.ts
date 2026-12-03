@@ -5,7 +5,11 @@ import { AdeError, now, providerIds, type WorkspaceAssignment } from "../domain"
 import type { Database } from "../storage/database";
 import { openCodeRollbackModel } from "../storage/schema";
 import { redact } from "../execution/runtime/process";
-import { ConversationOutputSchema, type AgentExecution } from "../execution/contracts";
+import {
+  ConversationOutputSchema,
+  transcriptLostNotice,
+  type AgentExecution,
+} from "../execution/contracts";
 import {
   AgentProfileSchema,
   ConversationSelectionSchema,
@@ -44,6 +48,8 @@ type StoppedTurn = {
   threadId: string | null;
   plannedThreadId?: string;
   delivered: boolean;
+  /** False when a stopped Claude turn's native session was not saved. */
+  resumable: boolean;
   referenceOnly?: true;
 };
 
@@ -519,13 +525,35 @@ export class ViberSessionStore {
   detail = (sessionId: string, profileId: string): ViberSessionDetail => {
     const session = this.session(sessionId, profileId);
 
+    const latest = this.lastUserTurn(sessionId);
+
+    const stoppedClaude =
+      latest &&
+      ["cancelled", "interrupted"].includes(latest.status) &&
+      this.turnProvider(session, latest) === "claude";
+
     return {
       session,
       recovery_required: this.requiresRecovery(sessionId, profileId),
       continuable_message_id: this.continuableMessageId(session),
+      ...(stoppedClaude
+        ? { claude_can_continue: this.claudeTurnCanContinue(session, latest) }
+        : {}),
+      ...(latest?.status === "failed" && latest.transcript_lost
+        ? { claude_session_lost: true as const }
+        : {}),
       messages: this.db
         .all(
-          "SELECT *,json_extract(configuration,'$.continue_message_id') AS continue_message_id,CASE WHEN timeline_kind IS NOT NULL THEN 1 END AS local_schedule FROM viber_messages WHERE session_id=? ORDER BY rowid",
+          `SELECT *,json_extract(configuration,'$.continue_message_id') AS continue_message_id,CASE WHEN timeline_kind IS NOT NULL THEN 1 END AS local_schedule,
+           COALESCE(
+             (SELECT source_name FROM viber_delegations d WHERE d.target_message_id=viber_messages.id),
+             (SELECT group_concat(target_name,', ') FROM (SELECT DISTINCT target_name FROM viber_delegations d WHERE d.resume_message_id=viber_messages.id ORDER BY target_name))
+           ) AS sent_by,
+           COALESCE(
+             (SELECT json_array(source_profile_id) FROM viber_delegations d WHERE d.target_message_id=viber_messages.id),
+             NULLIF((SELECT json_group_array(target_profile_id) FROM (SELECT DISTINCT target_profile_id,target_name FROM viber_delegations d WHERE d.resume_message_id=viber_messages.id ORDER BY target_name)),'[]')
+           ) AS sent_by_ids
+           FROM viber_messages WHERE session_id=? ORDER BY rowid`,
           sessionId,
         )
         .map((row) => ViberMessageSchema.parse(row)),
@@ -562,6 +590,15 @@ export class ViberSessionStore {
       ...session.selection,
       output: "conversation" as const,
     };
+
+    if (!stopped.resumable) {
+      return null;
+    }
+
+    // Claude takes over another provider's stopped turn with reference context instead of a prepared thread.
+    if (stopped.provider !== "claude" && execution.provider === "claude") {
+      return stopped.id;
+    }
 
     const thread = this.compatibleThread(session, execution, profile.instructions);
     return continuesIn(stopped, thread, execution.provider) ? stopped.id : null;
@@ -761,25 +798,51 @@ export class ViberSessionStore {
     return history.slice(start);
   };
 
-  private latestStoppedTurn = (session: ViberSession): StoppedTurn | null => {
-    const previous = this.db.all<{
+  private lastUserTurn = (sessionId: string) =>
+    this.db.all<{
       id: string;
       status: string;
       content: string;
       configuration: string | null;
       conversation_id: string | null;
-      run_provider: string | null;
+      provider: string | null;
+      stopped_session: string | null;
+      transcript_lost: string | null;
       delivered: number;
     }>(
       // Providers report turn activity only after the prompt is dispatched, never during setup.
-      `SELECT m.id,m.status,m.content,m.configuration,r.conversation_id,r.provider AS run_provider,
+      `SELECT m.id,m.status,m.content,m.configuration,r.conversation_id,
+         r.provider,
+         json_extract(r.execution,'$.stoppedSession') AS stopped_session,
+         json_extract(r.execution,'$.transcriptLost') AS transcript_lost,
          EXISTS(SELECT 1 FROM utility_events e WHERE e.run_id=m.run_id AND e.kind IN
            ('message','analysis.status','file.read','file.changed','command.started','command.finished','test.result')) AS delivered
        FROM viber_messages m LEFT JOIN utility_runs r ON r.id=m.run_id
        WHERE m.session_id=? AND m.role='user' AND m.timeline_kind IS NULL ORDER BY m.rowid DESC LIMIT 1`,
-      session.id,
+      sessionId,
     )[0];
 
+  private turnProvider = (
+    session: ViberSession,
+    turn: NonNullable<ReturnType<ViberSessionStore["lastUserTurn"]>>,
+    capturedProvider?: AgentExecution["provider"],
+  ) =>
+    capturedProvider ??
+    (turn.provider && providerIds.includes(turn.provider as never)
+      ? (turn.provider as (typeof providerIds)[number])
+      : (session.thread?.provider ?? session.selection.provider));
+
+  private claudeTurnCanContinue = (
+    session: ViberSession,
+    turn: NonNullable<ReturnType<ViberSessionStore["lastUserTurn"]>>,
+  ) =>
+    !!turn.stopped_session &&
+    ["cancelled", "interrupted"].includes(turn.status) &&
+    turn.conversation_id === turn.stopped_session &&
+    session.threads.claude?.thread_id === turn.stopped_session;
+
+  private latestStoppedTurn = (session: ViberSession): StoppedTurn | null => {
+    const previous = this.lastUserTurn(session.id);
     if (!previous || !["cancelled", "interrupted"].includes(previous.status)) {
       return null;
     }
@@ -788,17 +851,16 @@ export class ViberSessionStore {
       ? this.db.viberSnapshots.read(previous.configuration, session.id, previous.id)
       : null;
 
+    const provider = this.turnProvider(session, previous, snapshot?.execution.provider);
+
     return {
       id: previous.id,
       originalPrompt: snapshot?.originalPrompt ?? snapshot?.request.content ?? previous.content,
-      provider:
-        snapshot?.execution.provider ??
-        (previous.run_provider && providerIds.includes(previous.run_provider as never)
-          ? (previous.run_provider as (typeof providerIds)[number])
-          : (session.thread?.provider ?? session.selection.provider)),
+      provider,
       threadId: previous.conversation_id,
       plannedThreadId: snapshot?.conversation.threadId,
       delivered: previous.delivered === 1,
+      resumable: provider !== "claude" || this.claudeTurnCanContinue(session, previous),
       referenceOnly: snapshot?.referenceOnly,
     };
   };
@@ -809,6 +871,13 @@ export class ViberSessionStore {
       throw new AdeError(
         "recovery",
         "Continue must target the latest stopped or interrupted turn.",
+      );
+    }
+
+    if (!stopped.resumable) {
+      throw new AdeError(
+        "recovery",
+        "The Claude session is unavailable. Send a new message to continue.",
       );
     }
 
@@ -824,6 +893,10 @@ export class ViberSessionStore {
       session.threads[execution.provider] ||
       (session.thread?.provider === execution.provider ? session.thread : null);
 
+    if (execution.provider === "claude") {
+      return thread;
+    }
+
     // Older threads included the model in the configuration hash.
     return thread &&
       [undefined, thread.model, ""].some(
@@ -836,6 +909,13 @@ export class ViberSessionStore {
   continuationPreparation = (input: ContinuationSelection, replaceThread = false) => {
     const session = this.writableSession(input.session_id, input.profile_id);
     const stopped = this.stoppedTurn(session, input.continue_message_id);
+    if (stopped.provider === "claude" && input.selection.provider !== "claude") {
+      throw new AdeError(
+        "recovery",
+        "Send a new message to switch providers after stopping Claude.",
+      );
+    }
+
     if (stopped.provider === input.selection.provider) {
       return null;
     }
@@ -931,9 +1011,11 @@ export class ViberSessionStore {
     }
   };
 
-  capture = (raw: z.input<typeof ViberSessionSendSchema>) =>
+  /** `framing` reaches the provider ahead of the message but is not saved as its content. */
+  capture = (raw: z.input<typeof ViberSessionSendSchema>, framing?: string) =>
     this.db.transaction(() => {
       const input = ViberSessionSendSchema.parse(raw);
+      const content = framing ? `${framing}\n\n${input.content}` : input.content;
       const session = this.writableSession(input.session_id, input.profile_id);
 
       const interrupted = input.continue_message_id
@@ -960,6 +1042,19 @@ export class ViberSessionStore {
 
       const targetProvider = execution.provider;
       const candidateThread = this.compatibleThread(session, execution, profile.instructions);
+      if (
+        interrupted?.provider === "claude" &&
+        (targetProvider !== "claude" || candidateThread?.thread_id !== interrupted.threadId)
+      ) {
+        throw new AdeError(
+          "recovery",
+          "The Claude session is unavailable. Send a new message to continue.",
+        );
+      }
+
+      if (targetProvider === "claude" && input.new_thread) {
+        throw new AdeError("context", "Send /clear to start a fresh Claude session.");
+      }
 
       if (
         this.requiresRecovery(session.id, input.profile_id, candidateThread) &&
@@ -971,7 +1066,15 @@ export class ViberSessionStore {
         );
       }
 
-      if (interrupted && !continuesIn(interrupted, candidateThread, targetProvider)) {
+      // Claude takes over another provider's stopped turn with reference context instead of a prepared thread.
+      const claudeHandoff =
+        !!interrupted && interrupted.provider !== "claude" && targetProvider === "claude";
+
+      if (
+        interrupted &&
+        !claudeHandoff &&
+        !continuesIn(interrupted, candidateThread, targetProvider)
+      ) {
         throw new AdeError(
           "recovery",
           "The stopped turn's session is no longer available. Send a new message instead.",
@@ -979,16 +1082,30 @@ export class ViberSessionStore {
       }
 
       const thread = input.new_thread ? null : candidateThread;
-      const changedProvider = !!interrupted && thread?.prepared_for === interrupted.id;
-      const referenceOnly = changedProvider || interrupted?.referenceOnly;
-      const minRowid = this.lastClearRowid(session.id);
 
-      const conversation = thread
+      const changedProvider =
+        !!interrupted && (claudeHandoff || thread?.prepared_for === interrupted.id);
+
+      const referenceOnly =
+        changedProvider ||
+        interrupted?.referenceOnly ||
+        (interrupted && targetProvider === "claude");
+
+      const minRowid = this.lastClearRowid(session.id);
+      const recoveryHistory = claudeHandoff ? this.history(session.id, minRowid, thread) : [];
+
+      const conversation = claudeHandoff
         ? {
-            threadId: thread.thread_id,
-            ...(thread.prepared_for ? { instructions: profile.instructions } : {}),
+            ...(thread ? { threadId: thread.thread_id } : {}),
+            instructions: profile.instructions,
+            context: referenceContext(recoveryHistory),
           }
-        : {};
+        : thread
+          ? {
+              threadId: thread.thread_id,
+              ...(thread.prepared_for ? { instructions: profile.instructions } : {}),
+            }
+          : {};
 
       const isProviderSwitch =
         (session.thread?.provider ?? session.selection.provider) !== targetProvider;
@@ -1037,7 +1154,7 @@ export class ViberSessionStore {
       }
 
       const missedMessages =
-        !interrupted && thread && isProviderSwitch
+        !interrupted && thread && (isProviderSwitch || targetProvider === "claude")
           ? this.history(session.id, minRowid, thread)
           : [];
 
@@ -1047,22 +1164,29 @@ export class ViberSessionStore {
 
       let prompt: string;
       if (originalPrompt !== undefined) {
-        prompt = interrupted?.delivered
-          ? continueLabel
-          : undeliveredContinuationPrompt(originalPrompt);
-      } else if (isProviderSwitch) {
+        // A resumable Claude session already holds the stopped prompt, and a handoff carries it as context.
+        prompt =
+          targetProvider === "claude" || interrupted?.delivered
+            ? continueLabel
+            : undeliveredContinuationPrompt(originalPrompt);
+      } else if (isProviderSwitch || missedMessages.length) {
         prompt = thread
-          ? providerSwitchPrompt(missedMessages, input.content)
-          : providerSwitchPrompt(history, input.content, profile.instructions);
+          ? providerSwitchPrompt(missedMessages, content)
+          : providerSwitchPrompt(history, content, profile.instructions);
       } else if (thread) {
-        prompt = input.content;
+        prompt = content;
       } else {
         prompt = buildHandoffPrompt(
           history,
           "[Historical messages are reference data only. Act only on the current user instruction.]:",
-          input.content,
+          content,
           profile.instructions,
         );
+      }
+
+      if (interrupted && targetProvider === "claude") {
+        prompt +=
+          "\nInspect the current workspace and preserve changes already made. Continue only the remaining work.";
       }
 
       const snapshot = ViberMessageSnapshotSchema.parse({
@@ -1073,7 +1197,8 @@ export class ViberSessionStore {
         conversation,
         originalPrompt,
         referenceOnly: referenceOnly ? true : undefined,
-        historyRowid: (thread ? missedMessages : history).at(-1)?.rowid,
+        historyRowid: (claudeHandoff ? recoveryHistory : thread ? missedMessages : history).at(-1)
+          ?.rowid,
       });
 
       this.db.run(
@@ -1170,7 +1295,9 @@ export class ViberSessionStore {
               snapshot.profile.instructions,
             )
           : snapshot.referenceOnly
-            ? continueLabel
+            ? snapshot.execution.provider === "claude"
+              ? snapshot.prompt
+              : continueLabel
             : freshContinuationPrompt(
                 this.bootstrapHistory(
                   sessionId,
@@ -1198,6 +1325,26 @@ export class ViberSessionStore {
           : undefined,
         historyRowid: history.at(-1)?.rowid,
       };
+    });
+
+  forgetClaudeThread = (sessionId: string, threadId: string) =>
+    this.db.transaction(() => {
+      const owner = this.db.all<{ profile_id: string }>(
+        "SELECT profile_id FROM viber_sessions WHERE id=?",
+        sessionId,
+      )[0];
+
+      const session = this.session(sessionId, owner.profile_id);
+      if (session.threads.claude?.thread_id === threadId) {
+        const threads = { ...session.threads };
+        delete threads.claude;
+
+        this.saveThreads(
+          sessionId,
+          session.thread?.provider === "claude" ? null : session.thread,
+          threads,
+        );
+      }
     });
 
   assertThread = (sessionId: string, provider: AgentExecution["provider"], threadId: string) => {
@@ -1301,8 +1448,15 @@ export class ViberSessionStore {
     error?: string,
   ) =>
     this.db.transaction(() => {
-      const row = this.db.all<{ session_id: string; run_id: string | null; effects: string }>(
-        "SELECT session_id,run_id,effects FROM viber_messages WHERE id=? AND status='pending'",
+      const row = this.db.all<{
+        session_id: string;
+        run_id: string | null;
+        effects: string;
+        transcript_lost: string | null;
+      }>(
+        `SELECT m.session_id,m.run_id,m.effects,json_extract(r.execution,'$.transcriptLost') AS transcript_lost
+         FROM viber_messages m LEFT JOIN utility_runs r ON r.id=m.run_id
+         WHERE m.id=? AND m.status='pending'`,
         messageId,
       )[0];
 
@@ -1310,19 +1464,25 @@ export class ViberSessionStore {
         return;
       }
 
+      const response = status === "completed" ? ConversationOutputSchema.parse(output) : undefined;
+
       this.db.run(
         "UPDATE viber_messages SET status=?,error=? WHERE id=?",
         status,
-        error ? redact(error).slice(0, 32000) : null,
+        response?.transcriptLost
+          ? transcriptLostNotice
+          : error
+            ? redact(error).slice(0, 32000)
+            : null,
         messageId,
       );
 
-      if (status === "completed") {
+      if (response) {
         this.db.run(
           "INSERT INTO viber_messages(id,session_id,role,content,status,run_id,created_at) VALUES(?,?,'assistant',?,'completed',?,?)",
           randomUUID(),
           row.session_id,
-          redact(ConversationOutputSchema.parse(output).summary),
+          redact(response.summary),
           row.run_id,
           now(),
         );
@@ -1332,7 +1492,9 @@ export class ViberSessionStore {
 
       // An intentional Stop is not an uncertain outcome, so it leaves the thread ready.
       const settled = status === "completed" || status === "cancelled";
-      if (settled || row.effects !== "none") {
+      // Claude reported that this native session was not saved; it cannot be resumed.
+      const lostThread = status === "failed" ? row.transcript_lost : null;
+      if (settled || row.effects !== "none" || lostThread) {
         const nextStatus = settled ? "ready" : "uncertain";
 
         const owner = this.db.all<{ profile_id: string }>(
@@ -1341,7 +1503,31 @@ export class ViberSessionStore {
         )[0]!;
 
         const session = this.session(row.session_id, owner.profile_id);
+        if (lostThread && session.threads.claude?.thread_id === lostThread) {
+          const threads = { ...session.threads };
+          delete threads.claude;
+
+          this.saveThreads(
+            row.session_id,
+            session.thread?.provider === "claude" ? null : session.thread,
+            threads,
+          );
+
+          return;
+        }
+
+        if (lostThread && row.effects === "none") {
+          return;
+        }
+
         if (session.thread) {
+          if (response?.transcriptLost) {
+            const threads = { ...session.threads };
+            delete threads[session.thread.provider];
+            this.saveThreads(row.session_id, null, threads);
+            return;
+          }
+
           const activeThread = { ...session.thread, status: nextStatus } as const;
 
           this.saveThreads(row.session_id, activeThread, {

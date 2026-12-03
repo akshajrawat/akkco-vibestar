@@ -38,6 +38,7 @@ export const Select = ({
   listNotice,
   emptyMessage = "No matches found",
   closeOnSelect = true,
+  collapsedCount,
   onOpenChange,
 }: {
   value: string;
@@ -57,6 +58,8 @@ export const Select = ({
   listNotice?: ReactNode;
   emptyMessage?: string;
   closeOnSelect?: boolean;
+  /** Shows only the first options, plus the selected one, until the list is searched or expanded. */
+  collapsedCount?: number;
   onOpenChange?: (open: boolean) => void;
 }) => {
   const overlay = useOverlayPortal();
@@ -68,14 +71,23 @@ export const Select = ({
   const [open, setOpen] = useState(false);
   const opened = useRef(false);
   const [query, setQuery] = useState("");
+  const [showAll, setShowAll] = useState(false);
   const [active, setActive] = useState(value);
   const [position, setPosition] = useState({ left: 0, top: 0, width: 260, maxHeight: 300 });
   const selected = options.find((option) => option.value === value);
   const expanded = Boolean(details);
 
-  const filtered = options.filter((option) =>
+  const matches = options.filter((option) =>
     `${option.label} ${option.description || ""}`.toLowerCase().includes(query.toLowerCase()),
   );
+
+  const preview =
+    collapsedCount === undefined
+      ? matches
+      : matches.filter((option, index) => index < collapsedCount || option.value === value);
+
+  const collapsed = !showAll && !query && preview.length < matches.length;
+  const filtered = collapsed ? preview : matches;
 
   const available = filtered.filter((option) => !option.disabled);
   const current = available.find((option) => option.value === active) || available[0];
@@ -97,9 +109,10 @@ export const Select = ({
     [onOpenChange],
   );
 
-  const show = () => {
+  const show = (expand = false) => {
     opened.current = true;
     setQuery("");
+    setShowAll(expand);
     setActive(value);
     setOpen(true);
     onOpenChange?.(true);
@@ -212,7 +225,7 @@ export const Select = ({
         onKeyDown={(event) => {
           if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
             event.preventDefault();
-            show();
+            show(event.key === "Home" || event.key === "End");
             if (event.key === "Home") {
               setActive(options.find((option) => !option.disabled)?.value || "");
             }
@@ -239,7 +252,7 @@ export const Select = ({
             onMouseDown={(event) => event.stopPropagation()}
             onBlur={(event) => {
               if (
-                (navigation || details) &&
+                (navigation || details || collapsed) &&
                 event.relatedTarget !== trigger.current &&
                 !event.currentTarget.contains(event.relatedTarget)
               ) {
@@ -251,7 +264,7 @@ export const Select = ({
                 event.preventDefault();
                 event.stopPropagation();
                 close();
-              } else if (event.key === "Tab" && !navigation && !details) {
+              } else if (event.key === "Tab" && !navigation && !details && !collapsed) {
                 close();
               } else if (event.target !== keyboard.current) {
                 return;
@@ -343,6 +356,19 @@ export const Select = ({
                   </p>
                 )}
               </div>
+              {collapsed && (
+                <button
+                  type="button"
+                  aria-controls={listId}
+                  className="mx-0 my-[1px] w-full rounded-control p-[9px] text-left text-muted hover:bg-surface-hover"
+                  onClick={() => {
+                    keyboard.current?.focus();
+                    setShowAll(true);
+                  }}
+                >
+                  Show more
+                </button>
+              )}
             </div>
             {details}
           </div>,
