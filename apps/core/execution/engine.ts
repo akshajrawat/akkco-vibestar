@@ -23,6 +23,7 @@ import { ViberSessions } from "./engine/viber-sessions";
 import { ViberStore } from "../vibers/store";
 import { Computers } from "../computers/service";
 import { TeamExecution } from "../teams/execution";
+import { ViberDelegations } from "../delegations/execution";
 import { ViberSchedules } from "../runtime/scheduler/schedules";
 
 export class Engine extends EventEmitter {
@@ -41,6 +42,8 @@ export class Engine extends EventEmitter {
   readonly viberSessions: ViberSessions;
 
   readonly teams: TeamExecution;
+
+  readonly delegations: ViberDelegations;
 
   readonly vibers: ViberStore;
 
@@ -67,6 +70,7 @@ export class Engine extends EventEmitter {
       return await this.scheduling.withStorageMaintenance(operation, drainingSignal);
     } finally {
       this.schedules.wake();
+      this.delegations.dispatch();
     }
   };
 
@@ -149,6 +153,12 @@ export class Engine extends EventEmitter {
       this.state.repositoryController.signal,
     );
 
+    this.delegations = new ViberDelegations(
+      this,
+      this.scheduling,
+      this.state.repositoryController.signal,
+    );
+
     this.schedules = new ViberSchedules(
       database,
       () => !this.state.closed && !this.state.maintenance,
@@ -215,6 +225,7 @@ export class Engine extends EventEmitter {
       });
 
       engine.schedules.start();
+      engine.delegations.dispatch();
       return engine;
     } catch (error) {
       database?.close();
@@ -289,6 +300,7 @@ export class Engine extends EventEmitter {
         const closed = await Promise.allSettled([
           this.memory.close(),
           this.teams.close(),
+          this.delegations.close(),
           this.schedules
             .close()
             .finally(this.viberSessions.userActions.close)

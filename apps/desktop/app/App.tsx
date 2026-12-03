@@ -467,6 +467,7 @@ export const App = () => {
                 <ViberChat
                   key={chatProfile.id}
                   profile={chatProfile}
+                  profiles={profiles}
                   revision={revision}
                   computerSupported={computerSupported}
                   settings={snapshot?.settings}

@@ -126,7 +126,9 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
         object(error.data).sessionId === threadId &&
         /session not found/i.test(message)) ||
         /^session (?:not found|does not exist)(?:$|[:.])/i.test(message) ||
-        message === `Session ${threadId} not found`)
+        message === `Session ${threadId} not found` ||
+        // OpenCode binds a session to the directory it started in, such as another Viber's checkout.
+        message.includes(`session ${threadId} does not belong to cwd`))
     ) {
       throw new AdeError("thread_resume_rejected", "OpenCode could not find the saved session.");
     }

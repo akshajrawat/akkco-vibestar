@@ -324,6 +324,8 @@ export const sandboxInvocation = async (
   sharedComputer?: { files: string; socket?: string; useAsCwd?: boolean },
   nativeTools?: NativeToolAttachment,
   background = false,
+  /** The workspace whose Claude sessions are mounted, when it differs from the checkout. */
+  claudeWorkspaceId = task?.id,
 ) => {
   if (process.platform !== "linux") {
     throw new AdeError("sandbox", "The execution core must run inside Linux/WSL.");
@@ -441,8 +443,8 @@ export const sandboxInvocation = async (
 
     args.push("--tmpfs", claudeConfig, "--setenv", "VIBESTAR_CLAUDE_EXECUTABLE", claudeExecutable);
 
-    if (task && !background) {
-      const projects = await claudeProjectsPath(root, task.id);
+    if (claudeWorkspaceId && !background) {
+      const projects = await claudeProjectsPath(root, claudeWorkspaceId);
       await mkdir(projects, { recursive: true, mode: 0o700 });
       if ((await realpath(projects)) !== projects) {
         throw new AdeError("sandbox", "Claude sessions require a private managed directory.");

@@ -1053,3 +1053,30 @@ it("links a Fable Console credit error to Console billing", () => {
     screen.getByRole("link", { name: "manage Claude Console billing" }).getAttribute("href"),
   ).toBe("https://platform.claude.com/settings/billing");
 });
+
+it("shows who a suspended Viber waits for, keeps sending open and stops waiting on request", async () => {
+  let waiting = ["Reviewer"];
+
+  rpc.mockImplementation(async (method: string) =>
+    method === "viber.session.cancel"
+      ? ((waiting = []), {})
+      : method === "viber.session.detail"
+        ? { ...stored, waiting_for: waiting }
+        : {},
+  );
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
+
+  expect(await screen.findByText("Waiting for Reviewer to return")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+
+  await waitFor(() => expect(screen.queryByText("Waiting for Reviewer to return")).toBeNull());
+
+  expect(rpc).toHaveBeenCalledWith("viber.session.cancel", {
+    session_id: sessionId,
+    profile_id: viberProfile.id,
+  });
+});

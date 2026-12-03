@@ -179,6 +179,13 @@ export const ViberMessageSchema = z.object({
     z.literal(true).optional(),
   ),
   continue_message_id: z.preprocess((value) => value ?? undefined, identity.optional()),
+  /** The Viber that sent this message on the user's behalf, or whose awaited results it carries. */
+  sent_by: z.preprocess((value) => value ?? undefined, z.string().optional()),
+  /** Profile IDs behind `sent_by`, in the same order. */
+  sent_by_ids: z.preprocess(
+    (value) => (typeof value === "string" ? JSON.parse(value) : undefined),
+    z.array(identity).optional(),
+  ),
 });
 
 export type ViberSession = z.infer<typeof ViberSessionSchema>;
@@ -219,6 +226,8 @@ export interface ViberSessionDetail {
   claude_can_continue?: boolean;
   claude_session_lost?: true;
   queued?: boolean;
+  /** Vibers this chat suspended itself for; it resumes with their results. */
+  waiting_for?: string[];
 }
 
 export const agentPrompt = (instructions: unknown, inputs: unknown) =>

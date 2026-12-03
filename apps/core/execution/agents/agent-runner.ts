@@ -60,7 +60,8 @@ interface AgentRunOptions {
   conversation?: { threadId?: string; instructions?: string; context?: string };
   originalPrompt?: string;
   detachedSessionId?: string;
-  viberSession?: { sessionId: string; messageId: string };
+  /** `checkoutSessionId` runs the turn in another Viber session's workspace, for a message it sent. */
+  viberSession?: { sessionId: string; messageId: string; checkoutSessionId?: string };
   teamConversation?: TeamConversation;
   memory?: {
     service: ViberMemory;
@@ -241,7 +242,10 @@ export class AgentRunner {
       );
     }
 
-    const workspaceSessionId = options.viberSession?.sessionId ?? options.detachedSessionId;
+    const workspaceSessionId = options.viberSession
+      ? (options.viberSession.checkoutSessionId ?? options.viberSession.sessionId)
+      : options.detachedSessionId;
+
     if (
       options.detachedSessionId &&
       (!options.background ||
@@ -258,6 +262,11 @@ export class AgentRunner {
     const viberWorkspace = workspaceSessionId
       ? new ViberSessionStore(this.db).workspace(workspaceSessionId)
       : null;
+
+    // A turn in another session's checkout keeps its provider sessions in its own workspace.
+    const providerWorkspaceId = options.viberSession?.checkoutSessionId
+      ? new ViberSessionStore(this.db).workspace(options.viberSession.sessionId).id
+      : undefined;
 
     if (viberWorkspace && options.workspace !== viberWorkspace.worktree_path) {
       throw new AdeError(
@@ -675,6 +684,7 @@ export class AgentRunner {
           sharedComputer,
           options.nativeTools,
           options.background,
+          providerWorkspaceId,
         );
       };
 

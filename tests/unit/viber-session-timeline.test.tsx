@@ -189,3 +189,75 @@ it("keeps partial reply text visible when a typing turn stops during a tool call
   expect(screen.getByText("Partial answer")).toBeTruthy();
   expect(screen.queryByText("npm test")).toBeNull();
 });
+
+it("labels a message another Viber sent above its bubble, and only that message", () => {
+  render(
+    <AgentTimeline
+      runs={[]}
+      events={[]}
+      messages={[
+        {
+          id: "delegated",
+          role: "user",
+          content: "Review the release notes.",
+          created_at: run.started_at,
+          status: "completed",
+          sent_by: "Bot tester 1",
+        },
+        {
+          id: "typed",
+          role: "user",
+          content: "Thanks.",
+          created_at: "2026-11-17T12:00:05.000Z",
+          status: "completed",
+        },
+      ]}
+    />,
+  );
+
+  const bubble = (id: string) => document.querySelector(`[data-message-id="${id}"]`)!;
+
+  expect(screen.getAllByText(/^Sent by/)).toHaveLength(1);
+  expect(bubble("delegated").textContent).toContain("Review the release notes.");
+  expect(bubble("delegated").previousElementSibling?.textContent).toBe("Sent by Bot tester 1");
+  expect(bubble("typed").textContent).toContain("Thanks.");
+  expect(bubble("typed").previousElementSibling?.textContent ?? "").not.toContain("Sent by");
+});
+
+it("shows the sending Viber's avatar and bubble color instead of the generic label icon", () => {
+  render(
+    <AgentTimeline
+      runs={[]}
+      events={[]}
+      sender={(ids) =>
+        ids[0] === "reviewer"
+          ? {
+              avatar: <span data-testid="sender-avatar" />,
+              style: { "--viber-message-bg": "#123456" } as React.CSSProperties,
+            }
+          : undefined
+      }
+      messages={[
+        {
+          id: "results",
+          role: "user",
+          content: "### Reviewer · completed\n\nLooks **good**.",
+          created_at: run.started_at,
+          status: "completed",
+          sent_by: "Reviewer",
+          sent_by_ids: ["reviewer"],
+        },
+      ]}
+    />,
+  );
+
+  const bubble = document.querySelector<HTMLElement>('[data-message-id="results"]')!;
+
+  expect(
+    bubble.previousElementSibling?.querySelector('[data-testid="sender-avatar"]'),
+  ).not.toBeNull();
+
+  expect(bubble.style.getPropertyValue("--viber-message-bg")).toBe("#123456");
+  expect(bubble.querySelector("h3")?.textContent).toBe("Reviewer · completed");
+  expect(bubble.querySelector("strong")?.textContent).toBe("good");
+});
