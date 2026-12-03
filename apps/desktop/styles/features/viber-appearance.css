@@ -374,22 +374,6 @@
   }
 }
 
-.viber-recovery-dialog {
-  @apply w-[min(760px,_calc(100vw_-_32px))] max-h-[calc(100dvh_-_32px)] p-6 overflow-auto;
-}
-
-.viber-recovery-dialog > * + * {
-  @apply mt-3.5;
-}
-
-.viber-recovery-inspection {
-  @apply overflow-auto whitespace-pre-wrap;
-}
-
-.viber-recovery-inspection pre {
-  @apply max-h-[50vh] overflow-auto wrap-anywhere whitespace-pre-wrap;
-}
-
 .viber-chat-page .user-message,
 .viber-chat-page .saved-assistant-message,
 .viber-chat-page .message-event,

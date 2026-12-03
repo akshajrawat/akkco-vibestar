@@ -1,11 +1,13 @@
 import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
 import { gitChecked } from "../../workspace/git-command";
 import { homedir } from "node:os";
-import { dirname, join, isAbsolute, resolve } from "node:path";
+import { basename, dirname, join, isAbsolute, resolve } from "node:path";
 import { mkdir, realpath, lstat, readlink, readFile, writeFile } from "node:fs/promises";
 import { AdeError, type WorkspaceAssignment } from "../../domain";
 import {
   assertOpenCodeStateOutsideRoot,
+  claudeProjectsPath,
+  claudeProjectsRoot,
   exists,
   inside,
   managedPath,
@@ -21,6 +23,13 @@ import { taskRuntime } from "../../workspace/runtime";
 import { assertManagedWorkspace } from "../../workspace/managed";
 import { ViberSessionStore } from "../../vibers/store";
 import { GitWorkspace } from "../../workspace/git";
+import {
+  claudeAuthPath,
+  claudeConfig,
+  claudeKeyPath,
+  claudeLoginDirectory,
+  claudeLoginPath,
+} from "../providers/claude";
 import { nativeToolSocketMount, type NativeToolAttachment } from "../providers/contracts";
 
 const sandboxBase = async (cwd: string, home: string, workspaceMounted = false) => {
@@ -237,6 +246,62 @@ export const openCodeProbeInvocation = async (
   return { program: "bwrap", args };
 };
 
+const mountClaudeWorker = async (args: string[], workerArg: string) => {
+  const worker = await realpath(__filename);
+  if (basename(worker) !== "core.cjs" || workerArg !== worker) {
+    throw new AdeError("sandbox", "Claude requires the built Vibestar Core runtime.");
+  }
+
+  const runtime = await realpath(join(dirname(worker), "node_modules"));
+  args.push("--ro-bind", worker, worker, "--ro-bind", runtime, runtime);
+};
+
+export const claudeProbeInvocation = async (
+  cwd: string,
+  deadline: number,
+  signal?: AbortSignal,
+  probe: "version" | "auth-status" = "version",
+) => {
+  const lookup = await execute({ program: "which", args: ["claude"], cwd, deadline, signal });
+  const cli = lookup.code === 0 ? lookup.stdout.trim() : "";
+  if (!isAbsolute(cli)) {
+    throw new AdeError(
+      "provider_unavailable",
+      "Install Claude Code in the Vibestar Core environment.",
+    );
+  }
+
+  const { args, mountExecutable } = await sandboxBase(cwd, await realpath(homedir()));
+  const executable = await mountExecutable(cli);
+  const nodeLookup = await execute({ program: "which", args: ["node"], cwd, deadline, signal });
+  const node = nodeLookup.code === 0 ? nodeLookup.stdout.trim() : "";
+  if (node) {
+    await mountExecutable(node);
+  }
+
+  if (probe === "auth-status") {
+    args.push(
+      "--ro-bind",
+      await claudeLoginDirectory(),
+      claudeConfig,
+      "--setenv",
+      "CLAUDE_CONFIG_DIR",
+      claudeConfig,
+    );
+  }
+
+  args.push(
+    "--unshare-net",
+    "--chdir",
+    "/tmp",
+    "--",
+    executable,
+    ...(probe === "auth-status" ? ["auth", "status", "--json"] : ["--version"]),
+  );
+
+  return { program: "bwrap", args };
+};
+
 export const sandboxInvocation = async (
   root: string,
   db: Database,
@@ -247,6 +312,7 @@ export const sandboxInvocation = async (
     input?: string;
     inputProtocol?: ProcessInputProtocol;
     isolateProviderConfig?: boolean;
+    claudeCli?: true;
     verificationEnvironment?: string;
   },
   readOnly: boolean,
@@ -361,6 +427,34 @@ export const sandboxInvocation = async (
     }
   }
 
+  let claudeProjects: string | undefined;
+  if (invocation.claudeCli) {
+    if (cwd === claudeConfig || inside(cwd, claudeConfig) || inside(claudeConfig, cwd)) {
+      throw new AdeError(
+        "isolation",
+        "The workspace overlaps Claude Code's private sandbox mount.",
+      );
+    }
+
+    await mountClaudeWorker(args, invocation.args[0]);
+    const claudeExecutable = await mountExecutable("claude");
+
+    args.push("--tmpfs", claudeConfig, "--setenv", "VIBESTAR_CLAUDE_EXECUTABLE", claudeExecutable);
+
+    if (task && !background) {
+      const projects = await claudeProjectsPath(root, task.id);
+      await mkdir(projects, { recursive: true, mode: 0o700 });
+      if ((await realpath(projects)) !== projects) {
+        throw new AdeError("sandbox", "Claude sessions require a private managed directory.");
+      }
+
+      claudeProjects = projects;
+      args.push("--bind", projects, join(claudeConfig, "projects"));
+    } else {
+      args.push("--tmpfs", join(claudeConfig, "projects"));
+    }
+  }
+
   const configurationMounts: string[] = [];
   if (provider === "opencode") {
     if (background) {
@@ -386,7 +480,7 @@ export const sandboxInvocation = async (
         args.push(...temporaryOpenCodeMount(source, target));
       }
     }
-  } else if (provider) {
+  } else if (provider === "codex" || provider === "antigravity") {
     const state = join(home, provider === "antigravity" ? ".gemini" : ".codex");
     const antigravityCredentials = join(home, ".config", "antigravity");
     if (provider === "antigravity" && background) {
@@ -693,7 +787,20 @@ export const sandboxInvocation = async (
   // File overlays follow directory mounts so a source mount cannot expose its project configuration again.
   args.push(...configurationMounts);
   const databasePath = join(root, "state", VIBESTAR_DB_NAME);
-  const privatePaths = [...sqliteFilePaths(databasePath), viberSnapshotKeyPath(databasePath)];
+  const keyPath = claudeKeyPath(home);
+  const authPath = claudeAuthPath(home);
+  const claudeSessions = claudeProjectsRoot(root);
+  const claudeLoginPathname = claudeLoginPath(home);
+  const keyDirectory = await realpath(dirname(keyPath)).catch(() => dirname(keyPath));
+
+  const privatePaths = [
+    ...sqliteFilePaths(databasePath),
+    viberSnapshotKeyPath(databasePath),
+    keyPath,
+    join(keyDirectory, basename(keyPath)),
+    authPath,
+    join(keyDirectory, basename(authPath)),
+  ];
 
   const mounts = args.flatMap((arg, index) =>
     arg === "--bind" || arg === "--ro-bind" || arg === "--overlay-src" || arg === "--overlay"
@@ -703,11 +810,21 @@ export const sandboxInvocation = async (
 
   const mounted = await Promise.all(mounts.map((source) => realpath(source)));
   if (
-    mounted.some((source) => privatePaths.some((path) => source === path || inside(source, path)))
+    mounted.some(
+      (source) =>
+        privatePaths.some((path) => source === path || inside(source, path)) ||
+        source === claudeLoginPathname ||
+        inside(source, claudeLoginPathname) ||
+        inside(claudeLoginPathname, source) ||
+        (source !== claudeProjects &&
+          (source === claudeSessions ||
+            inside(source, claudeSessions) ||
+            inside(claudeSessions, source))),
+    )
   ) {
     throw new AdeError(
       "isolation",
-      "A sandbox mount overlaps the private Vibestar database or snapshot key.",
+      "A sandbox mount overlaps the private Vibestar database, snapshot key, or provider state.",
     );
   }
 

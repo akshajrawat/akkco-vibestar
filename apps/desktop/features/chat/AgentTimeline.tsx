@@ -299,7 +299,13 @@ export const AgentTimeline = ({
           </article>
           {message.error && !linkedRun?.error && (
             <div className="mt-7">
-              <RunError error={message.error} />
+              {message.status === "completed" ? (
+                <p className="subtle" role="status">
+                  {message.error}
+                </p>
+              ) : (
+                <RunError error={message.error} />
+              )}
             </div>
           )}
         </>

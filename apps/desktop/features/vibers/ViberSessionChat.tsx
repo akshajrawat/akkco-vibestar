@@ -18,7 +18,6 @@ import { AgentTimeline } from "../chat/AgentTimeline";
 import { TypingBubble } from "../chat/TypingBubble";
 import { RunError } from "../chat/RunError";
 import { ViberModelPicker } from "./ViberModelPicker";
-import { ViberRecoveryDialog } from "./ViberRecoveryDialog";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
 import { configurationError } from "../../../core/execution/providers/contracts";
@@ -61,11 +60,9 @@ const SessionChat = ({
   const [submitted, setSubmitted] = useState<ViberMessage>();
   const [busy, setBusy] = useState<"sending" | "preparing">();
   const [stopping, setStopping] = useState(false);
-  const [recovery, setRecovery] = useState<{ content: string; continueMessageId?: string }>();
 
   const [sharePrompt, setSharePrompt] = useState<{
     content: string;
-    acknowledged: boolean;
     continueMessageId?: string;
   }>();
 
@@ -113,14 +110,21 @@ const SessionChat = ({
     .filter((message) => message.role === "user" && !message.local_schedule)
     .at(-1);
 
-  const canContinue =
-    previousTurn?.status === "cancelled" || previousTurn?.status === "interrupted";
+  const stopped = previousTurn?.status === "cancelled" || previousTurn?.status === "interrupted";
+  const canContinue = stopped && data?.claude_can_continue !== false;
+  const sessionLost = data?.claude_session_lost === true;
 
-  const uncertain =
-    data?.session.threads?.[selection.provider]?.status === "uncertain" ||
-    (data?.recovery_required ??
-      (data?.session.thread?.status === "uncertain" ||
-        !!(previousTurn && ["failed", "cancelled", "interrupted"].includes(previousTurn.status))));
+  const failedResume =
+    !sessionLost && previousTurn?.status === "failed" && !!previousTurn.continue_message_id;
+
+  const canEditOriginal = failedResume || (stopped && data?.claude_can_continue !== undefined);
+  let originalTurn = previousTurn;
+  if (data && canEditOriginal) {
+    while (originalTurn?.continue_message_id) {
+      const sourceId = originalTurn.continue_message_id;
+      originalTurn = data.messages.find(({ id }) => id === sourceId);
+    }
+  }
 
   const active = data?.messages.some((message) => message.status === "pending");
   const provider = providers.find((provider) => provider.provider === selection.provider);
@@ -142,7 +146,6 @@ const SessionChat = ({
 
   const send = async (
     content = composerContent(getTaskView(id)),
-    acknowledged = false,
     continueMessageId?: string,
     shareChoice?: boolean,
   ) => {
@@ -185,7 +188,6 @@ const SessionChat = ({
           inputFor(true, true),
         ].find(
           (candidate) =>
-            (!acknowledged || candidate.acknowledge_uncertain) &&
             (shareChoice === undefined || Boolean(candidate.shared_computer) === shareChoice) &&
             JSON.stringify(candidate) === saved.signature,
         )
@@ -193,11 +195,6 @@ const SessionChat = ({
 
     let input = savedInput;
     if (!input) {
-      if (uncertain && !acknowledged) {
-        setRecovery({ content, continueMessageId });
-        return;
-      }
-
       const canShare = Boolean(computerSupported && settings?.allow_viber_communication && !local);
 
       let share = false;
@@ -207,12 +204,12 @@ const SessionChat = ({
         if (settings?.viber_workspace_permission === "full-permission") {
           share = true;
         } else {
-          setSharePrompt({ content, acknowledged, continueMessageId });
+          setSharePrompt({ content, continueMessageId });
           return;
         }
       }
 
-      input = inputFor(acknowledged, share);
+      input = inputFor(!local, share);
     }
 
     sending.current = true;
@@ -280,7 +277,7 @@ const SessionChat = ({
 
   const changeModel = async (execution: AgentProfile["execution"]) => {
     const { provider, model, effort } = execution;
-    if (!canContinue) {
+    if (!canContinue || (data?.claude_can_continue && provider !== "claude")) {
       updateTaskView(id, {
         followupProvider: provider,
         followupModel: model,
@@ -315,10 +312,10 @@ const SessionChat = ({
     }
   };
 
-  const renderTimeline = (typing: boolean) =>
+  const renderTimeline = () =>
     data ? (
       <AgentTimeline
-        typing={typing}
+        typing
         runs={data.runs}
         events={data.events}
         pendingLabel={
@@ -346,7 +343,7 @@ const SessionChat = ({
         conversation={
           <>
             {data && <ViberGreeting name={profile.name} />}
-            {renderTimeline(true)}
+            {renderTimeline()}
             {data?.user_actions?.map(({ id: actionId, hostname, initiating_hostname }) => {
               const scope = { session_id: sessionId, profile_id: profile.id, action_id: actionId };
 
@@ -391,15 +388,52 @@ const SessionChat = ({
         actions={
           !active &&
           !busy &&
-          previousTurn &&
-          canContinue && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void send(continueLabel, false, previousTurn.id)}
-            >
-              {continueLabel}
-            </Button>
+          !stopping &&
+          (stopped || failedResume || sessionLost) &&
+          previousTurn && (
+            <>
+              {sessionLost && (
+                <p role="alert" className="failure text-xs">
+                  Claude couldn’t save this session. Send a new message to start a fresh Claude
+                  session.
+                </p>
+              )}
+              {data?.claude_can_continue === false && (
+                <p role="status" className="text-xs text-ink-muted">
+                  This Claude session can’t be resumed. Send a new message to continue.
+                </p>
+              )}
+              {canEditOriginal && originalTurn && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    updateTaskView(id, { draft: originalTurn.content, draftContext: [] })
+                  }
+                >
+                  Edit original prompt
+                </Button>
+              )}
+              {canContinue && (!data?.claude_can_continue || selection.provider === "claude") && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    if (data?.claude_can_continue) {
+                      updateTaskView(id, {
+                        followupProvider: null,
+                        followupModel: null,
+                        followupEffort: null,
+                      });
+                    }
+
+                    void send(continueLabel, previousTurn.id);
+                  }}
+                >
+                  {continueLabel}
+                </Button>
+              )}
+            </>
           )
         }
         composer={
@@ -432,18 +466,6 @@ const SessionChat = ({
           />
         }
       />
-      {recovery !== undefined && (
-        <ViberRecoveryDialog
-          sessionId={sessionId}
-          profileId={profile.id}
-          activity={renderTimeline(false)}
-          cancel={() => setRecovery(undefined)}
-          confirm={() => {
-            setRecovery(undefined);
-            void send(recovery.content, true, recovery.continueMessageId);
-          }}
-        />
-      )}
       {sharePrompt !== undefined && (
         <SharedWorkspaceDialog
           viberName={profile.name}
@@ -451,12 +473,12 @@ const SessionChat = ({
           keepIsolated={() => {
             const prompt = sharePrompt;
             setSharePrompt(undefined);
-            void send(prompt.content, prompt.acknowledged, prompt.continueMessageId, false);
+            void send(prompt.content, prompt.continueMessageId, false);
           }}
           allow={() => {
             const prompt = sharePrompt;
             setSharePrompt(undefined);
-            void send(prompt.content, prompt.acknowledged, prompt.continueMessageId, true);
+            void send(prompt.content, prompt.continueMessageId, true);
           }}
         />
       )}
