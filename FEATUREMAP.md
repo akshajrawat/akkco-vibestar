@@ -343,18 +343,19 @@ sequenceDiagram
     else Accepted
         Core->>Core: Record as queued · checkout must belong to the sender
         alt Busy in its chat, a schedule, a Team or another Viber's message, or no free slot
-            Core-->>Chat: Queued · the reply will appear in the other chat
+            Core-->>Chat: Queued · outcome not known yet · any reply appears in the other chat
             Note over Core: Waits in the queue · kept across restarts
         end
-        Note over Core: When any turn ends: queued user messages first, then the oldest queued Viber message per free Viber
+        Note over Core: When any turn ends, a chat is cleared, maintenance ends or the core starts: queued user messages first, then the oldest queued Viber message per free Viber · a failed dispatch leaves them queued
         Core->>Target: Normal message · "Sent by" label · its native thread · created if no chat yet
         Note over Target: Works in the sender's checkout, uncommitted changes included, also on Continue · its own permissions · cannot delegate again
         alt Replied
             Target-->>Core: Reply shown in its chat
         else Failed, or stopped from its chat
             Target-->>Core: Error or cancelled
+            Core-->>Chat: Warning in the sender's chat if it may have changed the checkout · stopping the sender alone never stops it
         end
         Core-->>Chat: Reply to a message sent at once · a turn still running replies in the other chat
     end
-    Note over Core: After restart: queued messages stay queued · posted ones are never sent again · answered ones keep the reply, others interrupted
+    Note over Core: After restart: queued messages stay queued · posted ones are never sent again · they keep a recorded reply, failure or stop, others interrupted
 ```

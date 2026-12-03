@@ -35,7 +35,7 @@ const deliveredMarker = "sent the following message on the user's behalf";
 /**
  * A turn asked to "Ask" another Viber runs `script` over the native tool socket, a turn told to
  * "Hold" waits for a `release` file in its workspace, and other user turns reply "Noted.". A delivered turn answers
- * according to `child`, echoing `notes.txt` from its working directory.
+ * according to `child`, echoing `notes.txt` from its working directory or, for "hold", waiting for `release` there.
  */
 class DelegationProvider extends CodexProvider {
   detect = detectFixtureProvider;
@@ -46,7 +46,7 @@ class DelegationProvider extends CodexProvider {
 
   script: Step[] = [];
 
-  child: "success" | "fail" | "wait" | "nested" = "success";
+  child: "success" | "fail" | "wait" | "hold" | "nested" | "evidence" = "success";
 
   invocation = (request: AgentRunRequest) => {
     const prelude = `
@@ -75,7 +75,11 @@ class DelegationProvider extends CodexProvider {
       ? {
           wait: "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);",
           fail: "log({ type: 'turn.failed', error: { message: 'Child provider rejected the task.' } }); process.exitCode = 1;",
+          hold: `const until = () => fs.existsSync("release") ? reply("Child held.") : setTimeout(until, 20);
+                 process.on('SIGTERM', () => process.exit(0));
+                 until();`,
           nested: `send(${JSON.stringify(delegate({ viber_id: third }))}).then((result) => reply(JSON.stringify(result)));`,
+          evidence: `send(${JSON.stringify(call("read_schedule_file", { path: "notes.txt" }))}).then((result) => reply(JSON.stringify(result)));`,
           success: `reply("Child result. " + (fs.existsSync("notes.txt") ? fs.readFileSync("notes.txt", "utf8") : ""));`,
         }[this.child]
       : request.prompt.includes("Hold")
@@ -192,6 +196,33 @@ const delegationRows = () =>
   engine.db.all<{ id: string; status: string; target_message_id: string }>(
     "SELECT id,status,target_message_id FROM viber_delegations ORDER BY rowid",
   );
+
+const checkoutWarning = (status: string) =>
+  `assistant: Reviewer ${status} while working in this chat's checkout and may have changed files. Review the checkout before continuing.`;
+
+const busyInTeam = () => {
+  const team = randomUUID();
+  const turn = randomUUID();
+  const timestamp = new Date().toISOString();
+
+  engine.db.run(
+    "INSERT INTO viber_teams(id,name,created_at,updated_at) VALUES(?,'Team',?,?)",
+    team,
+    timestamp,
+    timestamp,
+  );
+
+  engine.db.run(
+    `INSERT INTO viber_team_messages(id,team_id,profile_id,sender_name,content,status,created_at)
+     VALUES(?,?,?,'Reviewer','Working','running',?)`,
+    turn,
+    team,
+    target,
+    timestamp,
+  );
+
+  return turn;
+};
 
 /** Ends a "Hold" turn in the given chat. */
 const release = (chat: ViberSession) =>
@@ -419,6 +450,7 @@ it("stops a delivered message from the other Viber's chat as usual and continues
   expect(results()[0].result).toMatchObject({ status: "cancelled", result: null });
   const [stopped] = messages(chat);
   expect(stopped).toMatchObject({ status: "cancelled", sent_by: "Implementer" });
+  expect(transcript(session)).toContain(checkoutWarning("was stopped"));
 
   await settled(
     engine.viberSessions.send({
@@ -571,6 +603,15 @@ it("keeps queued messages across a restart and never sends a message twice", asy
     timestamp,
   );
 
+  // A notice from outside the turn is never taken as its reply.
+  engine.db.run(
+    `INSERT INTO viber_messages(id,session_id,role,content,status,created_at,effects,timeline_kind)
+     VALUES(?,?,'assistant','Schedule notice.','completed',?,'none','schedule_notification')`,
+    randomUUID(),
+    chat.id,
+    timestamp,
+  );
+
   await engine.close();
   await open();
 
@@ -589,4 +630,192 @@ it("keeps queued messages across a restart and never sends a message twice", asy
   expect(
     messages(chat).filter(({ content }) => content === "Review the release notes."),
   ).toHaveLength(1);
+});
+
+it("warns the sender's chat before its next turn when a queued message is stopped after it may have changed the checkout", async () => {
+  const chat = createSession(target);
+  const hold = sendTo(chat, "Hold until released.");
+  await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(1);
+
+  provider.child = "wait";
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
+  expect(results()[0].result).toMatchObject({ status: "queued" });
+  expect(transcript(session).some((line) => line.includes("may have changed files"))).toBe(false);
+
+  await release(chat);
+  await settled(hold);
+  await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
+  await engine.viberSessions.cancel(chat.id, target);
+  await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("cancelled");
+
+  expect(transcript(session).at(-1)).toBe(checkoutWarning("was stopped"));
+
+  await settled(send("Thanks."));
+
+  expect(transcript(session).slice(-3)).toEqual([
+    checkoutWarning("was stopped"),
+    "user: Thanks.",
+    "assistant: Noted.",
+  ]);
+});
+
+it("keeps an accepted message running when only the sender is stopped", async () => {
+  provider.child = "hold";
+  provider.script = [delegate()];
+  const asking = send("Ask the Reviewer.");
+  await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
+
+  await engine.viberSessions.cancel(session.id, source);
+  await settled(asking, "cancelled");
+  expect(delegationRows()[0].status).toBe("running");
+
+  await release(session);
+  await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
+  expect(engine.delegations.store.get(delegationRows()[0].id).result).toBe("Child held.");
+  expect(transcript(chatOf(target)).at(-1)).toBe("assistant: Child held.");
+  expect(transcript(session).some((line) => line.includes("may have changed files"))).toBe(false);
+});
+
+it("sends a message queued behind the user's recovery choice once the chat is cleared", async () => {
+  const chat = createSession(target);
+  const hold = sendTo(chat, "Hold until released.");
+  await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(1);
+
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
+  expect(results()[0].result).toMatchObject({ status: "queued" });
+
+  // The stopped turn may have changed files, so the chat waits for the user's choice.
+  await engine.viberSessions.cancel(chat.id, target);
+  await settled(hold, "cancelled");
+  engine.delegations.dispatch();
+  expect(delegationRows()[0].status).toBe("queued");
+  expect(provider.children).toEqual([]);
+
+  engine.viberSessions.send({
+    session_id: chat.id,
+    profile_id: target,
+    request_id: randomUUID(),
+    content: "/clear",
+    history_ids: [],
+  });
+
+  await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
+  expect(provider.children).toHaveLength(1);
+});
+
+it("reads schedule evidence from the sender's checkout in a delivered turn", async () => {
+  await settled(send("Start the checkout."));
+
+  await writeFile(
+    join(engine.viberSessions.store.workspace(session.id).worktree_path, "notes.txt"),
+    "Sender checkout notes.",
+  );
+
+  provider.child = "evidence";
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
+
+  expect(JSON.parse(String(results()[0].result!.result))).toMatchObject({
+    ok: true,
+    result: expect.objectContaining({ text: "Sender checkout notes." }),
+  });
+});
+
+it("starts and finishes storage maintenance even when queued messages cannot be dispatched", async () => {
+  busyInTeam();
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
+  expect(results()[0].result).toMatchObject({ status: "queued" });
+
+  // The Team turn is interrupted on restart, so dispatch reads the corrupt settings at startup.
+  const settings = engine.db.settings();
+  engine.db.saveSettings(settings);
+  engine.db.run("UPDATE settings SET value='{' WHERE key='pipeline'");
+  await engine.close();
+  await open();
+
+  expect(delegationRows()[0].status).toBe("queued");
+  await expect(engine.withStorageMaintenance(async () => "kept")).resolves.toBe("kept");
+  expect(delegationRows()[0].status).toBe("queued");
+
+  engine.db.saveSettings(settings);
+  engine.delegations.dispatch();
+  await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
+  expect(provider.children).toHaveLength(1);
+});
+
+it("keeps completed, failed and cancelled outcomes across a restart without sending again", async () => {
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
+  const [completed] = delegationRows();
+  const chat = chatOf(target);
+
+  // The core stopped after each target turn ended but before its delegation recorded it.
+  engine.db.run(
+    "UPDATE viber_delegations SET status='running',result=NULL WHERE id=?",
+    completed.id,
+  );
+
+  const timestamp = new Date().toISOString();
+
+  const ended = (status: string, error: string | null) => {
+    const id = randomUUID();
+
+    engine.db.run(
+      "INSERT INTO viber_messages(id,session_id,role,content,status,created_at,error,effects) VALUES(?,?,'user','Earlier task',?,?,?,'possible')",
+      id,
+      chat.id,
+      status,
+      timestamp,
+      error,
+    );
+
+    engine.db.run(
+      `INSERT INTO viber_delegations(id,origin_session_id,origin_message_id,source_profile_id,source_name,target_profile_id,target_name,target_session_id,target_message_id,task,context,depth,fingerprint,status,created_at,updated_at)
+       VALUES(?,?,?,?,'Implementer',?,'Reviewer',?,?,'Earlier task','',1,?,'running',?,?)`,
+      id,
+      session.id,
+      randomUUID(),
+      source,
+      target,
+      chat.id,
+      id,
+      id,
+      timestamp,
+      timestamp,
+    );
+
+    return id;
+  };
+
+  const failed = ended("failed", "Provider rejected the task.");
+  const cancelled = ended("cancelled", null);
+
+  await engine.close();
+  await open();
+
+  expect(engine.delegations.store.get(completed.id)).toMatchObject({
+    status: "completed",
+    result: "Child result. ",
+    error: null,
+  });
+
+  expect(engine.delegations.store.get(failed)).toMatchObject({
+    status: "failed",
+    error: "Provider rejected the task.",
+  });
+
+  expect(engine.delegations.store.get(cancelled)).toMatchObject({
+    status: "cancelled",
+    error: "The delegated message did not finish.",
+  });
+
+  expect(provider.children).toHaveLength(1);
+
+  expect(transcript(session).slice(-2)).toEqual([
+    checkoutWarning("failed"),
+    checkoutWarning("was stopped"),
+  ]);
 });

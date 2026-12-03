@@ -176,7 +176,8 @@ export class ViberDelegations {
 
   /**
    * Delivers queued messages to targets that are free, oldest first. Runs whenever an execution
-   * slot is released, after queued user messages have claimed it, and when the core starts.
+   * slot is released, after queued user messages have claimed it, when a chat is cleared, after
+   * storage maintenance and when the core starts.
    */
   dispatch = () => {
     if (this.shutdown.aborted) {
@@ -190,6 +191,16 @@ export class ViberDelegations {
       return;
     }
 
+    // Dispatch runs after startup, maintenance and other turns, so its failure never fails them.
+    // Messages it could not send stay queued for the next dispatch.
+    try {
+      this.dispatchQueued();
+    } catch (error) {
+      process.stderr.write(`Could not send queued Viber messages: ${redact(String(error))}\n`);
+    }
+  };
+
+  private dispatchQueued = () => {
     const considered = new Set<string>();
     for (const delegation of this.store.queued()) {
       if (considered.has(delegation.target_profile_id)) {
@@ -251,13 +262,20 @@ export class ViberDelegations {
     const done = turn.done
       .then(() => {
         this.store.finish(delegation.id);
-        // The slot was released while this message still counted as running, so its target's
-        // next queued message is sent now.
-        this.dispatch();
+      })
+      // A turn that could not record its outcome still ends the message, so its target is free.
+      .catch((error: unknown) => this.store.fail(delegation.id, error))
+      .catch((error: unknown) => {
+        process.stderr.write(
+          `Could not record a delivered Viber message's outcome: ${redact(String(error))}\n`,
+        );
       })
       .finally(() => {
         this.pending.delete(delegation.id);
         this.settle(delegation);
+        // The slot was released while this message still counted as running, so its target's
+        // next queued message is sent now.
+        this.dispatch();
       });
 
     this.pending.set(delegation.id, done);

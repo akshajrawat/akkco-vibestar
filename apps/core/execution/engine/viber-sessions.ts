@@ -182,6 +182,8 @@ export class ViberSessions {
 
       const cleared = this.store.clearContext(input.session_id, input.profile_id, input.request_id);
       this.host.changed();
+      // A chat that waited for the user's recovery choice can now take queued Viber messages.
+      this.host.delegations.dispatch();
       return cleared;
     }
 
@@ -465,8 +467,11 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             this.store.activeSession(checkout.sessionId, checkout.profileId);
           }
 
+          // Every workspace tool uses the checkout this turn works in.
+          const workspaceSessionId = checkout?.sessionId ?? input.session_id;
+
           const workspace = await this.prepareWorkspace(
-            checkout?.sessionId ?? input.session_id,
+            workspaceSessionId,
             checkout?.profileId ?? input.profile_id,
             signal,
           );
@@ -503,7 +508,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
             const evidence = scheduleEvidenceTools(
               this.host,
-              this.store.workspace(input.session_id),
+              this.store.workspace(workspaceSessionId),
             );
 
             const tools = [
@@ -551,7 +556,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 }),
                 run: async (input, toolSignal) => {
                   const { script } = input as { script: string };
-                  const assignment = this.store.workspace(scope.sessionId);
+                  const assignment = this.store.workspace(workspaceSessionId);
 
                   const invocation = await sandboxInvocation(
                     this.host.root,
@@ -566,7 +571,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                     undefined,
                     undefined,
                     [],
-                    scope.sessionId,
+                    workspaceSessionId,
                     sharedComputer,
                   );
 

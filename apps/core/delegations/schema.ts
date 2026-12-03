@@ -32,8 +32,8 @@ export const delegationColumns = {
   target_message_id: "TEXT",
 };
 
-/** The target Viber's reply to the delegated message, once that message completed. */
+/** The target Viber's reply from the delegated message's own run, once that message completed. */
 export const delegationReply = `(SELECT a.content FROM viber_messages u
-  JOIN viber_messages a ON a.session_id=u.session_id AND a.role='assistant' AND a.rowid>u.rowid
+  JOIN viber_messages a ON a.session_id=u.session_id AND a.role='assistant' AND a.run_id=u.run_id
   WHERE u.id=viber_delegations.target_message_id AND u.status='completed'
   ORDER BY a.rowid LIMIT 1)`;

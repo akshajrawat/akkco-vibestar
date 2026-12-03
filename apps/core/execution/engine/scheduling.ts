@@ -322,11 +322,7 @@ export class EngineScheduling {
         release?.();
         this.startWaiting();
         // Queued user messages claim the freed slot first; Viber messages wait for what remains.
-        try {
-          this.host.delegations.dispatch();
-        } catch (error) {
-          process.stderr.write(`Could not send queued Viber messages: ${redact(String(error))}\n`);
-        }
+        this.host.delegations.dispatch();
 
         this.host.changed();
       });
