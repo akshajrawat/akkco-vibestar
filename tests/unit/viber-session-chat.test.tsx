@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { defaultSettings } from "../../apps/core/domain";
-import type { ViberMessage } from "../../apps/core/vibers/contracts";
+import { continueLabel, type ViberMessage } from "../../apps/core/vibers/contracts";
 import {
   claudeConsoleCreditsMessage,
   claudeFableCreditsMessage,
@@ -934,6 +934,35 @@ it("keeps a stopped Claude prompt editable when no native session can continue",
   ).toBe(stored.messages[0].content);
 
   expect(rpc.mock.calls.map(([method]) => method)).not.toContain("viber.session.send");
+});
+
+it("keeps the original prompt editable after a Claude resume fails", async () => {
+  const original = { ...stored.messages[0], status: "cancelled" };
+
+  rpc.mockResolvedValue({
+    ...stored,
+    messages: [
+      original,
+      {
+        ...original,
+        id: crypto.randomUUID(),
+        content: continueLabel,
+        status: "failed",
+        continue_message_id: original.id,
+      },
+    ],
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit original prompt" }));
+  expect(screen.queryByRole("button", { name: /continue where you left off/i })).toBeNull();
+
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${viberProfile.name}` })
+      .value,
+  ).toBe(original.content);
 });
 
 it("shows Fable credits recovery in chat without a reset timer", () => {

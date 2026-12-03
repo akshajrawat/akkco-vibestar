@@ -522,6 +522,7 @@ esac
             { id: "claude-haiku-5-5", display_name: "Claude Haiku 5.5" },
             { id: "claude-haiku-4-5-20251001", display_name: "Claude Haiku 4.5" },
             { id: "claude-future-model", display_name: "Claude Future Model" },
+            { id: "claude-opus-5-preview", display_name: "Claude Opus 5 Preview" },
           ],
           has_more: false,
         }),
@@ -556,6 +557,11 @@ esac
         expect.objectContaining({
           id: "claude-haiku-4-5-20251001",
           label: "Claude Haiku 4.5",
+          supportedEfforts: ["default"],
+        }),
+        expect.objectContaining({
+          id: "claude-opus-5-preview",
+          label: "Claude Opus 5 Preview",
           supportedEfforts: ["default"],
         }),
       ]),

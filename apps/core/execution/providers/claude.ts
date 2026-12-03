@@ -423,7 +423,12 @@ const buildClaudeApiModels = (
 
     const dated = exact
       ? undefined
-      : available.find((item) => item.id.startsWith(`${entry.id}-`) && !matchedIds.has(item.id));
+      : available.find(
+          (item) =>
+            item.id.startsWith(`${entry.id}-`) &&
+            /^\d{8}$/.test(item.id.slice(entry.id.length + 1)) &&
+            !matchedIds.has(item.id),
+        );
 
     const match = exact ?? dated;
     if (!match) {

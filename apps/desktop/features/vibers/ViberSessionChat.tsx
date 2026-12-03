@@ -112,8 +112,10 @@ const SessionChat = ({
 
   const stopped = previousTurn?.status === "cancelled" || previousTurn?.status === "interrupted";
   const canContinue = stopped && data?.claude_can_continue !== false;
+  const failedResume = previousTurn?.status === "failed" && !!previousTurn.continue_message_id;
+  const canEditOriginal = failedResume || (stopped && data?.claude_can_continue !== undefined);
   let originalTurn = previousTurn;
-  if (stopped && data?.claude_can_continue !== undefined) {
+  if (data && canEditOriginal) {
     while (originalTurn?.continue_message_id) {
       const sourceId = originalTurn.continue_message_id;
       originalTurn = data.messages.find(({ id }) => id === sourceId);
@@ -383,7 +385,7 @@ const SessionChat = ({
           !active &&
           !busy &&
           !stopping &&
-          stopped &&
+          (stopped || failedResume) &&
           previousTurn && (
             <>
               {data?.claude_can_continue === false && (
@@ -391,7 +393,7 @@ const SessionChat = ({
                   This Claude session can’t be resumed. Send a new message to continue.
                 </p>
               )}
-              {data?.claude_can_continue !== undefined && originalTurn && (
+              {canEditOriginal && originalTurn && (
                 <Button
                   variant="ghost"
                   size="sm"
