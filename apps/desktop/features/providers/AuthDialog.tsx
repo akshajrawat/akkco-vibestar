@@ -27,6 +27,7 @@ export const AuthDialog = ({
     const pending = new Map<string, string[]>();
     const closed = new Set<string>();
     let checking = false;
+    let checkAfterClose = false;
 
     const checkSuccess = (finished = false) => {
       if (finished) {
@@ -34,6 +35,7 @@ export const AuthDialog = ({
       }
 
       if (checking) {
+        checkAfterClose ||= finished;
         return;
       }
 
@@ -59,6 +61,10 @@ export const AuthDialog = ({
         })
         .finally(() => {
           checking = false;
+          if (checkAfterClose && alive) {
+            checkAfterClose = false;
+            checkSuccess(true);
+          }
         });
     };
 

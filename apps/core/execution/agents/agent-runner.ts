@@ -27,7 +27,7 @@ import type { MemoryTurnScope } from "../../vibers/memory";
 import { codexMemoryEvent } from "../providers/codex/codex-conversation";
 import {
   object,
-  claudeFableCreditsMessage,
+  isClaudeCreditsMessage,
   providerCapability,
   type AgentProvider,
   type AgentRunRequest,
@@ -916,8 +916,9 @@ export class AgentRunner {
       }
 
       code = output.code;
-      if (provider.name === "claude" && object(failure).message === claudeFableCreditsMessage) {
-        throw new AdeError("provider_failed", claudeFableCreditsMessage);
+      const failureMessage = object(failure).message;
+      if (provider.name === "claude" && isClaudeCreditsMessage(failureMessage)) {
+        throw new AdeError("provider_failed", failureMessage);
       }
 
       if (code !== 0 || failure) {
@@ -992,8 +993,7 @@ export class AgentRunner {
       this.detections.delete(provider.name);
 
       const e =
-        privateContext &&
-        !(error instanceof AdeError && error.message === claudeFableCreditsMessage)
+        privateContext && !(error instanceof AdeError && isClaudeCreditsMessage(error.message))
           ? new AdeError(
               error instanceof AdeError ? error.kind : "provider_failed",
               signal.aborted

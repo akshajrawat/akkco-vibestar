@@ -1,6 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 import { defaultSettings } from "../../apps/core/domain";
 import { SettingsPage } from "../../apps/desktop/features/settings/SettingsPage";
@@ -733,4 +742,43 @@ it("recognizes native Claude CLI sign-in completion in AuthDialog while subscrip
   await screen.findByText("✓ Native CLI login completed. Select Done to continue.");
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   expect(done).toHaveBeenCalledOnce();
+});
+
+it("starts fresh provider detection after an in-flight request predating an auth change", async () => {
+  const { useProviders: useLiveProviders } = await vi.importActual<
+    typeof import("../../apps/desktop/hooks/useWorkspace")
+  >("../../apps/desktop/hooks/useWorkspace");
+
+  let completeStale!: (providers: unknown) => void;
+
+  const stale = new Promise((resolve) => {
+    completeStale = resolve;
+  });
+
+  const fresh = [{ provider: "claude", connected: true }];
+
+  rpc.mockReset();
+  rpc.mockReturnValueOnce(stale).mockResolvedValueOnce(fresh);
+
+  const { result } = renderHook(() => useLiveProviders());
+  await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+  let refreshed!: Promise<void>;
+
+  act(() => {
+    refreshed = result.current.refresh(true, true);
+  });
+
+  expect(rpc).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    completeStale([{ provider: "claude", connected: false }]);
+    await refreshed;
+  });
+
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+    "providers.detect",
+    "providers.detect",
+  ]);
+
+  expect(result.current.providers).toEqual(fresh);
 });

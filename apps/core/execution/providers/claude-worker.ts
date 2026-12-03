@@ -17,7 +17,12 @@ import {
   isValidClaudeApiKey,
   type ClaudeTurn,
 } from "./claude";
-import { claudeFableCreditsMessage, object } from "./contracts";
+import {
+  claudeConsoleCreditsMessage,
+  claudeFableCreditsMessage,
+  object,
+  type ClaudeAuthMode,
+} from "./contracts";
 import { OutputBudget } from "../output/bounded-output";
 
 const write = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
@@ -62,7 +67,7 @@ export const findClaudeTranscript = async (configDir: string, sessionId: string)
   }
 
   if (!directory.isDirectory()) {
-    throw new Error("Claude transcript directory is unavailable.");
+    throw new AdeError("thread_resume_rejected", "Claude transcript directory is unavailable.");
   }
 
   let transcript: string | undefined;
@@ -78,7 +83,10 @@ export const findClaudeTranscript = async (configDir: string, sessionId: string)
     }
 
     if (transcript || !entry.isFile() || entry.nlink !== 1 || (await realpath(path)) !== path) {
-      throw new Error("Claude transcript could not be safely identified.");
+      throw new AdeError(
+        "thread_resume_rejected",
+        "Claude transcript could not be safely identified.",
+      );
     }
 
     transcript = path;
@@ -86,6 +94,15 @@ export const findClaudeTranscript = async (configDir: string, sessionId: string)
 
   return transcript && (await stat(transcript))?.size ? transcript : undefined;
 };
+
+const usableClaudeTranscript = (configDir: string, sessionId: string) =>
+  findClaudeTranscript(configDir, sessionId).catch((error) => {
+    if (!(error instanceof AdeError) || error.kind !== "thread_resume_rejected") {
+      throw error;
+    }
+
+    return undefined;
+  });
 
 export const claudeToolAllowed = async (
   input: Record<string, unknown>,
@@ -244,13 +261,21 @@ type ClaudeMessage = {
     }
 );
 
-const isFableCreditsError = (text: string) =>
-  /(?:usage|extra) credits?|extra usage/i.test(text) &&
-  /requir|enable|insufficien|not enough|out of|needs?|top up|exhaust|balance|deplet|spend limit|disabled/i.test(
-    text,
-  );
+const isFableModel = (model: string) => /^(?:claude-)?fable(?:-|$)/i.test(model);
 
-export const claudeEvents = (emit: (value: unknown) => void, promptId: string, model = "") => {
+const isCreditsError = (text: string) =>
+  /credit balance (?:is )?too low/i.test(text) ||
+  (/(?:usage|extra) credits?|extra usage/i.test(text) &&
+    /requir|enable|insufficien|not enough|out of|needs?|top up|exhaust|balance|deplet|spend limit|disabled/i.test(
+      text,
+    ));
+
+export const claudeEvents = (
+  emit: (value: unknown) => void,
+  promptId: string,
+  model = "",
+  authMode: ClaudeAuthMode = "subscription",
+) => {
   let answerId = "";
   let streamed = false;
   let accepted = false;
@@ -306,7 +331,7 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string, m
       if (assistantError) {
         assistantCreditError ||=
           message.message?.content?.some(
-            (block) => block.type === "text" && isFableCreditsError(block.text),
+            (block) => block.type === "text" && isCreditsError(block.text),
           ) ?? false;
 
         return;
@@ -359,16 +384,18 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string, m
 
       if (message.subtype !== "success" || message.is_error || assistantError) {
         const creditsError =
-          /^(?:claude-)?fable(?:-|$)/i.test(model) &&
+          isFableModel(model) &&
           (assistantCreditError ||
             [message.result, ...(message.errors ?? [])].some(
-              (detail) => typeof detail === "string" && isFableCreditsError(detail),
+              (detail) => typeof detail === "string" && isCreditsError(detail),
             ));
 
         emit({
           type: "failure",
           message: creditsError
-            ? claudeFableCreditsMessage
+            ? authMode === "api_key"
+              ? claudeConsoleCreditsMessage
+              : claudeFableCreditsMessage
             : assistantError === "authentication_failed"
               ? claudeLoginInstructions
               : `Claude Code reported ${assistantError ?? message.subtype}.`,
@@ -390,7 +417,11 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string, m
   return Object.assign(observe, { finish });
 };
 
-const claudeStartupError = (stderr: string) => {
+const claudeStartupError = (stderr: string, model: string) => {
+  if (isFableModel(model) && isCreditsError(stderr)) {
+    return new AdeError("provider_failed", claudeConsoleCreditsMessage);
+  }
+
   if (/unknown (?:option|argument)|unsupported option/i.test(stderr)) {
     return new AdeError(
       "provider_unavailable",
@@ -448,7 +479,9 @@ export const runClaudeWorker = async (
 
     const cwd = await realpath(process.cwd());
 
-    const transcript = turn.resume ? await findClaudeTranscript(configDir, turn.resume) : undefined;
+    const transcript = turn.resume
+      ? await usableClaudeTranscript(configDir, turn.resume)
+      : undefined;
 
     if (cancellation.signal.aborted) {
       return;
@@ -483,7 +516,7 @@ export const runClaudeWorker = async (
 
     child.stderr.on("data", (chunk: string) => {
       const stderr = stderrTail + chunk;
-      startupError ??= claudeStartupError(stderr);
+      startupError ??= claudeStartupError(stderr, turn.model);
       stderrTail = stderr.slice(-256);
     });
 
@@ -519,6 +552,7 @@ export const runClaudeWorker = async (
       },
       promptId,
       turn.model,
+      "api_key",
     );
 
     const budget = new OutputBudget();
@@ -608,11 +642,15 @@ export const runClaudeWorker = async (
       }
 
       if (!cancelled && (code !== 0 || !resulted)) {
+        if (startupError?.message === claudeConsoleCreditsMessage) {
+          emit({ type: "failure", message: claudeConsoleCreditsMessage });
+        }
+
         throw startupError ?? new Error("Claude Code did not finish the turn.");
       }
 
       if (cancelled && (accepted || (turn.resume && transcriptLost))) {
-        const usable = !transcriptLost && !!(await findClaudeTranscript(configDir, sessionId));
+        const usable = !transcriptLost && !!(await usableClaudeTranscript(configDir, sessionId));
         emit({ type: "stopped_session", session_id: sessionId, usable });
       }
 

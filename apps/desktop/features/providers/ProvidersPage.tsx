@@ -10,7 +10,7 @@ import { ProviderIcon } from "../../components/ui/ProviderIcon";
 
 export const ProvidersPage = () => {
   const { providers, loading, error, refresh } = useProviders();
-  const [login, setLogin] = useState("");
+  const [login, setLogin] = useState<{ provider: string; initiallyConnected: boolean }>();
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [claudeBusy, setClaudeBusy] = useState(false);
   const [claudeError, setClaudeError] = useState("");
@@ -20,7 +20,7 @@ export const ProvidersPage = () => {
     setClaudeError("");
     try {
       await action();
-      await refresh();
+      await refresh(true, true);
     } catch (e) {
       setClaudeError(errorMessage(e));
     } finally {
@@ -267,7 +267,12 @@ export const ProvidersPage = () => {
                           type="button"
                           className="ghost-action-button inline-flex items-center gap-1.5 [border:0] px-2.5 py-1.5 text-[12px] font-medium [transition:background_var(--motion-fast),_color_var(--motion-fast)] disabled:opacity-50 focus-visible:[outline:1px_solid_var(--focus-ring)] focus-visible:outline-offset-[2px]"
                           disabled={!p.installed || !!login || claudeBusy}
-                          onClick={() => setLogin(p.provider)}
+                          onClick={() =>
+                            setLogin({
+                              provider: p.provider,
+                              initiallyConnected: !!subscription?.loggedIn,
+                            })
+                          }
                         >
                           <RefreshCw size={13} aria-hidden="true" />
                           <span>Reconnect</span>
@@ -283,7 +288,12 @@ export const ProvidersPage = () => {
                     ) : (
                       <Button
                         disabled={!p.installed || !!login || claudeBusy}
-                        onClick={() => setLogin(p.provider)}
+                        onClick={() =>
+                          setLogin({
+                            provider: p.provider,
+                            initiallyConnected: !!subscription?.loggedIn,
+                          })
+                        }
                       >
                         Connect Claude Code
                       </Button>
@@ -295,13 +305,16 @@ export const ProvidersPage = () => {
                   type="button"
                   className="ghost-action-button inline-flex items-center gap-1.5 [border:0] px-2.5 py-1.5 text-[12px] font-medium [transition:background_var(--motion-fast),_color_var(--motion-fast)] disabled:opacity-50 focus-visible:[outline:1px_solid_var(--focus-ring)] focus-visible:outline-offset-[2px]"
                   disabled={!p.installed || !!login}
-                  onClick={() => setLogin(p.provider)}
+                  onClick={() => setLogin({ provider: p.provider, initiallyConnected: connected })}
                 >
                   <RefreshCw size={13} aria-hidden="true" />
                   <span>Reconnect</span>
                 </button>
               ) : (
-                <Button disabled={!p.installed || !!login} onClick={() => setLogin(p.provider)}>
+                <Button
+                  disabled={!p.installed || !!login}
+                  onClick={() => setLogin({ provider: p.provider, initiallyConnected: connected })}
+                >
                   {`Connect ${
                     p.provider === "github"
                       ? "GitHub"
@@ -324,18 +337,11 @@ export const ProvidersPage = () => {
 
       {login && (
         <AuthDialog
-          provider={login}
-          initiallyConnected={
-            login === "claude"
-              ? Boolean(
-                  providers.find((p) => p.provider === "claude")?.claudeAuth?.subscription
-                    ?.loggedIn,
-                )
-              : providers.find((p) => p.provider === login)?.connected
-          }
+          provider={login.provider}
+          initiallyConnected={login.initiallyConnected}
           done={() => {
-            setLogin("");
-            void refresh();
+            setLogin(undefined);
+            void refresh(true, true);
           }}
         />
       )}

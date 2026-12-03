@@ -4,7 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 
 import { defaultSettings } from "../../apps/core/domain";
 import type { ViberMessage } from "../../apps/core/vibers/contracts";
-import { claudeFableCreditsMessage } from "../../apps/core/execution/providers/contracts";
+import {
+  claudeConsoleCreditsMessage,
+  claudeFableCreditsMessage,
+} from "../../apps/core/execution/providers/contracts";
 import { RunError } from "../../apps/desktop/features/chat/RunError";
 import { ViberSessionChat } from "../../apps/desktop/features/vibers/ViberSessionChat";
 import { viberProfile } from "../helpers/viber-fixtures";
@@ -980,4 +983,13 @@ it("sends the next message after a Fable credit rejection without asking to revi
   );
 
   expect(screen.queryByText("Review previous work")).toBeNull();
+});
+
+it("links a Fable Console credit error to Console billing", () => {
+  render(<RunError error={claudeConsoleCreditsMessage} />);
+  expect(screen.getByText(/fable needs claude console credits/i)).toBeTruthy();
+
+  expect(
+    screen.getByRole("link", { name: "manage Claude Console billing" }).getAttribute("href"),
+  ).toBe("https://platform.claude.com/settings/billing");
 });

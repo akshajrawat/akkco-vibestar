@@ -3,6 +3,8 @@ import { CircleAlert } from "lucide-react";
 import type { Run } from "../../lib/types";
 import {
   claudeFableCreditsMessage,
+  claudeConsoleCreditsMessage,
+  claudeConsoleBillingUrl,
   claudeUsageSettingsUrl,
 } from "../../../core/execution/providers/contracts";
 import { errorMessage } from "../../lib/api";
@@ -40,8 +42,19 @@ const conversationError = (error: string) => {
 
 export const RunError = ({ error, run }: { error: string; run?: Run }) => {
   const reason = errorMessage(error).trim();
-  const creditsError = reason.includes(claudeFableCreditsMessage);
-  const guidance = creditsError ? "Fable needs usage credits." : conversationError(reason);
+  const consoleCredits = reason.includes(claudeConsoleCreditsMessage);
+
+  const creditsUrl = consoleCredits
+    ? claudeConsoleBillingUrl
+    : reason.includes(claudeFableCreditsMessage)
+      ? claudeUsageSettingsUrl
+      : undefined;
+
+  const guidance = creditsUrl
+    ? consoleCredits
+      ? "Fable needs Claude Console credits."
+      : "Fable needs usage credits."
+    : conversationError(reason);
 
   const cancelled =
     run?.status === "cancelled" ||
@@ -61,16 +74,16 @@ export const RunError = ({ error, run }: { error: string; run?: Run }) => {
       />
       <div className="min-w-0 flex-1 space-y-1" aria-live="polite">
         <strong className={cancelled ? "text-foreground" : "text-accent-red"}>{title}</strong>
-        {creditsError && (
+        {creditsUrl && (
           <p className="text-ink-secondary">
             Choose another model in the model picker or{" "}
-            <a className="underline" href={claudeUsageSettingsUrl} target="_blank" rel="noreferrer">
-              manage usage credits
+            <a className="underline" href={creditsUrl} target="_blank" rel="noreferrer">
+              {consoleCredits ? "manage Claude Console billing" : "manage usage credits"}
             </a>
             .
           </p>
         )}
-        {!creditsError && reason && reason !== title && (
+        {!creditsUrl && reason && reason !== title && (
           <p className="whitespace-pre-wrap text-ink-secondary">{reason}</p>
         )}
       </div>

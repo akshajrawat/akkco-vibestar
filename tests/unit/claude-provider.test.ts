@@ -996,3 +996,39 @@ it("handles Claude auth mode, API key, and subscription logout RPC methods", asy
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it("reports a Fable Console balance rejection without forwarding provider details", () => {
+  const emit = vi.fn();
+  const observe = claudeEvents(emit, "prompt", "claude-fable-5-2", "api_key");
+
+  observe({
+    type: "result",
+    session_id: turn.resume!,
+    subtype: "error_during_execution",
+    is_error: true,
+    errors: ["Your credit balance is too low. Add credits from the billing page."],
+  } as Parameters<typeof observe>[0]);
+
+  expect(emit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "failure",
+      message: "Claude Console reported insufficient API credits for Fable.",
+    }),
+  );
+});
+
+it("maps a Fable Console balance failure written to stderr into chat", async () => {
+  await withClaudeFixture(
+    `process.stderr.write("Your credit balance is too low."); process.exitCode = 1;`,
+    async (running, emit) => {
+      await expect(running).rejects.toMatchObject({ kind: "provider_failed" });
+
+      expect(emit).toHaveBeenCalledWith({
+        type: "failure",
+        message: "Claude Console reported insufficient API credits for Fable.",
+      });
+    },
+    undefined,
+    { model: "claude-fable-5-2" },
+  );
+});

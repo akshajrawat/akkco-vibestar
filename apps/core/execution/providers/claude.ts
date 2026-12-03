@@ -537,7 +537,7 @@ const probeNativeSubscriptionStatus = async (
     probe = await claudeProbeInvocation(cwd, authDeadline, signal, "auth-status");
   } catch (error) {
     signal?.throwIfAborted();
-    if (error instanceof AdeError && error.kind === "authentication") {
+    if (error instanceof AdeError && error.message === claudeLoginInstructions) {
       return { loggedIn: false };
     }
 

@@ -4,10 +4,18 @@ import type { NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
+export const claudeConsoleBillingUrl = "https://platform.claude.com/settings/billing";
+
+export const claudeConsoleCreditsMessage =
+  "Claude Console reported insufficient API credits for Fable.";
+
 export const claudeUsageSettingsUrl = "https://claude.ai/settings/usage";
 
 export const claudeFableCreditsMessage =
   "Claude reported that Fable requires usage credits or that your available usage credits are insufficient.";
+
+export const isClaudeCreditsMessage = (value: unknown): value is string =>
+  value === claudeFableCreditsMessage || value === claudeConsoleCreditsMessage;
 
 export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
 

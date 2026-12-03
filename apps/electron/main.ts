@@ -9,7 +9,10 @@ import { z } from "zod";
 import { CoreBridge, readDesktopConfig, saveDesktopConfig } from "./bridge";
 import { configureWindowControls } from "./window-controls";
 import { AdeError } from "../core/domain";
-import { claudeUsageSettingsUrl } from "../core/execution/providers/contracts";
+import {
+  claudeConsoleBillingUrl,
+  claudeUsageSettingsUrl,
+} from "../core/execution/providers/contracts";
 
 const exec = promisify(execFile);
 const isWslg = process.platform === "linux" && !!process.env.WSL_DISTRO_NAME;
@@ -337,7 +340,7 @@ const main = async () => {
   window.setMenu(null);
 
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (url === claudeUsageSettingsUrl) {
+    if (url === claudeUsageSettingsUrl || url === claudeConsoleBillingUrl) {
       void shell.openExternal(url).catch((error) => {
         console.error("Could not open Claude usage settings.", error);
       });
