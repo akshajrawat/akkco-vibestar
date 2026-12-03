@@ -117,6 +117,26 @@ export const threadConfiguration = (
     )
     .digest("hex");
 
+// Older threads included the model in the configuration hash.
+const appliedConfiguration = (
+  thread: z.infer<typeof ViberThreadSchema>,
+  execution: AgentExecution,
+  instructions: string,
+) =>
+  [undefined, thread.model, ""].some(
+    (model) => thread.configuration === threadConfiguration(execution, instructions, model),
+  );
+
+const updatedInstructionsPrompt = (instructions: string, content: string) =>
+  agentPrompt(instructions, [
+    {
+      role: "context",
+      content:
+        "The Viber instructions changed. They replace earlier instructions in this conversation.",
+    },
+    { role: "user", content },
+  ]);
+
 const rollbackSelection = {
   provider: "codex",
   model: openCodeRollbackModel,
@@ -749,23 +769,9 @@ export class ViberSessionStore {
     };
   };
 
-  private compatibleThread = (
-    session: ViberSession,
-    execution: AgentExecution,
-    instructions: string,
-  ) => {
-    const thread =
-      session.threads[execution.provider] ||
-      (session.thread?.provider === execution.provider ? session.thread : null);
-
-    // Older threads included the model in the configuration hash.
-    return thread &&
-      [undefined, thread.model, ""].some(
-        (model) => thread.configuration === threadConfiguration(execution, instructions, model),
-      )
-      ? thread
-      : null;
-  };
+  /** Native identity is the session's provider binding; instructions and access apply per turn. */
+  private savedThread = (session: ViberSession, provider: AgentExecution["provider"]) =>
+    session.threads[provider] || (session.thread?.provider === provider ? session.thread : null);
 
   continuationPreparation = (input: ContinuationSelection, replaceThread = false) => {
     const session = this.writableSession(input.session_id, input.profile_id);
@@ -777,9 +783,7 @@ export class ViberSessionStore {
     const profile = this.profiles.profile(session.profile_id);
     const execution = { ...profile.execution, ...input.selection, output: "conversation" as const };
 
-    const thread = replaceThread
-      ? null
-      : this.compatibleThread(session, execution, profile.instructions);
+    const thread = replaceThread ? null : this.savedThread(session, execution.provider);
 
     const history = this.history(session.id, this.lastClearRowid(session.id), thread);
     return {
@@ -808,7 +812,10 @@ export class ViberSessionStore {
           thread_id: preparation.threadId,
           provider: preparation.execution.provider,
           model: preparation.model,
-          configuration: threadConfiguration(preparation.execution, preparation.instructions),
+          // A resumed thread receives changed instructions with its next turn.
+          configuration:
+            preparation.thread?.configuration ??
+            threadConfiguration(preparation.execution, preparation.instructions),
           status: preparation.thread?.status ?? "ready",
           history_rowid: preparation.historyRowid,
           prepared_for: input.continue_message_id,
@@ -893,7 +900,7 @@ export class ViberSessionStore {
       this.workspace(session.id);
 
       const targetProvider = execution.provider;
-      const candidateThread = this.compatibleThread(session, execution, profile.instructions);
+      const candidateThread = this.savedThread(session, targetProvider);
 
       const targetUncertain = candidateThread?.status === "uncertain";
 
@@ -1014,6 +1021,10 @@ export class ViberSessionStore {
           input.content,
           profile.instructions,
         );
+      }
+
+      if (thread && !appliedConfiguration(thread, execution, profile.instructions)) {
+        prompt = updatedInstructionsPrompt(profile.instructions, prompt);
       }
 
       const snapshot = ViberMessageSnapshotSchema.parse({
@@ -1228,7 +1239,11 @@ export class ViberSessionStore {
       thread_id: threadId,
       provider: snapshot.execution.provider,
       protocol,
-      configuration: threadConfiguration(snapshot.execution, snapshot.profile.instructions),
+      // A resumed thread keeps its applied configuration until this turn completes.
+      configuration:
+        savedThread?.thread_id === threadId
+          ? savedThread.configuration
+          : threadConfiguration(snapshot.execution, snapshot.profile.instructions),
       status: "uncertain",
       model,
       history_rowid:
@@ -1253,8 +1268,13 @@ export class ViberSessionStore {
     error?: string,
   ) =>
     this.db.transaction(() => {
-      const row = this.db.all<{ session_id: string; run_id: string | null; effects: string }>(
-        "SELECT session_id,run_id,effects FROM viber_messages WHERE id=? AND status='pending'",
+      const row = this.db.all<{
+        session_id: string;
+        run_id: string | null;
+        effects: string;
+        configuration: string;
+      }>(
+        "SELECT session_id,run_id,effects,configuration FROM viber_messages WHERE id=? AND status='pending'",
         messageId,
       )[0];
 
@@ -1292,13 +1312,29 @@ export class ViberSessionStore {
 
         const session = this.session(row.session_id, owner.profile_id);
         if (session.thread) {
-          const activeThread = { ...session.thread, status: nextStatus } as const;
+          // A completed turn delivered its captured instructions to the native thread.
+          const snapshot =
+            status === "completed"
+              ? this.db.viberSnapshots.read(row.configuration, row.session_id, messageId)
+              : null;
+
+          const applied = snapshot
+            ? {
+                configuration: threadConfiguration(
+                  snapshot.execution,
+                  snapshot.profile.instructions,
+                ),
+              }
+            : {};
+
+          const activeThread = { ...session.thread, status: nextStatus, ...applied } as const;
 
           this.saveThreads(row.session_id, activeThread, {
             ...session.threads,
             [activeThread.provider]: {
               ...(session.threads[activeThread.provider] || activeThread),
               status: nextStatus,
+              ...applied,
             },
           });
         }
