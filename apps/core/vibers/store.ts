@@ -132,7 +132,7 @@ const updatedInstructionsPrompt = (instructions: string, content: string) =>
     {
       role: "context",
       content:
-        "The Viber instructions changed. They replace earlier instructions in this conversation.",
+        "These are the current Viber instructions. They replace earlier instructions in this conversation.",
     },
     { role: "user", content },
   ]);
@@ -1205,7 +1205,7 @@ export class ViberSessionStore {
 
     const snapshot = this.db.viberSnapshots.read(row.configuration, sessionId, messageId);
     const currentSession = this.session(sessionId, snapshot.profile.id);
-    const savedThread = currentSession.threads?.[snapshot.execution.provider];
+    const savedThread = this.savedThread(currentSession, snapshot.execution.provider);
 
     const resumedThread = row.resume_thread_id;
 
