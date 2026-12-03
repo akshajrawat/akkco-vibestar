@@ -101,7 +101,16 @@ sequenceDiagram
             Chat->>OC: Interrupt process without an acknowledgment
         end
     end
-    Chat-->>User: Show Continue where you left off
+    Note over Chat: Stop shows a pending state until cancellation settles<br/>A draft typed during the turn is kept
+    alt Draft is empty and the stopped turn's native session is still usable
+        Chat-->>User: Show the Continue play control
+    else Draft has text, or the session was replaced or cleared
+        Chat-->>User: Show Send
+    end
+    opt User sends a new instruction instead
+        Chat->>Provider: Send only the new text in the current native session
+        Note over Chat: No review step after an intentional Stop<br/>Partial edits stay as they are
+    end
     opt User selects another provider for the stopped turn
         alt Target is Codex
             opt Saved Codex target exists
@@ -120,14 +129,18 @@ sequenceDiagram
         end
     end
     User->>Chat: Continue where you left off
-    opt Previous turn may have changed files or run commands
+    opt Turn ended by a crash or failure that may have changed files or run commands
         Chat-->>User: Show activity and request acknowledgment
         User->>Chat: Acknowledge the possible effects
     end
     alt Provider confirms the saved thread
-        Chat->>Provider: Send only Continue where you left off to the saved or prepared thread
+        alt Provider reported the stopped turn
+            Chat->>Provider: Send only Continue where you left off to the saved or prepared thread
+        else Turn stopped before the provider reported it
+            Chat->>Provider: Send Continue where you left off with the original request to the same thread
+        end
         Provider-->>Chat: Reply
-    else No saved thread or confirmed missing Codex or ACP thread
+    else Confirmed missing Codex or ACP thread
         alt Original provider
             Chat->>Provider: Start a fresh thread with Viber instructions and the exact interrupted request
             Note over Provider: Inspect workspace files and partial edits before continuing

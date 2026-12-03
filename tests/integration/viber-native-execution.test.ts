@@ -88,7 +88,12 @@ it.each(["codex", "antigravity"] as const)(
                   ? `${request.systemInstructions}\n\n${request.prompt}`
                   : request.prompt,
               )}) throw Error('Wrong native prompt');
-              if (mode === 'wait') { setInterval(() => {}, 1000); return; }
+              if (mode === 'wait') {
+                if (${JSON.stringify(name)} === 'codex') emit({ method:'item/completed', params:{item:{id:'progress',type:'agentMessage',text:'Working'}} });
+                else emit({event:'step_update',step_update:{step_index:1,step_type:'agent_response',state:'DONE',text:'Working'}});
+                setInterval(() => {}, 1000);
+                return;
+              }
               for (const path of ${JSON.stringify(
                 [join(directory, "private.txt"), snapshotKey, sourcePath, otherWorkspace].filter(
                   Boolean,
@@ -935,42 +940,26 @@ it.each(["codex", "antigravity"] as const)(
       expect(nativeIdFor(withoutThread.request_id)).toBeNull();
 
       mode = "success";
-      const beforeFresh = requests.length;
+      const beforeStale = requests.length;
       handoffThreadId = undefined;
-      await send(continueRequest(withoutThread.request_id));
-      const fresh = await settled();
-      expect(requests).toHaveLength(beforeFresh + 1);
-      const freshRequest = requests[beforeFresh];
-      expect(freshRequest.conversation).toEqual({});
 
-      checkFreshPrompt(
-        freshRequest.prompt,
-        withoutThread.content,
-        "User: Recent context after clear",
+      expect(engine.viberSessions.store.detail(session.id, profileId).continuable_message_id).toBe(
+        null,
       );
 
-      expect(freshRequest.prompt).not.toContain("Old context after clear");
-
-      expect(engine.viberSessions.store.detail(session.id, profileId).messages).toContainEqual(
-        expect.objectContaining({
-          id: withoutThread.request_id,
-          content: "Rename cookie=[REDACTED] in the interrupted test fixture",
-        }),
+      // A new thread stopped before the provider reported it leaves no session to continue in.
+      await expect(send(continueRequest(withoutThread.request_id))).rejects.toThrow(
+        "Send a new message instead",
       );
+
+      expect(requests).toHaveLength(beforeStale);
 
       expect(
-        engine.db.all<{ prompt: string }>(
-          "SELECT prompt FROM utility_runs WHERE id=?",
-          freshRequest.runId,
-        )[0].prompt,
-      ).not.toContain("legacyFlag");
-
-      expect(freshRequest.prompt).not.toContain(handoff.content);
-      expect(fresh.thread?.thread_id).toBe(freshRequest.runId);
-
-      expect(savedRun(freshRequest.runId)).toEqual({
-        conversation_id: freshRequest.runId,
-        resume_thread_id: null,
+        engine.viberSessions.store.detail(session.id, profileId).messages.at(-1),
+      ).toMatchObject({
+        id: withoutThread.request_id,
+        status: "cancelled",
+        content: "Rename cookie=[REDACTED] in the interrupted test fixture",
       });
 
       if (providerName === "antigravity") {
@@ -1073,14 +1062,14 @@ it.each(["codex", "antigravity"] as const)(
         engine = await createFixtureEngine(join(directory, "data"), providers);
         rpc = new Rpc(engine);
 
-        const continueAcross = continueRequest(firstStopped);
-
-        await expect(
-          sendContext({ ...continueAcross, acknowledge_uncertain: undefined }),
-        ).rejects.toThrow("acknowledge");
-
         expect(requests).toHaveLength(beforePrepare + 1);
-        await sendContext(continueAcross);
+
+        expect(
+          engine.viberSessions.store.detail(contextSession.id, contextProfile.id),
+        ).toMatchObject({ recovery_required: false, continuable_message_id: firstStopped });
+
+        // A turn the user stopped continues across restart without a review gate.
+        await sendContext({ ...continueRequest(firstStopped), acknowledge_uncertain: undefined });
         await settled("completed", contextSession);
 
         expect(requests.at(-1)).toMatchObject({

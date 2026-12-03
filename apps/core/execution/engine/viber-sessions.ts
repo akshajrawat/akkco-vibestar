@@ -31,6 +31,9 @@ export class ViberSessions {
 
   private readonly preparing = new Set<string>();
 
+  /** Settles once each session's latest turn has recorded its final status. */
+  private readonly turns = new Map<string, Promise<unknown>>();
+
   constructor(
     private readonly host: Pick<
       Engine,
@@ -578,23 +581,30 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     );
 
     // A failed admission must finish the captured message even if no turn started.
-    void completed.catch((error) => {
-      const status = this.state.closed
-        ? "interrupted"
-        : error instanceof AdeError && error.kind === "cancelled"
-          ? "cancelled"
-          : "failed";
+    const settled = completed
+      .catch((error) => {
+        const status = this.state.closed
+          ? "interrupted"
+          : error instanceof AdeError && error.kind === "cancelled"
+            ? "cancelled"
+            : "failed";
 
-      this.store.finish(
-        input.request_id,
-        status,
-        undefined,
-        status === "failed" ? String(error) : undefined,
-      );
+        this.store.finish(
+          input.request_id,
+          status,
+          undefined,
+          status === "failed" ? String(error) : undefined,
+        );
 
-      this.host.changed();
-    });
+        this.host.changed();
+      })
+      .finally(() => {
+        if (this.turns.get(key) === settled) {
+          this.turns.delete(key);
+        }
+      });
 
+    this.turns.set(key, settled);
     this.host.changed();
     return this.store.previous(input)!;
   };
@@ -620,7 +630,9 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
   cancel = async (sessionId: string, profileId: string) => {
     this.store.session(sessionId, profileId);
 
+    const stopped = this.turns.get(`viber:${sessionId}`);
     await this.operations.stopActivity(`run:viber:${sessionId}`);
+    await stopped;
 
     return this.detail(sessionId, profileId);
   };

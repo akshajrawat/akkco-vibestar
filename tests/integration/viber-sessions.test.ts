@@ -38,7 +38,7 @@ class SessionProvider extends CodexProvider {
 
   readonly requests: AgentRunRequest[] = [];
 
-  mode: "success" | "failure" | "wait" | "write-and-wait" = "success";
+  mode: "success" | "failure" | "wait" | "write-and-wait" | "open-and-wait" = "success";
 
   invocation = (request: AgentRunRequest) => {
     this.requests.push(request);
@@ -56,6 +56,9 @@ class SessionProvider extends CodexProvider {
         console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(request.conversation?.threadId || request.runId)}}));
         if (${this.mode === "write-and-wait"}) {
           require('node:fs').appendFileSync('partial.txt', 'Partial edit\\n');
+          console.log(JSON.stringify({type:'item.completed',item:{type:'file_change',changes:[{path:'partial.txt',kind:'add'}]}}));
+          setInterval(() => {}, 1000);
+        } else if (${this.mode === "open-and-wait"}) {
           setInterval(() => {}, 1000);
         } else {
           console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Saved session answer.'}}));
@@ -320,6 +323,8 @@ it("captures the shared profile revision per turn while keeping provider/model/e
 
 it("keeps prompts sealed and recovers exact instructions after restart", async () => {
   const session = await create();
+  await send(session, { content: "Open the native session" });
+  await settled(session);
   const secret = "sk-fixtureViberSnapshotSecret";
   const original = { request_id: randomUUID(), content: `Use ${secret} for the stopped edit` };
 
@@ -347,9 +352,9 @@ it("keeps prompts sealed and recovers exact instructions after restart", async (
   engine = await createFixtureEngine(join(dir, "data"), () => provider);
   rpc = new Rpc(engine);
   const recovered = await detail(session);
-  expect(provider.requests).toHaveLength(0);
+  expect(provider.requests).toHaveLength(1);
 
-  expect(recovered.messages).toMatchObject([
+  expect(recovered.messages.slice(-2)).toMatchObject([
     { status: "cancelled", content: "Use [REDACTED] for the stopped edit" },
     { status: "interrupted", continue_message_id: original.request_id },
   ]);
@@ -360,7 +365,7 @@ it("keeps prompts sealed and recovers exact instructions after restart", async (
     expect((await readFile(path)).includes(secret)).toBe(false);
   }
 
-  expect(await send(session, original)).toEqual(recovered.messages[0]);
+  expect(await send(session, original)).toEqual(recovered.messages.at(-2));
 
   await expect(
     send(session, {
@@ -375,8 +380,8 @@ it("keeps prompts sealed and recovers exact instructions after restart", async (
   });
 
   const finished = await settled(session);
-  expect(provider.requests).toHaveLength(1);
-  expect(provider.requests[0].prompt).toContain(original.content);
+  expect(provider.requests).toHaveLength(2);
+  expect(provider.requests[1].prompt).toContain(original.content);
   expect(JSON.stringify(finished)).not.toContain(secret);
 
   expect(JSON.stringify(engine.db.all("SELECT configuration FROM viber_messages"))).not.toContain(
@@ -607,7 +612,7 @@ it("stops only the current turn in the requested Viber session and preserves com
 });
 
 it.each(["cancelled", "interrupted"] as const)(
-  "preserves a %s file-changing turn and continues it only on explicit acknowledgement",
+  "preserves a %s file-changing turn and continues it explicitly, reviewing only an unexpected interruption",
   async (status) => {
     provider.mode = "write-and-wait";
     const session = await create();
@@ -637,9 +642,12 @@ it.each(["cancelled", "interrupted"] as const)(
     rpc = new Rpc(engine);
     const recovered = await detail(session);
 
+    const interrupted = status === "interrupted";
+
     expect(recovered).toMatchObject({
-      recovery_required: true,
-      session: { thread: { status: "uncertain" } },
+      recovery_required: interrupted,
+      continuable_message_id: request.request_id,
+      session: { thread: { status: interrupted ? "uncertain" : "ready" } },
       messages: [{ id: request.request_id, status, effects: "possible" }],
     });
 
@@ -653,14 +661,20 @@ it.each(["cancelled", "interrupted"] as const)(
       continue_message_id: request.request_id,
     };
 
-    await expect(send(session, continuation)).rejects.toThrow("acknowledge");
-    expect(await detail(session)).toEqual(recovered);
-    expect(engine.hasActive()).toBe(false);
-    expect(provider.requests).toHaveLength(1);
-    expect(await inspect()).toMatchObject({ text: "Partial edit\n" });
+    if (interrupted) {
+      await expect(send(session, continuation)).rejects.toThrow("acknowledge");
+      expect(await detail(session)).toEqual(recovered);
+      expect(engine.hasActive()).toBe(false);
+      expect(provider.requests).toHaveLength(1);
+      expect(await inspect()).toMatchObject({ text: "Partial edit\n" });
+    }
 
     provider.mode = "success";
-    const acknowledged = { ...continuation, acknowledge_uncertain: true };
+
+    const acknowledged = interrupted
+      ? { ...continuation, acknowledge_uncertain: true }
+      : continuation;
+
     const admitted = await send(session, acknowledged);
     expect(await send(session, acknowledged)).toEqual(admitted);
     const completed = await settled(session);
@@ -689,6 +703,159 @@ it.each(["cancelled", "interrupted"] as const)(
     expect(await inspect()).toMatchObject({ text: "Partial edit\n" });
   },
 );
+
+const stopWithPartialEdit = async (session: ViberSession, content: string) => {
+  provider.mode = "write-and-wait";
+  const scope = { session_id: session.id, profile_id: session.profile_id };
+  const stopped = await send(session, { content });
+  const inspect = () => rpc.call("viber.session.inspect", { ...scope, path: "partial.txt" });
+  await expect.poll(inspect).toMatchObject({ text: "Partial edit\n" });
+  await expect.poll(async () => (await detail(session)).session.thread?.thread_id).toBeTruthy();
+
+  const cancelled = (await rpc.call("viber.session.cancel", scope)) as ViberSessionDetail;
+  expect(cancelled.messages.at(-1)).toMatchObject({ id: stopped.id, status: "cancelled" });
+  provider.mode = "success";
+  return { stopped, inspect, stoppedDetail: await settled(session, "cancelled") };
+};
+
+it("sends a new instruction in the stopped turn's native session without review or replay", async () => {
+  const session = await create();
+  const { stopped, inspect, stoppedDetail } = await stopWithPartialEdit(session, "Edit partially");
+  const nativeThread = stoppedDetail.session.thread?.thread_id;
+
+  expect(stoppedDetail).toMatchObject({
+    recovery_required: false,
+    continuable_message_id: stopped.id,
+    messages: [{ id: stopped.id, status: "cancelled", effects: "possible" }],
+  });
+
+  await send(session, { content: "Do something else instead" });
+  const completed = await settled(session);
+
+  expect(provider.requests).toHaveLength(2);
+
+  expect(provider.requests[1]).toMatchObject({
+    conversation: { threadId: nativeThread },
+    prompt: "Do something else instead",
+  });
+
+  expect(provider.requests[1].conversation).not.toHaveProperty("confirmResume");
+  expect(completed).toMatchObject({ recovery_required: false, continuable_message_id: null });
+  expect(await inspect()).toMatchObject({ text: "Partial edit\n" });
+
+  await expect(
+    send(session, { content: "Continue where you left off.", continue_message_id: stopped.id }),
+  ).rejects.toThrow("latest stopped or interrupted turn");
+
+  expect(provider.requests).toHaveLength(2);
+});
+
+it("continues a turn stopped before dispatch once, in its retained native session", async () => {
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 1 });
+  const session = await create();
+  const blocker = await create(builtInProfiles.reviewer);
+  await send(session, { content: "Open the native session" });
+  const nativeThread = (await settled(session)).session.thread?.thread_id;
+
+  provider.mode = "wait";
+  await send(blocker);
+  await expect.poll(() => provider.requests.length).toBe(2);
+  const queued = await send(session, { content: "Rename alpha to bravo" });
+  expect((await detail(session)).queued).toBe(true);
+
+  const scope = { session_id: session.id, profile_id: session.profile_id };
+  const cancelled = (await rpc.call("viber.session.cancel", scope)) as ViberSessionDetail;
+  expect(cancelled.messages.at(-1)).toMatchObject({ id: queued.id, status: "cancelled" });
+
+  expect(cancelled).toMatchObject({
+    recovery_required: false,
+    continuable_message_id: queued.id,
+  });
+
+  // The continuation stays queued behind the blocker while a duplicate click is rejected.
+  const resume = { content: "Continue where you left off.", continue_message_id: queued.id };
+  await send(session, resume);
+
+  await expect(send(session, resume)).rejects.toThrow(
+    "already preparing or handling a queued message",
+  );
+
+  provider.mode = "success";
+
+  await rpc.call("viber.session.cancel", {
+    session_id: blocker.id,
+    profile_id: blocker.profile_id,
+  });
+
+  await settled(blocker, "cancelled");
+  const continued = await settled(session);
+
+  expect(provider.requests).toHaveLength(3);
+
+  expect(provider.requests[2]).toMatchObject({
+    conversation: { threadId: nativeThread, confirmResume: true },
+    prompt: expect.stringMatching(/^Continue where you left off\./),
+  });
+
+  expect(provider.requests[2].prompt).toContain("Original user prompt:\nRename alpha to bravo");
+  expect(continued.continuable_message_id).toBeNull();
+  await expect(send(session, resume)).rejects.toThrow("latest stopped or interrupted turn");
+  expect(provider.requests).toHaveLength(3);
+});
+
+it("continues with the original instruction when Stop lands after the session opens but before activity", async () => {
+  const session = await create();
+  await send(session, { content: "Open the native session" });
+  const nativeThread = (await settled(session)).session.thread?.thread_id;
+
+  provider.mode = "open-and-wait";
+  const stopped = await send(session, { content: "Rename alpha to bravo" });
+
+  await expect
+    .poll(
+      () =>
+        engine.db.all<{ conversation_id: string | null }>(
+          "SELECT conversation_id FROM utility_runs WHERE viber_message_id=?",
+          stopped.id,
+        )[0]?.conversation_id,
+    )
+    .toBe(nativeThread);
+
+  await rpc.call("viber.session.cancel", {
+    session_id: session.id,
+    profile_id: session.profile_id,
+  });
+
+  expect(await settled(session, "cancelled")).toMatchObject({ continuable_message_id: stopped.id });
+
+  provider.mode = "success";
+  await send(session, { content: "Continue where you left off.", continue_message_id: stopped.id });
+  await settled(session);
+
+  expect(provider.requests[2]).toMatchObject({
+    conversation: { threadId: nativeThread, confirmResume: true },
+    prompt: expect.stringContaining("Original user prompt:\nRename alpha to bravo"),
+  });
+});
+
+it("stops offering Continue once the stopped turn's native session is replaced or cleared", async () => {
+  const session = await create();
+  const { stopped } = await stopWithPartialEdit(session, "Edit partially");
+  const resume = { content: "Continue where you left off.", continue_message_id: stopped.id };
+
+  engine.db.run(
+    "UPDATE viber_sessions SET thread=json_set(thread,'$.thread_id','replacement'),threads=json_set(threads,'$.codex.thread_id','replacement') WHERE id=?",
+    session.id,
+  );
+
+  expect((await detail(session)).continuable_message_id).toBeNull();
+  await expect(send(session, resume)).rejects.toThrow("Send a new message instead");
+
+  await send(session, { content: "/clear" });
+  expect((await detail(session)).continuable_message_id).toBeNull();
+  await expect(send(session, resume)).rejects.toThrow("latest stopped or interrupted turn");
+  expect(provider.requests).toHaveLength(1);
+});
 
 it("marks shutdown and recovered pending turns interrupted without automatically invoking a provider", async () => {
   provider.mode = "wait";
@@ -740,21 +907,14 @@ it("marks shutdown and recovered pending turns interrupted without automatically
 
   expect(provider.requests).toHaveLength(4);
   const continuation = provider.requests[3];
-  expect(continuation.conversation).toEqual({});
-  expect(fresh.session.thread?.thread_id).toBe(continuation.runId);
-  expect(fresh.session.thread?.thread_id).not.toBe(prior.session.thread?.thread_id);
-  expect(continuation.prompt).not.toContain("History before clear");
+  const nativeThread = prior.session.thread?.thread_id;
 
-  expect(JSON.parse(continuation.prompt.slice(continuation.prompt.indexOf("\n\n") + 2))).toEqual({
-    instructions: engine.vibers.profile(crashed.profile_id).instructions,
-    inputs: [
-      { role: "context", content: expect.stringContaining("User: History after clear") },
-      {
-        role: "user",
-        content: expect.stringContaining("Original user prompt:\nCrash before invocation"),
-      },
-    ],
-  });
+  // The provider never received the crashed prompt, so Continue delivers it in the same session.
+  expect(continuation.conversation).toEqual({ threadId: nativeThread, confirmResume: true });
+  expect(fresh.session.thread?.thread_id).toBe(nativeThread);
+  expect(continuation.prompt).toMatch(/^Continue where you left off\./);
+  expect(continuation.prompt).toContain("Original user prompt:\nCrash before invocation");
+  expect(continuation.prompt).not.toContain("History before clear");
 });
 
 it("rejects symlinked session workspaces and mismatched runner snapshots before invocation", async () => {

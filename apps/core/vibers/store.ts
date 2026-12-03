@@ -35,6 +35,18 @@ type CapturedTurn = z.infer<typeof ViberMessageSnapshotSchema>;
 
 type ContinuationSelection = z.infer<typeof ViberContinuationPrepareSchema>;
 
+type ViberThread = z.infer<typeof ViberThreadSchema>;
+
+type StoppedTurn = {
+  id: string;
+  originalPrompt: string;
+  provider: AgentExecution["provider"];
+  threadId: string | null;
+  plannedThreadId?: string;
+  delivered: boolean;
+  referenceOnly?: true;
+};
+
 const historyItems = (history: HistoryMessage[], limit?: number) => {
   const items: string[] = [];
   let size = 0;
@@ -100,6 +112,21 @@ const freshContinuationPrompt = (
     `Original user prompt:\n${originalPrompt}\n\nInspect the current workspace files and any partial edits before continuing from where the interrupted turn left off.`,
     instructions,
   );
+
+// Without recorded turn activity, the session may not have received the stopped prompt.
+const undeliveredContinuationPrompt = (originalPrompt: string) =>
+  `${continueLabel}\n\nThe interrupted instruction may not have reached this conversation before it stopped. Original user prompt:\n${originalPrompt}\n\nInspect the current workspace files and any partial edits before continuing from where the interrupted turn left off.`;
+
+// Continue requires the native session that ran the stopped turn, or one prepared for it.
+const continuesIn = (
+  stopped: StoppedTurn,
+  thread: ViberThread | null,
+  provider: AgentExecution["provider"],
+): thread is ViberThread =>
+  !!thread &&
+  (thread.prepared_for === stopped.id ||
+    (stopped.provider === provider &&
+      (stopped.threadId ?? stopped.plannedThreadId) === thread.thread_id));
 
 export const threadConfiguration = (
   execution: AgentExecution,
@@ -495,6 +522,7 @@ export class ViberSessionStore {
     return {
       session,
       recovery_required: this.requiresRecovery(sessionId, profileId),
+      continuable_message_id: this.continuableMessageId(session),
       messages: this.db
         .all(
           "SELECT *,json_extract(configuration,'$.continue_message_id') AS continue_message_id,CASE WHEN timeline_kind IS NOT NULL THEN 1 END AS local_schedule FROM viber_messages WHERE session_id=? ORDER BY rowid",
@@ -504,7 +532,7 @@ export class ViberSessionStore {
     };
   };
 
-  requiresRecovery = (sessionId: string, profileId: string) => {
+  requiresRecovery = (sessionId: string, profileId: string, target?: ViberThread | null) => {
     const session = this.session(sessionId, profileId);
 
     const last = this.db.all<{ status: string; effects: string }>(
@@ -512,11 +540,31 @@ export class ViberSessionStore {
       sessionId,
     )[0];
 
+    // An intentional Stop keeps its partial work without needing review before the next turn.
     return (
       session.thread?.status === "uncertain" ||
       session.threads[session.selection.provider]?.status === "uncertain" ||
-      !!(last && last.status !== "completed" && last.effects !== "none")
+      target?.status === "uncertain" ||
+      !!(last && !["completed", "cancelled"].includes(last.status) && last.effects !== "none")
     );
+  };
+
+  private continuableMessageId = (session: ViberSession) => {
+    const stopped = this.latestStoppedTurn(session);
+    if (!stopped) {
+      return null;
+    }
+
+    const profile = this.profiles.profile(session.profile_id);
+
+    const execution = {
+      ...profile.execution,
+      ...session.selection,
+      output: "conversation" as const,
+    };
+
+    const thread = this.compatibleThread(session, execution, profile.instructions);
+    return continuesIn(stopped, thread, execution.provider) ? stopped.id : null;
   };
 
   markInvocation = (messageId: string) => {
@@ -713,7 +761,7 @@ export class ViberSessionStore {
     return history.slice(start);
   };
 
-  private stoppedTurn = (session: ViberSession, messageId: string) => {
+  private latestStoppedTurn = (session: ViberSession): StoppedTurn | null => {
     const previous = this.db.all<{
       id: string;
       status: string;
@@ -721,23 +769,27 @@ export class ViberSessionStore {
       configuration: string | null;
       conversation_id: string | null;
       run_provider: string | null;
+      delivered: number;
     }>(
-      "SELECT m.id,m.status,m.content,m.configuration,r.conversation_id,r.provider AS run_provider FROM viber_messages m LEFT JOIN utility_runs r ON r.id=m.run_id WHERE m.session_id=? AND m.role='user' AND m.timeline_kind IS NULL ORDER BY m.rowid DESC LIMIT 1",
+      // Providers report turn activity only after the prompt is dispatched, never during setup.
+      `SELECT m.id,m.status,m.content,m.configuration,r.conversation_id,r.provider AS run_provider,
+         EXISTS(SELECT 1 FROM utility_events e WHERE e.run_id=m.run_id AND e.kind IN
+           ('message','analysis.status','file.read','file.changed','command.started','command.finished','test.result')) AS delivered
+       FROM viber_messages m LEFT JOIN utility_runs r ON r.id=m.run_id
+       WHERE m.session_id=? AND m.role='user' AND m.timeline_kind IS NULL ORDER BY m.rowid DESC LIMIT 1`,
       session.id,
     )[0];
 
-    if (previous?.id !== messageId || !["cancelled", "interrupted"].includes(previous.status)) {
-      throw new AdeError(
-        "recovery",
-        "Continue must target the latest stopped or interrupted turn.",
-      );
+    if (!previous || !["cancelled", "interrupted"].includes(previous.status)) {
+      return null;
     }
 
     const snapshot = previous.configuration
-      ? this.db.viberSnapshots.read(previous.configuration, session.id, messageId)
+      ? this.db.viberSnapshots.read(previous.configuration, session.id, previous.id)
       : null;
 
     return {
+      id: previous.id,
       originalPrompt: snapshot?.originalPrompt ?? snapshot?.request.content ?? previous.content,
       provider:
         snapshot?.execution.provider ??
@@ -745,8 +797,22 @@ export class ViberSessionStore {
           ? (previous.run_provider as (typeof providerIds)[number])
           : (session.thread?.provider ?? session.selection.provider)),
       threadId: previous.conversation_id,
+      plannedThreadId: snapshot?.conversation.threadId,
+      delivered: previous.delivered === 1,
       referenceOnly: snapshot?.referenceOnly,
     };
+  };
+
+  private stoppedTurn = (session: ViberSession, messageId: string) => {
+    const stopped = this.latestStoppedTurn(session);
+    if (stopped?.id !== messageId) {
+      throw new AdeError(
+        "recovery",
+        "Continue must target the latest stopped or interrupted turn.",
+      );
+    }
+
+    return stopped;
   };
 
   private compatibleThread = (
@@ -895,10 +961,8 @@ export class ViberSessionStore {
       const targetProvider = execution.provider;
       const candidateThread = this.compatibleThread(session, execution, profile.instructions);
 
-      const targetUncertain = candidateThread?.status === "uncertain";
-
       if (
-        (this.requiresRecovery(session.id, input.profile_id) || targetUncertain) &&
+        this.requiresRecovery(session.id, input.profile_id, candidateThread) &&
         !input.acknowledge_uncertain
       ) {
         throw new AdeError(
@@ -907,34 +971,24 @@ export class ViberSessionStore {
         );
       }
 
-      const changedProvider =
-        interrupted &&
-        (interrupted.provider !== targetProvider ||
-          candidateThread?.prepared_for === input.continue_message_id);
-
-      if (changedProvider && candidateThread?.prepared_for !== input.continue_message_id) {
-        throw new AdeError("context", "Prepare the selected provider's thread before continuing.");
+      if (interrupted && !continuesIn(interrupted, candidateThread, targetProvider)) {
+        throw new AdeError(
+          "recovery",
+          "The stopped turn's session is no longer available. Send a new message instead.",
+        );
       }
 
-      const thread =
-        !input.new_thread &&
-        candidateThread &&
-        (!interrupted || changedProvider || interrupted.threadId === candidateThread.thread_id)
-          ? candidateThread
-          : null;
-
+      const thread = input.new_thread ? null : candidateThread;
+      const changedProvider = !!interrupted && thread?.prepared_for === interrupted.id;
       const referenceOnly = changedProvider || interrupted?.referenceOnly;
       const minRowid = this.lastClearRowid(session.id);
-      const recoveryHistory = interrupted && !thread ? this.history(session.id, minRowid) : [];
 
       const conversation = thread
         ? {
             threadId: thread.thread_id,
             ...(thread.prepared_for ? { instructions: profile.instructions } : {}),
           }
-        : referenceOnly
-          ? { instructions: profile.instructions, context: referenceContext(recoveryHistory) }
-          : {};
+        : {};
 
       const isProviderSwitch =
         (session.thread?.provider ?? session.selection.provider) !== targetProvider;
@@ -993,14 +1047,9 @@ export class ViberSessionStore {
 
       let prompt: string;
       if (originalPrompt !== undefined) {
-        prompt =
-          thread || referenceOnly
-            ? continueLabel
-            : freshContinuationPrompt(
-                this.bootstrapHistory(session.id, minRowid, false, input.continue_message_id),
-                profile.instructions,
-                originalPrompt,
-              );
+        prompt = interrupted?.delivered
+          ? continueLabel
+          : undeliveredContinuationPrompt(originalPrompt);
       } else if (isProviderSwitch) {
         prompt = thread
           ? providerSwitchPrompt(missedMessages, input.content)
@@ -1024,8 +1073,7 @@ export class ViberSessionStore {
         conversation,
         originalPrompt,
         referenceOnly: referenceOnly ? true : undefined,
-        historyRowid: (thread ? missedMessages : interrupted ? recoveryHistory : history).at(-1)
-          ?.rowid,
+        historyRowid: (thread ? missedMessages : history).at(-1)?.rowid,
       });
 
       this.db.run(
@@ -1282,8 +1330,10 @@ export class ViberSessionStore {
 
       this.db.run("UPDATE viber_sessions SET updated_at=? WHERE id=?", now(), row.session_id);
 
-      if (status === "completed" || row.effects !== "none") {
-        const nextStatus = status === "completed" ? "ready" : "uncertain";
+      // An intentional Stop is not an uncertain outcome, so it leaves the thread ready.
+      const settled = status === "completed" || status === "cancelled";
+      if (settled || row.effects !== "none") {
+        const nextStatus = settled ? "ready" : "uncertain";
 
         const owner = this.db.all<{ profile_id: string }>(
           "SELECT profile_id FROM viber_sessions WHERE id=?",

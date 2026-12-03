@@ -109,18 +109,18 @@ const SessionChat = ({
     effort: view.followupEffort || data?.session.selection.effort || profile.execution.effort,
   };
 
-  const previousTurn = data?.messages
-    .filter((message) => message.role === "user" && !message.local_schedule)
-    .at(-1);
-
-  const canContinue =
-    previousTurn?.status === "cancelled" || previousTurn?.status === "interrupted";
+  // Core decides whether the stopped turn still has a usable native session for Continue.
+  const continueMessageId =
+    data?.continuable_message_id &&
+    selection.provider === data.session.selection.provider &&
+    selection.model === data.session.selection.model &&
+    selection.effort === data.session.selection.effort
+      ? data.continuable_message_id
+      : undefined;
 
   const uncertain =
-    data?.session.threads?.[selection.provider]?.status === "uncertain" ||
-    (data?.recovery_required ??
-      (data?.session.thread?.status === "uncertain" ||
-        !!(previousTurn && ["failed", "cancelled", "interrupted"].includes(previousTurn.status))));
+    !!data?.recovery_required ||
+    data?.session.threads?.[selection.provider]?.status === "uncertain";
 
   const active = data?.messages.some((message) => message.status === "pending");
   const provider = providers.find((provider) => provider.provider === selection.provider);
@@ -149,9 +149,10 @@ const SessionChat = ({
     const local = !continueMessageId && handlesLocally(content);
     if (
       sending.current ||
+      cancelling.current ||
       !data ||
       active ||
-      (invalid && !continueMessageId && !local) ||
+      (invalid && !local) ||
       !content.trim() ||
       content.length > 32000
     ) {
@@ -252,6 +253,12 @@ const SessionChat = ({
         }
 
         setError({ message: errorMessage(reason), requestId });
+        // A rejected Continue means the renderer's eligibility is stale.
+        if (continueMessageId) {
+          void refresh().catch((refreshReason) =>
+            setError({ message: errorMessage(refreshReason) }),
+          );
+        }
       }
     } finally {
       setSubmitted(undefined);
@@ -280,7 +287,7 @@ const SessionChat = ({
 
   const changeModel = async (execution: AgentProfile["execution"]) => {
     const { provider, model, effort } = execution;
-    if (!canContinue) {
+    if (!continueMessageId) {
       updateTaskView(id, {
         followupProvider: provider,
         followupModel: model,
@@ -290,7 +297,7 @@ const SessionChat = ({
       return;
     }
 
-    if (sending.current || active) {
+    if (sending.current || cancelling.current || active) {
       return;
     }
 
@@ -301,7 +308,7 @@ const SessionChat = ({
       await rpc("viber.session.prepareContinuation", {
         session_id: sessionId,
         profile_id: profile.id,
-        continue_message_id: previousTurn.id,
+        continue_message_id: continueMessageId,
         selection: { provider, model, effort },
       });
 
@@ -388,20 +395,6 @@ const SessionChat = ({
             {busy === "preparing" && <TypingBubble label="Preparing conversation…" />}
           </>
         }
-        actions={
-          !active &&
-          !busy &&
-          previousTurn &&
-          canContinue && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void send(continueLabel, false, previousTurn.id)}
-            >
-              {continueLabel}
-            </Button>
-          )
-        }
         composer={
           <Composer
             compact
@@ -410,6 +403,14 @@ const SessionChat = ({
             placeholder={`Ask ${profile.name} anything…`}
             sendLabel="Send message"
             onSend={() => void send()}
+            onContinue={
+              continueMessageId && !active
+                ? {
+                    label: continueLabel,
+                    run: () => void send(continueLabel, false, continueMessageId),
+                  }
+                : undefined
+            }
             context={[
               {
                 label: "Text",
@@ -420,11 +421,12 @@ const SessionChat = ({
             busy={!!busy || active || stopping}
             draftLocked={busy === "sending"}
             disabled={!data || !!composerInvalid}
-            stop={active || submitted ? () => void stop() : undefined}
+            stop={active || submitted || stopping ? () => void stop() : undefined}
+            stopping={stopping}
             model={
               <ViberModelPicker
                 execution={{ ...profile.execution, ...selection }}
-                disabled={!!busy || active}
+                disabled={!!busy || active || stopping}
                 change={(execution) => void changeModel(execution)}
               />
             }

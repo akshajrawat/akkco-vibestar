@@ -216,6 +216,7 @@ export interface ViberSessionDetail {
   session: ViberSession;
   messages: ViberMessage[];
   recovery_required: boolean;
+  continuable_message_id: string | null;
   queued?: boolean;
 }
 
