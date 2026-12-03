@@ -298,6 +298,20 @@ it("runs duplicate dispatches of the same task once and returns the same result"
       result: "Child result. ",
     });
   }
+
+  // A repeat in the same turn returns the recorded outcome even after the target is deleted.
+  const [{ origin_message_id: messageId }] = detail().delegations;
+  engine.db.run("INSERT INTO retired_viber_profiles(profile_id) VALUES(?)", target);
+
+  await expect(
+    engine.delegations.delegate(
+      { sessionId: session.id, profileId: source, messageId },
+      { viber_id: target, task: "Review the release notes." },
+      AbortSignal.timeout(5000),
+    ),
+  ).resolves.toMatchObject({ delegation_id: delegationRows()[0].id, status: "completed" });
+
+  expect(provider.children).toHaveLength(1);
 });
 
 it("rejects self-targeting, unknown Vibers and unauthorized artifacts without dispatching", async () => {

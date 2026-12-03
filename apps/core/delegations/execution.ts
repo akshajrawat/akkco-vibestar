@@ -204,16 +204,18 @@ export class ViberDelegations {
     this.scheduling.assertAvailable();
     const source = this.profiles.profile(origin.profileId);
     this.sessions.activeSession(origin.sessionId, origin.profileId);
-    const target = this.target(origin.profileId, request.viber_id);
 
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify([target.id, request.task, request.context, request.artifacts]))
+      .update(JSON.stringify([request.viber_id, request.task, request.context, request.artifacts]))
       .digest("hex");
 
+    // A repeated request returns its recorded outcome even if the target changed since.
     const previous = this.store.existing(origin.messageId, fingerprint);
     if (previous) {
       return this.outcome(previous);
     }
+
+    const target = this.target(origin.profileId, request.viber_id);
 
     const artifacts = await this.readArtifacts(origin.sessionId, request.artifacts);
 
