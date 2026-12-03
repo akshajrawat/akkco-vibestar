@@ -196,20 +196,23 @@ export class ViberDelegations {
         continue;
       }
 
-      considered.add(delegation.target_profile_id);
       if (
         this.busy(delegation.target_profile_id) ||
         (delegation.target_session_id &&
           !this.scheduling.hasExecutionSlot(`viber:${delegation.target_session_id}`))
       ) {
+        considered.add(delegation.target_profile_id);
         continue;
       }
 
-      this.deliver(delegation);
+      // A message that failed for good lets the target's next queued message try in this pass.
+      if (this.deliver(delegation) !== "failed") {
+        considered.add(delegation.target_profile_id);
+      }
     }
   };
 
-  private deliver = (delegation: ViberDelegation) => {
+  private deliver = (delegation: ViberDelegation): "delivered" | "waiting" | "failed" => {
     let turn: ReturnType<Engine["viberSessions"]["deliver"]>;
     try {
       if (!delegation.target_session_id || !delegation.target_message_id) {
@@ -235,12 +238,12 @@ export class ViberDelegations {
     } catch (error) {
       // A chat that is busy or awaiting the user's recovery choice takes the message once usable.
       if (error instanceof AdeError && (error.kind === "busy" || error.kind === "recovery")) {
-        return;
+        return "waiting";
       }
 
       this.store.fail(delegation.id, error);
       this.settle(delegation);
-      return;
+      return "failed";
     }
 
     this.store.markDelivered(delegation.id);
@@ -258,6 +261,7 @@ export class ViberDelegations {
       });
 
     this.pending.set(delegation.id, done);
+    return "delivered";
   };
 
   private settle = ({ id, origin_session_id }: ViberDelegation) => {

@@ -319,6 +319,58 @@ it("queues a message for a Viber busy in a Team until it is free", async () => {
   expect(provider.children).toHaveLength(1);
 });
 
+it("moves on to the next queued message when one can no longer be sent", async () => {
+  const team = randomUUID();
+  const turn = randomUUID();
+  const timestamp = new Date().toISOString();
+
+  engine.db.run(
+    "INSERT INTO viber_teams(id,name,created_at,updated_at) VALUES(?,'Team',?,?)",
+    team,
+    timestamp,
+    timestamp,
+  );
+
+  engine.db.run(
+    `INSERT INTO viber_team_messages(id,team_id,profile_id,sender_name,content,status,created_at)
+     VALUES(?,?,?,'Reviewer','Working','running',?)`,
+    turn,
+    team,
+    target,
+    timestamp,
+  );
+
+  // An older queued message whose target chat was deleted.
+  const orphan = randomUUID();
+
+  engine.db.run(
+    `INSERT INTO viber_delegations(id,origin_session_id,origin_message_id,source_profile_id,source_name,target_profile_id,target_name,target_session_id,target_message_id,task,context,depth,fingerprint,status,created_at,updated_at)
+     VALUES(?,?,?,?,'Implementer',?,'Reviewer',NULL,?,'Earlier task','',1,'orphan','queued','2000-01-01T00:00:00.000Z',?)`,
+    orphan,
+    session.id,
+    randomUUID(),
+    source,
+    target,
+    randomUUID(),
+    timestamp,
+  );
+
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
+  expect(results()[0].result).toMatchObject({ status: "queued" });
+
+  engine.db.run("UPDATE viber_team_messages SET status='completed' WHERE id=?", turn);
+  engine.delegations.dispatch();
+
+  expect(engine.delegations.store.get(orphan)).toMatchObject({
+    status: "failed",
+    error: "Reviewer's chat was deleted.",
+  });
+
+  await expect.poll(() => delegationRows()[1].status, { timeout: 15000 }).toBe("completed");
+  expect(provider.children).toHaveLength(1);
+});
+
 it("lets a user message waiting for the same Viber run before the queued Viber message", async () => {
   engine.db.saveSettings({ ...engine.db.settings(), concurrency: 2 });
   const busy = createSession(third);
