@@ -434,6 +434,68 @@ it("excludes and rejects Vibers whose provider shares credentials with chat hist
   expect(delegationRows()).toEqual([]);
 });
 
+it("normalizes shared paths and redacts secrets before dispatch", async () => {
+  const workspace = await engine.viberSessions.prepareWorkspace(session.id, source);
+  await writeFile(join(workspace, "notes.txt"), "Shared release notes.");
+  const secret = `sk-${"a".repeat(24)}`;
+
+  provider.script = [
+    delegate({ artifacts: ["notes.txt", "./notes.txt"] }),
+    delegate({ artifacts: ["notes.txt"], context: `api_key=${secret}` }),
+    delegate({ artifacts: ["./notes.txt"], context: `api_key=${secret}` }),
+  ];
+
+  await settled(send("Ask the Reviewer."));
+
+  const [colliding, first, second] = results();
+  expect(colliding.ok).toBe(false);
+  expect(colliding.error).toContain("List each file once");
+  expect(second.result!.delegation_id).toBe(first.result!.delegation_id);
+  expect(provider.children).toHaveLength(1);
+  expect(provider.children[0].prompt).not.toContain(secret);
+  expect(provider.children[0].prompt).toContain("api_key=[REDACTED]");
+});
+
+it("reports a target busy in a Team and explains a full execution slot", async () => {
+  const team = randomUUID();
+  const timestamp = new Date().toISOString();
+
+  engine.db.run(
+    "INSERT INTO viber_teams(id,name,created_at,updated_at) VALUES(?,'Team',?,?)",
+    team,
+    timestamp,
+    timestamp,
+  );
+
+  engine.db.run(
+    `INSERT INTO viber_team_messages(id,team_id,profile_id,sender_name,content,status,created_at)
+     VALUES(?,?,?,'Reviewer','Working','running',?)`,
+    randomUUID(),
+    team,
+    target,
+    timestamp,
+  );
+
+  engine.db.saveSettings({ ...engine.db.settings(), concurrency: 1 });
+  provider.script = [delegate(), delegate({ viber_id: third })];
+  await settled(send("Ask other Vibers."));
+
+  expect(results()).toEqual([
+    {
+      ok: false,
+      error:
+        "Reviewer is busy. Tell the user, or try again after it finishes. No other Viber was chosen.",
+    },
+    {
+      ok: false,
+      error:
+        "No execution slot is free for a delegated task. It needs one besides this chat, so try again later or raise Concurrency in Settings.",
+    },
+  ]);
+
+  expect(provider.children).toEqual([]);
+});
+
 it("caps delegation fan-out for a single parent turn", async () => {
   provider.script = ["One", "Two", "Three", "Four"].map((task) => delegate({ task }));
   await settled(send("Ask the Reviewer four times."));

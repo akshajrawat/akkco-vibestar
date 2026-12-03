@@ -8,6 +8,7 @@ import type { Engine } from "../execution/engine";
 import type { AgentRunner } from "../execution/agents/agent-runner";
 import type { EngineScheduling } from "../execution/engine/scheduling";
 import { ConversationOutputSchema } from "../execution/contracts";
+import { redact } from "../execution/runtime/process";
 import { providerTraits } from "../execution/providers/registry";
 import { prepareManagedWorkspace, removeManagedWorkspace } from "../workspace/managed";
 import { workspaceEntry } from "../workspace/paths";
@@ -92,6 +93,10 @@ export class ViberDelegations {
     const chatKey = chat && `viber:${chat.id}`;
     return (
       this.store.activeTarget(profileId) ||
+      this.host.db.all(
+        "SELECT 1 FROM viber_team_messages WHERE profile_id=? AND status IN ('queued','running')",
+        profileId,
+      ).length > 0 ||
       this.host.isActive(executionKey(profileId)) ||
       Boolean(chatKey && (this.host.isActive(chatKey) || this.scheduling.isQueued(chatKey)))
     );
@@ -140,15 +145,13 @@ export class ViberDelegations {
 
     const root = await this.host.git.assertOwnedTask(this.sessions.workspace(sessionId));
     const artifacts: Artifact[] = [];
-    for (const raw of paths) {
-      const path = raw.replace(/^(?:\.\/)+/, "");
-
+    for (const path of paths) {
       const entry = await workspaceEntry(root, path).catch(() => {
-        throw denied(raw, "use a file inside this Viber's workspace.");
+        throw denied(path, "use a file inside this Viber's workspace.");
       });
 
       if (privatePath(path)) {
-        throw denied(raw, "hidden and key files are never shared.");
+        throw denied(path, "hidden and key files are never shared.");
       }
 
       if (
@@ -156,7 +159,7 @@ export class ViberDelegations {
         entry.metadata.nlink !== 1 ||
         entry.metadata.size > delegationArtifactBytes
       ) {
-        throw denied(raw, "use an existing regular file up to 1 MB.");
+        throw denied(path, "use an existing regular file up to 1 MB.");
       }
 
       const handle = await open(
@@ -167,13 +170,13 @@ export class ViberDelegations {
       try {
         const opened = await handle.stat();
         if (opened.dev !== entry.metadata.dev || opened.ino !== entry.metadata.ino) {
-          throw denied(raw, "the file changed while it was being shared.");
+          throw denied(path, "the file changed while it was being shared.");
         }
 
         const buffer = Buffer.alloc(delegationArtifactBytes + 1);
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
         if (bytesRead > delegationArtifactBytes) {
-          throw denied(raw, "use an existing regular file up to 1 MB.");
+          throw denied(path, "use an existing regular file up to 1 MB.");
         }
 
         artifacts.push({ path, content: buffer.subarray(0, bytesRead) });
@@ -186,7 +189,8 @@ export class ViberDelegations {
   };
 
   delegate = async (origin: DelegationOrigin, raw: unknown, signal: AbortSignal) => {
-    const request = DelegateInput.parse(raw);
+    const parsed = DelegateInput.parse(raw);
+    const request = { ...parsed, task: redact(parsed.task), context: redact(parsed.context) };
     this.scheduling.assertAvailable();
     const source = this.profiles.profile(origin.profileId);
     this.sessions.activeSession(origin.sessionId, origin.profileId);
@@ -233,7 +237,16 @@ export class ViberDelegations {
     }
 
     const key = executionKey(target.id);
-    this.scheduling.assertExecutionSlot(key);
+    try {
+      this.scheduling.assertExecutionSlot(key);
+    } catch (error) {
+      throw error instanceof AdeError && error.kind === "busy"
+        ? new AdeError(
+            "busy",
+            "No execution slot is free for a delegated task. It needs one besides this chat, so try again later or raise Concurrency in Settings.",
+          )
+        : error;
+    }
 
     const id = randomUUID();
     const inputs = artifacts.map(({ path }) => path);
@@ -355,8 +368,13 @@ export class ViberDelegations {
 
   /** Retries workspace removal for delegations that ended before cleanup finished. */
   finishRemovals = async () => {
+    const errors: unknown[] = [];
     for (const { id, workspace } of this.store.staleWorkspaces()) {
-      await this.removeWorkspace(id, workspace);
+      await this.removeWorkspace(id, workspace).catch((error: unknown) => errors.push(error));
+    }
+
+    if (errors.length) {
+      throw errors[0];
     }
   };
 

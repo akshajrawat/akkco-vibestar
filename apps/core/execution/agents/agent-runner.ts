@@ -469,7 +469,7 @@ export class AgentRunner {
       }
 
       if (
-        (options.viberSession || team) &&
+        (options.viberSession || team || delegated) &&
         !detection.capabilities.includes(providerCapability.nativeConversations)
       ) {
         throw new AdeError(

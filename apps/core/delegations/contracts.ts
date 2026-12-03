@@ -29,9 +29,22 @@ export const DelegateInput = z.strictObject({
     .default("")
     .describe("Only the minimum context the other Viber needs. Never include secrets."),
   artifacts: z
-    .array(z.string().min(1).max(1000))
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(1000)
+        .transform((path) => path.replace(/^(?:\.\/)+/, "")),
+    )
     .max(delegationArtifactLimit)
-    .refine((paths) => new Set(paths).size === paths.length, "List each file once.")
+    .refine(
+      (paths) =>
+        paths.every(
+          (path, index) =>
+            paths.indexOf(path) === index && !paths.some((other) => other.startsWith(`${path}/`)),
+        ),
+      "List each file once, and never a file together with a path inside it.",
+    )
     .default([])
     .describe(
       "Workspace-relative files the user approved sharing. They are copied into the other Viber's inputs folder.",
