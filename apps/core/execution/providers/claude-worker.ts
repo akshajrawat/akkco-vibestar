@@ -4,6 +4,7 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 
 import { AdeError } from "../../domain";
 import { sharedFilesMount } from "../../computers/contracts";
@@ -177,7 +178,7 @@ export const claudeArguments = (
       disableClaudeAiConnectors: true,
       autoMemoryEnabled: false,
       permissions: { allow: [...tools, ...nativeTools] },
-      hooks: { PreToolUse: [{ hooks: [{ type: "command", command }] }] },
+      hooks: { PreToolUse: [{ hooks: [{ type: "command", command, onFailure: "block" }] }] },
     }),
     ...(turn.nativeTools
       ? ["--mcp-config", JSON.stringify({ mcpServers: { vibestar: turn.nativeTools } })]
@@ -186,7 +187,7 @@ export const claudeArguments = (
     ...(turn.schema ? ["--json-schema", JSON.stringify(turn.schema)] : []),
     ...(turn.background || turn.schema ? ["--no-session-persistence"] : []),
     ...(transcript ? ["--resume", transcript] : ["--session-id", sessionId]),
-    "--model=" + turn.model,
+    ...(turn.model ? ["--model=" + turn.model] : []),
     ...(turn.effort !== "default" ? ["--effort=" + turn.effort] : []),
     "--system-prompt-snapshot",
     "off",
@@ -209,7 +210,13 @@ type ClaudeMessage = {
   uuid?: string;
   parent_tool_use_id?: string | null;
 } & (
-  | { type: "system"; subtype: string; model?: string }
+  | {
+      type: "system";
+      subtype: string;
+      model?: string;
+      lost?: string[];
+      transcript_session_ids?: string[];
+    }
   | { type: "stream_event"; event: ClaudeStreamEvent }
   | { type: "assistant"; error?: string; message: { id: string; content: ClaudeContent[] } }
   | { type: "user"; message: { role?: string; content: string | ClaudeContent[] } }
@@ -217,6 +224,7 @@ type ClaudeMessage = {
       type: "result";
       subtype: string;
       is_error?: boolean;
+      startup_failure_reason?: string;
       result?: string;
       structured_output?: unknown;
       usage?: {
@@ -332,7 +340,10 @@ export const claudeEvents = (emit: (value: unknown) => void, promptId: string) =
       if (message.subtype !== "success" || message.is_error || assistantError) {
         emit({
           type: "failure",
-          message: `Claude Code reported ${assistantError ?? message.subtype}.`,
+          message:
+            assistantError === "authentication_failed"
+              ? claudeLoginInstructions
+              : `Claude Code reported ${assistantError ?? message.subtype}.`,
           usage: tokens,
         });
 
@@ -370,16 +381,20 @@ const claudeStartupError = (stderr: string) => {
     );
   }
 
-  return new Error("Claude Code did not finish the turn.");
+  return undefined;
 };
 
-export const runClaudeWorker = async () => {
+export const runClaudeWorker = async (
+  input: Readable = process.stdin,
+  emit: (value: unknown) => void = write,
+  configDir = claudeConfig,
+) => {
   const executable = process.env.VIBESTAR_CLAUDE_EXECUTABLE;
   if (!executable) {
     throw new Error("Claude Code executable is unavailable.");
   }
 
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     const reader = lines[Symbol.asyncIterator]();
     const first = await reader.next();
@@ -390,12 +405,10 @@ export const runClaudeWorker = async () => {
     const turn: ClaudeTurn = JSON.parse(first.value);
     const cwd = await realpath(process.cwd());
 
-    const transcript = turn.resume
-      ? await findClaudeTranscript(claudeConfig, turn.resume)
-      : undefined;
+    const transcript = turn.resume ? await findClaudeTranscript(configDir, turn.resume) : undefined;
 
     if (turn.resume && !transcript) {
-      write({ type: "resume_missing" });
+      emit({ type: "resume_missing" });
       return;
     }
 
@@ -406,19 +419,24 @@ export const runClaudeWorker = async () => {
       cwd,
       env: {
         PATH: process.env.PATH,
-        HOME: claudeConfig,
+        HOME: configDir,
         LANG: process.env.LANG,
-        CLAUDE_CONFIG_DIR: claudeConfig,
+        CLAUDE_CONFIG_DIR: configDir,
+        CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1",
         DISABLE_NONESSENTIAL_TRAFFIC: "1",
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
 
-    const stderr = Buffer.alloc(8192);
-    let stderrLength = 0;
+    let startupError: AdeError | undefined;
+    let stderrTail = "";
 
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderrLength += chunk.copy(stderr, stderrLength);
+    child.stderr.setEncoding("utf8");
+
+    child.stderr.on("data", (chunk: string) => {
+      const stderr = stderrTail + chunk;
+      startupError ??= claudeStartupError(stderr);
+      stderrTail = stderr.slice(-256);
     });
 
     const closed = once(child, "close");
@@ -448,17 +466,31 @@ export const runClaudeWorker = async () => {
       })
       .catch(() => child.kill());
 
-    const observe = claudeEvents(write, promptId);
+    let completion: unknown;
+    let accepted = false;
+
+    const observe = claudeEvents((value) => {
+      const type = object(value).type;
+      if (type === "complete") {
+        completion = value;
+      } else {
+        accepted ||= type === "accepted";
+        emit(value);
+      }
+    }, promptId);
+
     const budget = new OutputBudget();
-    let outputOverflow = false;
+    let outputError: unknown;
     let resulted = false;
+    let resumeRejected = false;
+    let transcriptLost = false;
     const output = createInterface({ input: child.stdout, crlfDelay: Infinity });
 
     child.stdout.on("data", (chunk) => {
       try {
         budget.consume(chunk);
-      } catch {
-        outputOverflow = true;
+      } catch (error) {
+        outputError ??= error;
         output.close();
         child.kill("SIGKILL");
       }
@@ -466,9 +498,44 @@ export const runClaudeWorker = async () => {
 
     try {
       for await (const line of output) {
+        if (outputError) {
+          break;
+        }
+
         const message: ClaudeMessage = JSON.parse(line);
-        if (message.session_id !== undefined && message.session_id !== sessionId) {
+
+        const startupFailure =
+          !accepted &&
+          message.type === "result" &&
+          message.subtype === "error_during_execution" &&
+          message.is_error &&
+          typeof message.startup_failure_reason === "string";
+
+        if (
+          startupFailure &&
+          transcript &&
+          message.startup_failure_reason === "resume_target_not_found"
+        ) {
+          resumeRejected = true;
+          continue;
+        }
+
+        // A structured startup failure can report an ID generated before the session loads.
+        if (
+          !startupFailure &&
+          message.session_id !== undefined &&
+          message.session_id !== sessionId
+        ) {
           throw new Error("Claude returned an unexpected native session ID.");
+        }
+
+        if (
+          message.type === "system" &&
+          message.subtype === "session_writes_lost" &&
+          message.lost?.includes("transcript") &&
+          (!message.transcript_session_ids || message.transcript_session_ids.includes(sessionId))
+        ) {
+          transcriptLost = true;
         }
 
         observe(message);
@@ -476,8 +543,21 @@ export const runClaudeWorker = async () => {
       }
 
       const [code] = await closed;
-      if (outputOverflow || (!cancelled && (code !== 0 || !resulted))) {
-        throw claudeStartupError(stderr.toString("utf8", 0, stderrLength));
+      if (outputError) {
+        throw outputError;
+      }
+
+      if (!cancelled && !accepted && !resulted && code === 1 && resumeRejected) {
+        emit({ type: "resume_missing" });
+        return;
+      }
+
+      if (!cancelled && (code !== 0 || !resulted)) {
+        throw startupError ?? new Error("Claude Code did not finish the turn.");
+      }
+
+      if (!cancelled && completion) {
+        emit(transcriptLost ? { ...object(completion), transcriptLost: true } : completion);
       }
     } finally {
       output.close();
@@ -486,6 +566,6 @@ export const runClaudeWorker = async () => {
     }
   } finally {
     lines.close();
-    process.stdin.destroy();
+    input.destroy();
   }
 };

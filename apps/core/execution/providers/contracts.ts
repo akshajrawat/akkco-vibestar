@@ -73,6 +73,7 @@ export interface ProviderDetection {
     label?: string;
     supportedEfforts: string[];
     isDefault?: boolean;
+    hidden?: boolean;
   }[];
   efforts: string[];
   capabilities: string[];

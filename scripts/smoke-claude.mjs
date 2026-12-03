@@ -67,8 +67,9 @@ try {
   const providers = await call("providers.detect");
   const claude = providers.find((provider) => provider.provider === "claude");
   assert.ok(claude?.connected, claude?.error ?? "Claude Code provider unavailable.");
-  const model = claude.models.find((entry) => entry.id === "haiku") ?? claude.models[0];
-  const selection = { provider: "claude", model: model.id, effort: "default" };
+  const model = claude.models.find((entry) => entry.id === "claude-haiku-5-5");
+  assert.ok(model, "The Claude picker did not offer the pinned Haiku 5.5 model.");
+  const selection = { provider: "claude", model: model.id, effort: "low" };
   const profile_id = randomUUID();
 
   await call("profile.save", {
@@ -131,6 +132,12 @@ try {
   );
 
   assert.ok(initial, "Claude did not report a native session ID.");
+
+  assert.ok(
+    events.some((event) => event.kind === "run.started" && event.data?.model === model.id),
+    "Claude Code did not start with the pinned model.",
+  );
+
   assert.ok(events.some((event) => event.kind === "message" && event.data?.text_delta));
 
   assert.ok(

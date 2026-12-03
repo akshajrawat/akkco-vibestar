@@ -148,7 +148,8 @@ const start = claudeToolPolicy ? runClaudeToolPolicy : claudeWorker ? runClaudeW
 
 void start().catch((e) => {
   const claudeDiagnostic =
-    e instanceof AdeError && (e.kind === "provider_unavailable" || e.kind === "authentication")
+    e instanceof AdeError &&
+    (e.kind === "provider_unavailable" || e.kind === "authentication" || e.kind === "output_limit")
       ? e.message
       : "Claude Code could not complete the request.";
 

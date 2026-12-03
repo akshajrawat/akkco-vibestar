@@ -314,7 +314,8 @@ flowchart LR
 flowchart LR
     Providers["Providers"] --> Probe["Detect Claude Code version in sandbox"]
     Probe --> Auth["Native Claude Code sign-in"]
-    Auth --> CLI["Stream Viber turns through the installed CLI"]
+    Auth --> Picker["Choose a Claude model · top four first, Show more for the rest"]
+    Picker --> CLI["Stream Viber turns through the installed CLI"]
     CLI --> Transcript
     Probe --> Error["Installation or sandbox diagnostic"]
     Transcript[("Vibestar-owned Claude transcript")] --> Removal["Remove with Viber or Team"]

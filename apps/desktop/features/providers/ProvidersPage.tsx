@@ -48,6 +48,7 @@ export const ProvidersPage = () => {
                     : "Google Antigravity";
 
           const connected = p.connected;
+          const models = p.models.filter((model) => !model.hidden);
 
           return (
             <section
@@ -72,23 +73,21 @@ export const ProvidersPage = () => {
                 {p.error && <p className="warning">{p.error}</p>}
                 <details>
                   <summary>
-                    {p.models.length ? `${p.models.length} available models` : "Model availability"}
+                    {models.length ? `${models.length} available models` : "Model availability"}
                   </summary>
                   <p className="subtle">{p.version || "Provider runtime unavailable"}</p>
                   <p className="subtle">
                     {p.capabilities.join(" · ") || "Capabilities unavailable"}
                   </p>
 
-                  {p.models.length > 0 && (
+                  {models.length > 0 && (
                     <pre>
-                      {p.models
+                      {models
                         .map((m) => `${m.label || m.id} · ${m.supportedEfforts.join(", ")}`)
                         .join("\n")}
                     </pre>
                   )}
-                  {!p.models.length && (
-                    <p className="subtle">No models reported by this provider.</p>
-                  )}
+                  {!models.length && <p className="subtle">No models reported by this provider.</p>}
                 </details>
               </div>
 

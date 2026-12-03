@@ -65,9 +65,11 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
           stream({ type: "message_stop" });
         }
 
-        const edit = request.prompt.includes("apply edit and stop");
+        const recovery = request.prompt.includes('"content": "Use the recovered context"');
+        const edit = !recovery && request.prompt.includes("apply edit and stop");
         const hold = edit || request.prompt.endsWith("hold this turn");
-        const fail = request.prompt.includes("fail this turn");
+        const fail = !recovery && request.prompt.includes("fail this turn");
+        const transcriptLost = request.prompt.endsWith("Simulate a lost Claude transcript");
         if (fail) {
           const observe = claudeEvents(
             (frame) => frames.push(frame as (typeof frames)[number]),
@@ -123,7 +125,11 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
           }
         } else if (!${fail}) {
           console.log(JSON.stringify({ type: "accepted", session_id: ${JSON.stringify(session_id)} }));
-          console.log(JSON.stringify({ type: "complete", summary: "Acknowledged" }));
+          console.log(JSON.stringify({
+            type: "complete",
+            summary: "Acknowledged",
+            transcriptLost: ${transcriptLost},
+          }));
         }
       `;
 
@@ -324,6 +330,19 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
         total_tokens: 17,
       },
     ]);
+
+    const lost = await send("Simulate a lost Claude transcript");
+    await completed(lost);
+    const afterLoss = await detail();
+    expect(afterLoss.messages.find(({ id }) => id === lost)?.error).toContain("could not save");
+    expect(afterLoss.messages.at(-1)).toMatchObject({ role: "assistant", content: "Acknowledged" });
+    expect(afterLoss.session.threads.claude).toBeUndefined();
+    expect(afterLoss.session.threads.codex).toBeDefined();
+
+    await completed(await send("Use the recovered context"));
+    expect(requests.at(-1)?.conversation?.threadId).toBeUndefined();
+    expect(requests.at(-1)?.prompt).toContain("Simulate a lost Claude transcript");
+    expect((await detail()).session.threads.claude.thread_id).not.toBe(native);
   } finally {
     if (desktop.listening) {
       const closed = once(desktop, "close");

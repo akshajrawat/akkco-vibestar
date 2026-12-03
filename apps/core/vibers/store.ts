@@ -5,7 +5,11 @@ import { AdeError, now, providerIds, type WorkspaceAssignment } from "../domain"
 import type { Database } from "../storage/database";
 import { openCodeRollbackModel } from "../storage/schema";
 import { redact } from "../execution/runtime/process";
-import { ConversationOutputSchema, type AgentExecution } from "../execution/contracts";
+import {
+  ConversationOutputSchema,
+  transcriptLostNotice,
+  type AgentExecution,
+} from "../execution/contracts";
 import {
   AgentProfileSchema,
   ConversationSelectionSchema,
@@ -1301,19 +1305,25 @@ export class ViberSessionStore {
         return;
       }
 
+      const response = status === "completed" ? ConversationOutputSchema.parse(output) : undefined;
+
       this.db.run(
         "UPDATE viber_messages SET status=?,error=? WHERE id=?",
         status,
-        error ? redact(error).slice(0, 32000) : null,
+        response?.transcriptLost
+          ? transcriptLostNotice
+          : error
+            ? redact(error).slice(0, 32000)
+            : null,
         messageId,
       );
 
-      if (status === "completed") {
+      if (response) {
         this.db.run(
           "INSERT INTO viber_messages(id,session_id,role,content,status,run_id,created_at) VALUES(?,?,'assistant',?,'completed',?,?)",
           randomUUID(),
           row.session_id,
-          redact(ConversationOutputSchema.parse(output).summary),
+          redact(response.summary),
           row.run_id,
           now(),
         );
@@ -1331,6 +1341,13 @@ export class ViberSessionStore {
 
         const session = this.session(row.session_id, owner.profile_id);
         if (session.thread) {
+          if (response?.transcriptLost) {
+            const threads = { ...session.threads };
+            delete threads[session.thread.provider];
+            this.saveThreads(row.session_id, null, threads);
+            return;
+          }
+
           const activeThread = { ...session.thread, status: nextStatus } as const;
 
           this.saveThreads(row.session_id, activeThread, {

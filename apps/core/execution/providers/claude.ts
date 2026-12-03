@@ -1,6 +1,6 @@
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { AdeError, type NormalizedEvent } from "../../domain";
 import { claudeProbeInvocation } from "../runtime/sandbox";
@@ -38,9 +38,27 @@ export const claudeLoginPath = (home: string) =>
 export const claudeLoginInstructions = "Connect Claude Code in Settings → Providers.";
 
 export const claudeLoginDirectory = async (create = false) => {
-  const directory = claudeLoginPath(await realpath(homedir()));
+  const home = await realpath(homedir());
+  const directory = claudeLoginPath(home);
+
+  const unsafeDirectory = () =>
+    new AdeError(
+      "authentication",
+      "Claude Code sign-in needs a private local configuration directory.",
+    );
+
   if (create) {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
+    for (const path of [join(home, ".config"), dirname(directory), directory]) {
+      await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") {
+          throw error;
+        }
+      });
+
+      if (!(await lstat(path)).isDirectory() || (await realpath(path)) !== path) {
+        throw unsafeDirectory();
+      }
+    }
   }
 
   const entry = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
@@ -57,10 +75,7 @@ export const claudeLoginDirectory = async (create = false) => {
     entry.mode & 0o077 ||
     (await realpath(directory)) !== directory
   ) {
-    throw new AdeError(
-      "authentication",
-      "Claude Code sign-in needs a private local configuration directory.",
-    );
+    throw unsafeDirectory();
   }
 
   return directory;
@@ -166,18 +181,65 @@ export class ClaudeProvider implements AgentProvider {
         );
       }
 
+      const automaticEffort = ["default"];
+      const standardEfforts = ["low", "medium", "high", "max", "default"];
+      const allEfforts = ["low", "medium", "high", "xhigh", "max", "default"];
+
+      // Auth status does not report Fable access for managed organizations.
+      const showFable =
+        status.apiProvider === "firstParty" &&
+        status.authMethod === "claude.ai" &&
+        (status.planTier === "pro" || status.planTier === "max" || status.planTier === "ultra");
+
       detection.models = [
-        { id: "default", label: "Claude Code default", isDefault: true },
-        { id: "sonnet", label: "Sonnet" },
-        { id: "opus", label: "Opus" },
-        { id: "haiku", label: "Haiku" },
-        { id: "sonnet[1m]", label: "Sonnet (1M context)" },
-        { id: "opus[1m]", label: "Opus (1M context)" },
-      ].map((model) => ({
-        ...model,
-        supportedEfforts:
-          model.id === "haiku" ? ["default"] : ["default", "low", "medium", "high", "xhigh", "max"],
-      }));
+        { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+        { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+        { id: "claude-fable-5-2", label: "Claude Fable 5.2 (may use credits)" },
+        { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
+        { id: "claude-fable-5-1", label: "Claude Fable 5.1 (may use credits)" },
+        { id: "claude-fable-5", label: "Claude Fable 5 (may use credits)" },
+        { id: "claude-opus-5", label: "Claude Opus 5" },
+        { id: "claude-opus-4-8", label: "Claude Opus 4.8" },
+        { id: "claude-opus-4-7", label: "Claude Opus 4.7" },
+        {
+          id: "claude-opus-4-6",
+          label: "Claude Opus 4.6",
+          supportedEfforts: standardEfforts,
+        },
+        {
+          id: "claude-opus-4-5",
+          label: "Claude Opus 4.5",
+          supportedEfforts: automaticEffort,
+        },
+        { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
+        {
+          id: "claude-sonnet-4-6",
+          label: "Claude Sonnet 4.6",
+          supportedEfforts: standardEfforts,
+        },
+        {
+          id: "claude-haiku-4-5",
+          label: "Claude Haiku 4.5",
+          supportedEfforts: automaticEffort,
+        },
+        // Existing selections still pass these aliases through to Claude Code.
+        { id: "default", label: "Claude Code default", isDefault: true, hidden: true },
+        { id: "opus", label: "Opus", hidden: true },
+        { id: "sonnet", label: "Sonnet", hidden: true },
+        {
+          id: "haiku",
+          label: "Haiku",
+          hidden: true,
+          supportedEfforts: status.apiProvider === "firstParty" ? allEfforts : automaticEffort,
+        },
+        { id: "sonnet[1m]", label: "Sonnet (1M context)", hidden: true },
+        { id: "opus[1m]", label: "Opus (1M context)", hidden: true },
+      ]
+        .filter(({ id }) => showFable || !id.startsWith("claude-fable-"))
+        .map((model) => ({
+          ...model,
+          supportedEfforts: model.supportedEfforts ?? allEfforts,
+        }));
 
       detection.connected = true;
       detection.efforts = detection.models[0].supportedEfforts ?? [];
@@ -279,7 +341,10 @@ export class ClaudeProvider implements AgentProvider {
   result = (raw: Record<string, unknown>, conversation?: boolean) =>
     raw.type === "complete"
       ? conversation
-        ? { summary: raw.summary }
+        ? {
+            summary: raw.summary,
+            ...(raw.transcriptLost === true ? { transcriptLost: true } : {}),
+          }
         : raw.structured_output
       : undefined;
 

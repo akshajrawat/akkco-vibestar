@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import { ClaudeProvider } from "../../apps/core/execution/providers/claude";
 import { Rpc } from "../../apps/core/rpc";
 import type { TeamDiagnostics } from "../../apps/core/teams/contracts";
 import { testProfileIds } from "../helpers/viber-fixtures";
@@ -48,7 +49,49 @@ const seedTeamTranscript = async (teamId: string, profileId: string) => {
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "vibestar-teams-"));
   provider = new TeamTestProvider();
-  engine = await createFixtureEngine(join(dir, "data"), () => provider);
+  const claude = new ClaudeProvider();
+
+  engine = await createFixtureEngine(join(dir, "data"), (_stage, name) =>
+    name === "claude"
+      ? {
+          ...claude,
+          detect: async () => ({ ...(await provider.detect()), provider: name }),
+          invocation: (request) => {
+            provider.requests.push(request);
+            const session_id = request.conversation?.threadId ?? request.runId;
+
+            const frames = [
+              { type: "session", session_id, model: "next-model" },
+              { type: "accepted", session_id },
+              {
+                type: "complete",
+                summary: "Acknowledged",
+                ...JSON.parse(provider.replies.shift() ?? "{}"),
+              },
+            ];
+
+            return {
+              program: process.execPath,
+              args: [
+                "-e",
+                `for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame))`,
+              ],
+              inputProtocol: {
+                stdoutFormat: "jsonl" as const,
+                start: (_send: (value: unknown) => void, end: () => void) => end(),
+                receive: (line: string) => {
+                  const frame = JSON.parse(line);
+                  if (frame.type === "accepted") {
+                    request.preload?.onInjected?.(frame.session_id);
+                  }
+                },
+              },
+            };
+          },
+        }
+      : provider,
+  );
+
   rpc = new Rpc(engine);
 
   for (const id of [implementer, reviewer, planner]) {
@@ -288,6 +331,45 @@ it("keeps durable provider threads per team profile, sends incremental context a
   expect(otherRequest.conversation?.threadId).toBeUndefined();
   expect(otherRequest.prompt).toContain("THREAD_B_SENTINEL");
   expect(otherRequest.prompt).not.toContain("THREAD_TWO_SENTINEL");
+});
+
+it("keeps a completed Claude team answer when its transcript is lost and uses fresh context next", async () => {
+  const profile = engine.vibers.profile(implementer);
+
+  engine.vibers.saveProfile(
+    {
+      ...profile,
+      revision: profile.revision + 1,
+      execution: { ...profile.execution, provider: "claude" },
+    },
+    profile.revision,
+  );
+
+  const team = await saveTeam(rpc, { name: "Transcript recovery" });
+  provider.replies.push(JSON.stringify({ summary: "The completed answer.", transcriptLost: true }));
+  const first = "@Implementer complete the first turn.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: first,
+    mentions: [mention(first, "Implementer", implementer)],
+  });
+
+  expect(responses(await waitForResponses(rpc, team.id, 1))[0]).toMatchObject({
+    status: "completed",
+    content: "The completed answer.",
+    error: expect.stringContaining("could not save"),
+  });
+
+  const next = "@Implementer use the saved answer.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: next,
+    mentions: [mention(next, "Implementer", implementer)],
+  });
+
+  await waitForResponses(rpc, team.id, 2);
+  expect(provider.requests.at(-1)?.conversation?.threadId).toBeUndefined();
+  expect(provider.requests.at(-1)?.prompt).toContain("The completed answer.");
 });
 
 it("returns running message activity and streamed events before completion", async () => {
