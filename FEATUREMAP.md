@@ -342,7 +342,7 @@ sequenceDiagram
         Core-->>Chat: Same delegation and outcome
     else Accepted
         Core->>Core: Record as queued · checkout must belong to the sender
-        alt Busy in its chat, a schedule, a Team or another Viber's message, or no free slot
+        alt Busy in its chat, a schedule, a Team or another Viber's message, no free slot, or a read-only or busy sender checkout
             Core-->>Chat: Queued · outcome not known yet · any reply appears in the other chat
             Note over Core: Waits in the queue · kept across restarts
         end
@@ -353,7 +353,7 @@ sequenceDiagram
             Target-->>Core: Reply shown in its chat
         else Failed, or stopped from its chat
             Target-->>Core: Error or cancelled
-            Core-->>Chat: Warning in the sender's chat if it may have changed the checkout · stopping the sender alone never stops it
+            Core-->>Chat: Warning in the sender's chat if it or a Continue may have changed the checkout · stopping the sender alone never stops it
         end
         Core-->>Chat: Reply to a message sent at once · a turn still running replies in the other chat
     end

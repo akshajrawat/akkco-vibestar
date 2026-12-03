@@ -55,4 +55,6 @@ export interface DelegationOrigin {
   sessionId: string;
   profileId: string;
   messageId: string;
+  /** A read-only turn fails if its checkout changes, so it never lends it while running. */
+  readOnly?: boolean;
 }

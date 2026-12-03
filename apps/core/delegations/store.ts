@@ -151,25 +151,40 @@ export class DelegationStore {
       id,
     )[0];
 
-    if (!delegation) {
-      return;
+    if (delegation) {
+      this.postWarning(
+        delegation.origin_session_id,
+        delegation.target_name,
+        unfinished[delegation.status],
+      );
     }
+  };
 
+  /** A Continue of a delivered message also works in the sender's checkout. */
+  warnContinuation = (messageId: string, senderSessionId: string, targetName: string) =>
+    this.db.transaction(() => {
+      const message = this.db.all<{ status: string }>(
+        "SELECT status FROM viber_messages WHERE id=? AND effects<>'none'",
+        messageId,
+      )[0];
+
+      if (message && unfinished[message.status]) {
+        this.postWarning(senderSessionId, targetName, unfinished[message.status]);
+      }
+    });
+
+  private postWarning = (sessionId: string, targetName: string, outcome: string) => {
     const timestamp = now();
 
     this.db.run(
       "INSERT INTO viber_messages(id,session_id,role,content,status,created_at,effects) VALUES(?,?,'assistant',?,'completed',?,'none')",
       randomUUID(),
-      delegation.origin_session_id,
-      `${delegation.target_name} ${unfinished[delegation.status]} while working in this chat's checkout and may have changed files. Review the checkout before continuing.`,
+      sessionId,
+      `${targetName} ${outcome} while working in this chat's checkout and may have changed files. Review the checkout before continuing.`,
       timestamp,
     );
 
-    this.db.run(
-      "UPDATE viber_sessions SET updated_at=? WHERE id=?",
-      timestamp,
-      delegation.origin_session_id,
-    );
+    this.db.run("UPDATE viber_sessions SET updated_at=? WHERE id=?", timestamp, sessionId);
   };
 
   /** Records the delivered message's outcome; only the first terminal outcome is kept. */

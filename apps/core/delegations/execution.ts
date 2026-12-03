@@ -169,7 +169,7 @@ export class ViberDelegations {
       fingerprint,
     );
 
-    this.dispatch(id);
+    this.dispatch(origin.readOnly ? undefined : id);
     this.host.changed(origin.sessionId);
     return this.outcome(id, signal);
   };
@@ -263,8 +263,7 @@ export class ViberDelegations {
       return "failed";
     }
 
-    this.store.markDelivered(delegation.id);
-
+    // Tracking starts before the state change, so the posted message's outcome is always recorded.
     const done = turn.done
       .then(() => {
         this.store.finish(delegation.id);
@@ -285,6 +284,7 @@ export class ViberDelegations {
       });
 
     this.pending.set(delegation.id, done);
+    this.store.markDelivered(delegation.id);
     return "delivered";
   };
 

@@ -871,3 +871,68 @@ it("sends one of two parallel requests at once and queues the other while the ch
     .poll(() => delegationRows().map(({ status }) => status), { timeout: 15000 })
     .toEqual(["completed", "completed"]);
 });
+
+it("warns the sender when a Continue in its checkout stops after it may have changed files", async () => {
+  provider.child = "wait";
+  provider.script = [delegate({ task: "Hold until released." })];
+  const asking = send("Ask the Reviewer.");
+  await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
+  await invoked();
+
+  const chat = chatOf(target);
+  await engine.viberSessions.cancel(chat.id, target);
+  await settled(asking);
+  const [stopped] = messages(chat);
+
+  const continued = engine.viberSessions.send({
+    session_id: chat.id,
+    profile_id: target,
+    request_id: randomUUID(),
+    content: continueLabel,
+    history_ids: [],
+    continue_message_id: stopped.id,
+    acknowledge_uncertain: true,
+  });
+
+  await expect
+    .poll(
+      () =>
+        engine.db.all<{ effects: string }>(
+          "SELECT effects FROM viber_messages WHERE id=?",
+          continued.id,
+        )[0]?.effects,
+      { timeout: 15000 },
+    )
+    .toBe("possible");
+
+  await engine.viberSessions.cancel(chat.id, target);
+  await settled(continued, "cancelled");
+
+  expect(
+    transcript(session).filter((line) => line === checkoutWarning("was stopped")),
+  ).toHaveLength(2);
+});
+
+it("does not lend a read-only sender's checkout while its turn runs", async () => {
+  const row = engine.db.all<{ data: string }>(
+    "SELECT data FROM agent_profile_revisions WHERE profile_id=? AND revision=1",
+    source,
+  )[0];
+
+  const profile = JSON.parse(row.data);
+  profile.execution = { ...profile.execution, access: "read-only" };
+
+  engine.db.run(
+    "UPDATE agent_profile_revisions SET data=? WHERE profile_id=? AND revision=1",
+    JSON.stringify(profile),
+    source,
+  );
+
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
+
+  expect(provider.turns.at(-1)!.access).toBe("read-only");
+  expect(results()[0].result).toMatchObject({ status: "queued" });
+  await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
+  expect(provider.children).toHaveLength(1);
+});

@@ -21,7 +21,7 @@ import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
 import { providerTraits } from "../providers/registry";
-import { execute } from "../runtime/process";
+import { execute, redact } from "../runtime/process";
 import { sandboxInvocation } from "../runtime/sandbox";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
@@ -192,7 +192,13 @@ export class ViberSessions {
       return cleared;
     }
 
-    return this.sendTurn(input).message;
+    const turn = this.sendTurn(input);
+
+    void turn.done.catch((error: unknown) => {
+      process.stderr.write(`Could not finish a Viber turn: ${redact(String(error))}\n`);
+    });
+
+    return turn.message;
   };
 
   deliver = (raw: z.input<typeof ViberSessionSendSchema>, delivered: DeliveredMessage) => {
@@ -556,6 +562,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                     sessionId: input.session_id,
                     profileId: input.profile_id,
                     messageId: input.request_id,
+                    readOnly: snapshot.execution.access === "read-only",
                   })),
             ];
 
@@ -737,7 +744,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     );
 
     // A failed admission must finish the captured message even if no turn started.
-    const done = completed.then(undefined, (error: unknown) => {
+    const finished = completed.then(undefined, (error: unknown) => {
       const status = this.state.closed
         ? "interrupted"
         : error instanceof AdeError && error.kind === "cancelled"
@@ -756,8 +763,21 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
     if (checkout) {
       this.lentCheckouts.add(checkout.sessionId);
-      void done.finally(() => this.lentCheckouts.delete(checkout.sessionId));
     }
+
+    const done = checkout
+      ? finished.finally(() => {
+          this.lentCheckouts.delete(checkout.sessionId);
+          // A delivered message warns its sender through its delegation; a Continue warns here.
+          if (!delivered) {
+            this.host.delegations.store.warnContinuation(
+              input.request_id,
+              checkout.sessionId,
+              snapshot.profile.name,
+            );
+          }
+        })
+      : finished;
 
     this.host.changed();
     return { message: this.store.previous(input)!, done };
