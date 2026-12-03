@@ -781,9 +781,10 @@ export class ViberSessionStore {
       .all<{ id: string; configuration: string }>(
         `SELECT m.id,m.configuration FROM viber_messages m JOIN utility_runs r ON r.id=m.run_id
          WHERE m.session_id=? AND m.role='user' AND m.status<>'completed' AND m.effects<>'none'
-           AND r.provider=? AND r.conversation_id=?
+           AND r.provider=? AND COALESCE(r.conversation_id,json_extract(r.execution,'$.resumeThreadId'))=?
            AND m.rowid>COALESCE((SELECT MAX(c.rowid) FROM viber_messages c JOIN utility_runs cr ON cr.id=c.run_id
-             WHERE c.session_id=? AND c.status='completed' AND cr.provider=? AND cr.conversation_id=?),0)`,
+             WHERE c.session_id=? AND c.status='completed' AND cr.provider=?
+               AND COALESCE(cr.conversation_id,json_extract(cr.execution,'$.resumeThreadId'))=?),0)`,
         sessionId,
         thread.provider,
         thread.thread_id,

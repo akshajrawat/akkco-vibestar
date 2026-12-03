@@ -1286,7 +1286,7 @@ it("continues a stopped turn on its native session with changed instructions", a
   });
 });
 
-it.each(["cancelled", "interrupted"] as const)(
+it.each(["cancelled", "interrupted", "failed"] as const)(
   "resends restored instructions after a %s turn delivered different ones",
   async (status) => {
     const session = await create();
@@ -1294,16 +1294,19 @@ it.each(["cancelled", "interrupted"] as const)(
     const threadId = (await settled(session)).session.thread?.thread_id;
     editProfile({ instructions: "Temporary instructions." });
 
-    provider.mode = "write-and-wait";
+    // A failed turn may end before the provider reports its native identity.
+    provider.mode = status === "failed" ? "failure" : "write-and-wait";
     await send(session, { content: "Stopped after delivery" });
 
-    await expect
-      .poll(async () => (await detail(session)).runs[1])
-      .toMatchObject({ status: "running", conversation_id: threadId });
+    if (status !== "failed") {
+      await expect
+        .poll(async () => (await detail(session)).runs[1])
+        .toMatchObject({ status: "running", conversation_id: threadId });
+    }
 
     if (status === "cancelled") {
       await rpc.call("viber.session.cancel", { session_id: session.id, profile_id: profileId });
-    } else {
+    } else if (status === "interrupted") {
       await rpc.close();
       await engine.close();
       engine = await createFixtureEngine(join(dir, "data"), () => provider);
