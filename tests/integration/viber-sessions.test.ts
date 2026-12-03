@@ -1286,30 +1286,48 @@ it("continues a stopped turn on its native session with changed instructions", a
   });
 });
 
-it("resends restored instructions after a stopped turn delivered different ones", async () => {
-  const session = await create();
-  await send(session);
-  const threadId = (await settled(session)).session.thread?.thread_id;
-  editProfile({ instructions: "Temporary instructions." });
+it.each(["cancelled", "interrupted"] as const)(
+  "resends restored instructions after a %s turn delivered different ones",
+  async (status) => {
+    const session = await create();
+    await send(session);
+    const threadId = (await settled(session)).session.thread?.thread_id;
+    editProfile({ instructions: "Temporary instructions." });
 
-  provider.mode = "write-and-wait";
-  await send(session, { content: "Stopped after delivery" });
-  await expect.poll(() => provider.requests.length).toBe(2);
-  await rpc.call("viber.session.cancel", { session_id: session.id, profile_id: profileId });
-  await settled(session, "cancelled");
+    provider.mode = "write-and-wait";
+    await send(session, { content: "Stopped after delivery" });
 
-  editProfile({ instructions: "Work directly on the requested goal." });
-  provider.mode = "success";
-  await send(session, { content: "Back to the original", acknowledge_uncertain: true });
-  await settled(session);
+    await expect
+      .poll(async () => (await detail(session)).runs[1])
+      .toMatchObject({ status: "running", conversation_id: threadId });
 
-  expect(provider.requests[2].conversation).toEqual({ threadId });
+    if (status === "cancelled") {
+      await rpc.call("viber.session.cancel", { session_id: session.id, profile_id: profileId });
+    } else {
+      await rpc.close();
+      await engine.close();
+      engine = await createFixtureEngine(join(dir, "data"), () => provider);
+      rpc = new Rpc(engine);
+    }
 
-  expect(promptInstructions(provider.requests[2].prompt)).toEqual({
-    instructions: "Work directly on the requested goal.",
-    request: "Back to the original",
-  });
-});
+    await settled(session, status);
+    editProfile({ instructions: "Work directly on the requested goal." });
+    provider.mode = "success";
+    await send(session, { content: "Back to the original", acknowledge_uncertain: true });
+    await settled(session);
+
+    expect(provider.requests[2].conversation).toEqual({ threadId });
+
+    expect(promptInstructions(provider.requests[2].prompt)).toEqual({
+      instructions: "Work directly on the requested goal.",
+      request: "Back to the original",
+    });
+
+    await send(session, { content: "Plain follow-up" });
+    await settled(session);
+    expect(provider.requests[3].prompt).toBe("Plain follow-up");
+  },
+);
 
 it("returns to a previous provider's native session with the current instructions", async () => {
   const session = await create();

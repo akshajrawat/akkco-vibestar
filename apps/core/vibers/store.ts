@@ -31,6 +31,8 @@ const identity = z.string().uuid();
 
 type HistoryMessage = { role: string; content: string };
 
+type ViberThread = z.infer<typeof ViberThreadSchema>;
+
 type CapturedTurn = z.infer<typeof ViberMessageSnapshotSchema>;
 
 type ContinuationSelection = z.infer<typeof ViberContinuationPrepareSchema>;
@@ -119,7 +121,7 @@ export const threadConfiguration = (
 
 // Older threads included the model in the configuration hash.
 const appliedConfiguration = (
-  thread: z.infer<typeof ViberThreadSchema>,
+  thread: ViberThread,
   execution: AgentExecution,
   instructions: string,
 ) =>
@@ -773,6 +775,27 @@ export class ViberSessionStore {
   private savedThread = (session: ViberSession, provider: AgentExecution["provider"]) =>
     session.threads[provider] || (session.thread?.provider === provider ? session.thread : null);
 
+  /** An incomplete turn since the thread's last completion may have delivered other instructions. */
+  private deliveredOtherInstructions = (sessionId: string, thread: ViberThread) =>
+    this.db
+      .all<{ id: string; configuration: string }>(
+        `SELECT m.id,m.configuration FROM viber_messages m JOIN utility_runs r ON r.id=m.run_id
+         WHERE m.session_id=? AND m.role='user' AND m.status<>'completed' AND m.effects<>'none'
+           AND r.provider=? AND r.conversation_id=?
+           AND m.rowid>COALESCE((SELECT MAX(c.rowid) FROM viber_messages c JOIN utility_runs cr ON cr.id=c.run_id
+             WHERE c.session_id=? AND c.status='completed' AND cr.provider=? AND cr.conversation_id=?),0)`,
+        sessionId,
+        thread.provider,
+        thread.thread_id,
+        sessionId,
+        thread.provider,
+        thread.thread_id,
+      )
+      .some(({ id, configuration }) => {
+        const snapshot = this.db.viberSnapshots.read(configuration, sessionId, id);
+        return !appliedConfiguration(thread, snapshot.execution, snapshot.profile.instructions);
+      });
+
   continuationPreparation = (input: ContinuationSelection, replaceThread = false) => {
     const session = this.writableSession(input.session_id, input.profile_id);
     const stopped = this.stoppedTurn(session, input.continue_message_id);
@@ -1023,7 +1046,11 @@ export class ViberSessionStore {
         );
       }
 
-      if (thread && !appliedConfiguration(thread, execution, profile.instructions)) {
+      if (
+        thread &&
+        (!appliedConfiguration(thread, execution, profile.instructions) ||
+          this.deliveredOtherInstructions(session.id, thread))
+      ) {
         prompt = updatedInstructionsPrompt(profile.instructions, prompt);
       }
 
@@ -1312,33 +1339,29 @@ export class ViberSessionStore {
 
         const session = this.session(row.session_id, owner.profile_id);
         if (session.thread) {
-          const snapshot = this.db.viberSnapshots.read(
-            row.configuration,
-            row.session_id,
-            messageId,
-          );
-
-          // A completed turn applied its instructions. An incomplete turn may have delivered
-          // different instructions, so an empty configuration resends the current ones.
-          const configuration =
+          // A completed turn applied its captured instructions to the native thread.
+          const snapshot =
             status === "completed"
-              ? threadConfiguration(snapshot.execution, snapshot.profile.instructions)
-              : appliedConfiguration(
-                    session.thread,
-                    snapshot.execution,
-                    snapshot.profile.instructions,
-                  )
-                ? session.thread.configuration
-                : "";
+              ? this.db.viberSnapshots.read(row.configuration, row.session_id, messageId)
+              : null;
 
-          const activeThread = { ...session.thread, status: nextStatus, configuration } as const;
+          const applied = snapshot
+            ? {
+                configuration: threadConfiguration(
+                  snapshot.execution,
+                  snapshot.profile.instructions,
+                ),
+              }
+            : {};
+
+          const activeThread = { ...session.thread, status: nextStatus, ...applied } as const;
 
           this.saveThreads(row.session_id, activeThread, {
             ...session.threads,
             [activeThread.provider]: {
               ...(session.threads[activeThread.provider] || activeThread),
               status: nextStatus,
-              configuration,
+              ...applied,
             },
           });
         }
