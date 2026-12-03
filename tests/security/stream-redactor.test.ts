@@ -24,6 +24,8 @@ it.each([
   "vendor-oauthToken: \r\n  privatecredentialvalue",
   'refresh_token =\n "privatecredentialvalue alsoprivate"',
   "Cookie: session=privatecredentialvalue; other=alsoprivate",
+  "Cookie:\naccess_token=privatecredentialvalue; session=alsoprivate",
+  "Set-Cookie:\r\n  refresh_token=privatecredentialvalue; session=alsoprivate",
   "cookie=session=privatecredentialvalue;other=alsoprivate",
   "cookie=session=privatecredentialvalue ; other=alsoprivate",
   'cookie=session="privatecredentialvalue with spaces"; other=alsoprivate',

@@ -76,7 +76,8 @@ export class StreamRedactor {
     const key = (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").toLowerCase();
     const field = fields.find((name) => key.includes(name));
 
-    if (field && /^[:=]$/.test(separator)) {
+    // An equals sign in a folded Cookie header starts a cookie pair.
+    if (field && (separator === ":" || (separator === "=" && !this.cookieHeader))) {
       this.output += key === field ? units.map(({ raw }) => raw).join("") : "[REDACTED]";
 
       this.mode = "separator";
