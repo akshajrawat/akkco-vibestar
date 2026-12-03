@@ -1286,6 +1286,31 @@ it("continues a stopped turn on its native session with changed instructions", a
   });
 });
 
+it("resends restored instructions after a stopped turn delivered different ones", async () => {
+  const session = await create();
+  await send(session);
+  const threadId = (await settled(session)).session.thread?.thread_id;
+  editProfile({ instructions: "Temporary instructions." });
+
+  provider.mode = "write-and-wait";
+  await send(session, { content: "Stopped after delivery" });
+  await expect.poll(() => provider.requests.length).toBe(2);
+  await rpc.call("viber.session.cancel", { session_id: session.id, profile_id: profileId });
+  await settled(session, "cancelled");
+
+  editProfile({ instructions: "Work directly on the requested goal." });
+  provider.mode = "success";
+  await send(session, { content: "Back to the original", acknowledge_uncertain: true });
+  await settled(session);
+
+  expect(provider.requests[2].conversation).toEqual({ threadId });
+
+  expect(promptInstructions(provider.requests[2].prompt)).toEqual({
+    instructions: "Work directly on the requested goal.",
+    request: "Back to the original",
+  });
+});
+
 it("returns to a previous provider's native session with the current instructions", async () => {
   const session = await create();
   await send(session, { content: "Codex turn" });

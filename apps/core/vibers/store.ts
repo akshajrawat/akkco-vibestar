@@ -1312,29 +1312,33 @@ export class ViberSessionStore {
 
         const session = this.session(row.session_id, owner.profile_id);
         if (session.thread) {
-          // A completed turn delivered its captured instructions to the native thread.
-          const snapshot =
+          const snapshot = this.db.viberSnapshots.read(
+            row.configuration,
+            row.session_id,
+            messageId,
+          );
+
+          // A completed turn applied its instructions. An incomplete turn may have delivered
+          // different instructions, so an empty configuration resends the current ones.
+          const configuration =
             status === "completed"
-              ? this.db.viberSnapshots.read(row.configuration, row.session_id, messageId)
-              : null;
+              ? threadConfiguration(snapshot.execution, snapshot.profile.instructions)
+              : appliedConfiguration(
+                    session.thread,
+                    snapshot.execution,
+                    snapshot.profile.instructions,
+                  )
+                ? session.thread.configuration
+                : "";
 
-          const applied = snapshot
-            ? {
-                configuration: threadConfiguration(
-                  snapshot.execution,
-                  snapshot.profile.instructions,
-                ),
-              }
-            : {};
-
-          const activeThread = { ...session.thread, status: nextStatus, ...applied } as const;
+          const activeThread = { ...session.thread, status: nextStatus, configuration } as const;
 
           this.saveThreads(row.session_id, activeThread, {
             ...session.threads,
             [activeThread.provider]: {
               ...(session.threads[activeThread.provider] || activeThread),
               status: nextStatus,
-              ...applied,
+              configuration,
             },
           });
         }
