@@ -534,7 +534,6 @@ export class ViberSessionStore {
 
     return {
       session,
-      recovery_required: this.requiresRecovery(sessionId, profileId),
       continuable_message_id: this.continuableMessageId(session),
       ...(stoppedClaude
         ? { claude_can_continue: this.claudeTurnCanContinue(session, latest) }

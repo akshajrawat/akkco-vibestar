@@ -1133,7 +1133,7 @@ it("stops waiting when the sender's suspended turn was interrupted by a restart"
   await finished("completed");
   engine.delegations.dispatch();
   expect(waitingFor()).toEqual([]);
-  expect(engine.viberSessions.detail(session.id, source).recovery_required).toBe(true);
+  expect(engine.viberSessions.store.requiresRecovery(session.id, source)).toBe(true);
   expect(provider.turns.some(({ prompt }) => prompt.includes(resumedMarker))).toBe(false);
 });
 

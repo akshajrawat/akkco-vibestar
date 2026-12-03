@@ -290,7 +290,6 @@ it("disables overlapping turns, shows interrupted errors and stops only the curr
 
   rpc.mockImplementation(async () => ({
     ...stored,
-    recovery_required: true,
     continuable_message_id: interruptedId,
     messages: [
       ...stored.messages,
@@ -350,7 +349,6 @@ const stoppable = (continuable: boolean) => {
   let detail: Record<string, unknown> = {
     ...stored,
     session: { ...stored.session, id: session },
-    recovery_required: false,
     continuable_message_id: null,
     messages: [runningTurn],
   };
@@ -469,7 +467,6 @@ it("shows ordinary Send after Stop when the stopped turn has no usable session",
 
   rpc.mockResolvedValue({
     ...stored,
-    recovery_required: false,
     continuable_message_id: runningTurn.id,
     messages: [{ ...runningTurn, status: "cancelled" }],
   });
@@ -491,7 +488,6 @@ it("drops a stale Continue after core rejects it and refreshes the session", asy
     return {
       ...stored,
       session: { ...stored.session, id: session },
-      recovery_required: false,
       continuable_message_id: continuable,
       messages: [{ ...runningTurn, status: "cancelled" }],
     };
@@ -521,7 +517,6 @@ it("prepares a switched thread before allowing Continue to send", async () => {
       ...stored.session,
       selection: { provider: "antigravity", model: "gemini-3.8-flash-high", effort: "high" },
     },
-    recovery_required: false,
     continuable_message_id: turn.id,
     messages: [turn],
   };
@@ -609,7 +604,6 @@ it("sends beyond 50 saved messages using native context", async () => {
 it("sends an explicit instruction directly after a provider failure", async () => {
   rpc.mockImplementation(async () => ({
     ...stored,
-    recovery_required: false,
     messages: [
       {
         id: crypto.randomUUID(),
@@ -713,7 +707,6 @@ it("shows the failure beside its prompt and starts a new request when the retain
     return failedRequest
       ? {
           ...stored,
-          recovery_required: false,
           messages: [
             {
               id: failedRequest.request_id,
@@ -762,17 +755,15 @@ it("shows the failure beside its prompt and starts a new request when the retain
   expect(sends[1][1].content).toBe(sends[0][1].content);
 });
 
-it("retains recovery acknowledgement when resending a lost-response request after remount", async () => {
+it("resends the identical request after a lost response and remount", async () => {
   const session = crypto.randomUUID();
-  let sent = false;
 
   rpc.mockImplementation(async (method: string) => {
     if (method === "viber.session.send") {
-      sent = true;
       throw Error("Connection lost");
     }
 
-    return { ...stored, recovery_required: !sent };
+    return stored;
   });
 
   Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
@@ -804,7 +795,7 @@ it("retains recovery acknowledgement when resending a lost-response request afte
   expect(sends[0][1].acknowledge_uncertain).toBe(true);
 });
 
-it("enforces Viber Workspace sharing permissions after recovery and without re-prompting on lost-response retry", async () => {
+it("enforces Viber Workspace sharing permissions without re-prompting on lost-response retry", async () => {
   const session = crypto.randomUUID();
   let failSend = true;
 
@@ -818,7 +809,7 @@ it("enforces Viber Workspace sharing permissions after recovery and without re-p
       return {};
     }
 
-    return { ...stored, session: { ...stored.session, id: session }, recovery_required: true };
+    return { ...stored, session: { ...stored.session, id: session } };
   });
 
   Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
@@ -1112,10 +1103,9 @@ it("shows Fable credits recovery in chat without a reset timer", () => {
   expect(screen.queryByText(/reset/i)).toBeNull();
 });
 
-it("sends the next message after a Fable credit rejection without asking to review previous work", async () => {
+it("sends the next message after a Fable credit rejection", async () => {
   rpc.mockResolvedValue({
     ...stored,
-    recovery_required: true,
     messages: [
       {
         ...stored.messages[0],
@@ -1145,8 +1135,6 @@ it("sends the next message after a Fable credit rejection without asking to revi
       }),
     ),
   );
-
-  expect(screen.queryByText("Review previous work")).toBeNull();
 });
 
 it("links a Fable Console credit error to Console billing", () => {

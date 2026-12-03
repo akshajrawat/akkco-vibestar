@@ -119,6 +119,9 @@ const detail = async (session: ViberSession) =>
 const messagePreviews = async () =>
   ((await rpc.call("profile.list", { include_previews: true })) as ViberNavigation).previews;
 
+const recovery = (session: ViberSession) =>
+  engine.viberSessions.store.requiresRecovery(session.id, session.profile_id);
+
 const settled = async (session: ViberSession, status = "completed") => {
   await expect
     .poll(
@@ -644,8 +647,9 @@ it.each(["cancelled", "interrupted"] as const)(
 
     const interrupted = status === "interrupted";
 
+    expect(recovery(session)).toBe(interrupted);
+
     expect(recovered).toMatchObject({
-      recovery_required: interrupted,
       continuable_message_id: request.request_id,
       session: { thread: { status: interrupted ? "uncertain" : "ready" } },
       messages: [{ id: request.request_id, status, effects: "possible" }],
@@ -678,7 +682,7 @@ it.each(["cancelled", "interrupted"] as const)(
     const admitted = await send(session, acknowledged);
     expect(await send(session, acknowledged)).toEqual(admitted);
     const completed = await settled(session);
-    expect(completed.recovery_required).toBe(false);
+    expect(recovery(session)).toBe(false);
 
     expect(completed.messages.filter(({ role }) => role === "user")).toMatchObject([
       { id: request.request_id, status },
@@ -723,8 +727,9 @@ it("sends a new instruction in the stopped turn's native session without review 
   const { stopped, inspect, stoppedDetail } = await stopWithPartialEdit(session, "Edit partially");
   const nativeThread = stoppedDetail.session.thread?.thread_id;
 
+  expect(recovery(session)).toBe(false);
+
   expect(stoppedDetail).toMatchObject({
-    recovery_required: false,
     continuable_message_id: stopped.id,
     messages: [{ id: stopped.id, status: "cancelled", effects: "possible" }],
   });
@@ -740,7 +745,8 @@ it("sends a new instruction in the stopped turn's native session without review 
   });
 
   expect(provider.requests[1].conversation).not.toHaveProperty("confirmResume");
-  expect(completed).toMatchObject({ recovery_required: false, continuable_message_id: null });
+  expect(recovery(session)).toBe(false);
+  expect(completed.continuable_message_id).toBeNull();
   expect(await inspect()).toMatchObject({ text: "Partial edit\n" });
 
   await expect(
@@ -767,10 +773,8 @@ it("continues a turn stopped before dispatch once, in its retained native sessio
   const cancelled = (await rpc.call("viber.session.cancel", scope)) as ViberSessionDetail;
   expect(cancelled.messages.at(-1)).toMatchObject({ id: queued.id, status: "cancelled" });
 
-  expect(cancelled).toMatchObject({
-    recovery_required: false,
-    continuable_message_id: queued.id,
-  });
+  expect(recovery(session)).toBe(false);
+  expect(cancelled.continuable_message_id).toBe(queued.id);
 
   // The continuation stays queued behind the blocker while a duplicate click is rejected.
   const resume = { content: "Continue where you left off.", continue_message_id: queued.id };
@@ -988,7 +992,7 @@ it("allows explicit retry after proven pre-invocation failures without resetting
   const invalid = { request_id: randomUUID(), selection: { ...selection, effort: "ultra" } };
   await send(session, invalid);
   const failed = await settled(session, "failed");
-  expect(failed.recovery_required).toBe(false);
+  expect(recovery(session)).toBe(false);
   expect(failed.messages.at(-1)).toMatchObject({ effects: "none", status: "failed" });
   expect(failed.session.thread).toEqual(thread);
   expect(provider.requests).toHaveLength(1);
@@ -999,7 +1003,7 @@ it("allows explicit retry after proven pre-invocation failures without resetting
   await engine.close();
   engine = await createFixtureEngine(join(dir, "data"), () => provider);
   rpc = new Rpc(engine);
-  expect((await detail(session)).recovery_required).toBe(false);
+  expect(recovery(session)).toBe(false);
   await send(session, { selection });
   await settled(session);
   expect(provider.requests.at(-1)?.conversation).toEqual({ threadId: thread?.thread_id });
@@ -1012,7 +1016,7 @@ it("keeps outcomes uncertain after invocation even without reported tools, and e
   provider.mode = "failure";
   await send(session);
   const failed = await settled(session, "failed");
-  expect(failed.recovery_required).toBe(true);
+  expect(recovery(session)).toBe(true);
   expect(failed.messages.at(-1)?.effects).toBe("possible");
   await expect(send(session)).rejects.toThrow("acknowledge");
   const scope = { session_id: session.id, profile_id: profileId };
@@ -1033,7 +1037,8 @@ it("keeps outcomes uncertain after invocation even without reported tools, and e
   expect(provider.requests).toHaveLength(2);
   provider.mode = "success";
   await send(session, { acknowledge_uncertain: true });
-  expect((await settled(session)).recovery_required).toBe(false);
+  await settled(session);
+  expect(recovery(session)).toBe(false);
 });
 
 it("creates an isolated conversation from profile defaults without requiring a repository or selection", async () => {

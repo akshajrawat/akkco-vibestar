@@ -222,7 +222,6 @@ export interface ViberNavigation {
 export interface ViberSessionDetail {
   session: ViberSession;
   messages: ViberMessage[];
-  recovery_required: boolean;
   continuable_message_id: string | null;
   claude_can_continue?: boolean;
   claude_session_lost?: true;

@@ -1068,8 +1068,13 @@ it.each(["codex", "antigravity"] as const)(
         expect(requests).toHaveLength(beforePrepare + 1);
 
         expect(
-          engine.viberSessions.store.detail(contextSession.id, contextProfile.id),
-        ).toMatchObject({ recovery_required: false, continuable_message_id: firstStopped });
+          engine.viberSessions.store.requiresRecovery(contextSession.id, contextProfile.id),
+        ).toBe(false);
+
+        expect(
+          engine.viberSessions.store.detail(contextSession.id, contextProfile.id)
+            .continuable_message_id,
+        ).toBe(firstStopped);
 
         // A turn the user stopped continues across restart without a review gate.
         await sendContext({ ...continueRequest(firstStopped), acknowledge_uncertain: undefined });
