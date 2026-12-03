@@ -72,7 +72,22 @@ if (process.platform !== "win32") {
           continue;
         }
 
-        await cp(p, join("out/core", p), { recursive: true });
+        const source = join("apps/core", p);
+
+        const fallback = await stat(source).then(
+          () => source,
+          () => p,
+        );
+
+        if (
+          !lockData.packages[p].optional ||
+          (await stat(fallback).then(
+            () => true,
+            () => false,
+          ))
+        ) {
+          await cp(fallback, join("out/core", p), { recursive: true });
+        }
       }
     }
 

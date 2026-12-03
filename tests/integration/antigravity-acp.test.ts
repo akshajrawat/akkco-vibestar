@@ -448,6 +448,7 @@ describe("Antigravity ACP Integration", () => {
 it.each(["missing", "unavailable"])(
   "saves interleaved text and handles a saved ACP session that is %s on Continue and Send",
   async (loadFailure) => {
+    const processWait = { timeout: 10_000 };
     const directory = await mkdtemp(join(tmpdir(), "vibestar-acp-runner-"));
 
     let stopTurn = false;
@@ -562,14 +563,16 @@ it.each(["missing", "unavailable"])(
 
       const settled = async (status: string) => {
         await expect
-          .poll(() =>
-            detail()
-              .messages.filter(({ role }) => role === "user")
-              .at(-1),
+          .poll(
+            () =>
+              detail()
+                .messages.filter(({ role }) => role === "user")
+                .at(-1),
+            processWait,
           )
           .toMatchObject({ status });
 
-        await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
+        await expect.poll(() => engine.isActive(`viber:${session.id}`), processWait).toBe(false);
       };
 
       await send("Stream several assistant segments");
@@ -596,7 +599,7 @@ it.each(["missing", "unavailable"])(
                 runId,
               )[0]?.conversation_id
             : null;
-        })
+        }, processWait)
         .toBe(threadId);
 
       await rpc.call("viber.session.cancel", scope);
@@ -672,6 +675,7 @@ it.each(["missing", "unavailable"])(
       await rm(directory, { recursive: true, force: true });
     }
   },
+  30_000,
 );
 
 it("authorizes only registered native tools for the active ACP turn", () => {

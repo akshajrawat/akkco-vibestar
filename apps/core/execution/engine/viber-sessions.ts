@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import { ScheduledOutputSchema, type ScheduledOutput } from "../../vibers/scheduled-output";
 import type { ViberSchedule } from "../../vibers/schedule-contracts";
 import { schedulingTools } from "../../tools/scheduling/tools";
@@ -21,6 +21,8 @@ import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
 import { providerTraits } from "../providers/registry";
+import { execute } from "../runtime/process";
+import { sandboxInvocation } from "../runtime/sandbox";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
 
@@ -110,7 +112,7 @@ export class ViberSessions {
         this.state.repositoryController.signal,
         async (signal) => {
           let preparation = this.store.continuationPreparation(input);
-          if (!preparation) {
+          if (!preparation || preparation.execution.provider === "claude") {
             this.store.finishContinuationPreparation(input);
             return;
           }
@@ -532,6 +534,81 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
               tools.push(browser.tool, this.userActions.browserAction(input.session_id, browser));
             }
 
+            if (snapshot.execution.provider === "claude") {
+              const readOnly = snapshot.execution.access === "read-only";
+
+              tools.push({
+                name: "run_shell",
+                description:
+                  "Run a Bash script in the current Viber workspace sandbox. Use this for shell commands, Git, tests, and the Shared Computer command endpoint when available. Use a new call for each script.",
+                input: z.strictObject({
+                  script: z
+                    .string()
+                    .trim()
+                    .min(1)
+                    .max(32000)
+                    .refine((script) => !script.includes("\0")),
+                }),
+                run: async (input, toolSignal) => {
+                  const { script } = input as { script: string };
+                  const assignment = this.store.workspace(scope.sessionId);
+
+                  const invocation = await sandboxInvocation(
+                    this.host.root,
+                    this.host.db,
+                    assignment,
+                    {
+                      program: "/bin/bash",
+                      args: ["--noprofile", "--norc", "-c", script],
+                    },
+                    readOnly,
+                    undefined,
+                    undefined,
+                    undefined,
+                    [],
+                    scope.sessionId,
+                    sharedComputer,
+                  );
+
+                  if (!readOnly) {
+                    await this.host.git.assertWritableWorkspaceEntries(assignment);
+                  }
+
+                  const result = await execute({
+                    ...invocation,
+                    cwd: workspace,
+                    signal: toolSignal,
+                    timeoutMs: 125_000,
+                    beforeSpawn: () => {
+                      if (sharedComputer) {
+                        if (!allowed()) {
+                          throw new AdeError(
+                            "computer_permission",
+                            "Shared Computer access was revoked.",
+                          );
+                        }
+
+                        assertNoTakeover();
+                      }
+                    },
+                  });
+
+                  const limit = 16000;
+                  return {
+                    code: result.code,
+                    stdout: result.stdout.slice(0, limit),
+                    stderr: result.stderr.slice(0, limit),
+                    truncated: Boolean(
+                      result.stdout_truncated ||
+                      result.stderr_truncated ||
+                      result.stdout.length > limit ||
+                      result.stderr.length > limit,
+                    ),
+                  };
+                },
+              });
+            }
+
             const nativeTools = await openNativeTools(this.host.root, tools, signal);
             try {
               if (sharedComputer && !this.host.db.settings().allow_viber_communication) {
@@ -556,7 +633,16 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   sharedComputer,
                   assertSharedComputerAvailable: sharedComputer ? assertNoTakeover : undefined,
                   nativeTools,
-                  systemInstructions,
+                  systemInstructions:
+                    snapshot.execution.provider === "claude"
+                      ? [
+                          systemInstructions,
+                          snapshot.profile.instructions,
+                          "Use the run_shell tool for workspace commands and for the Shared Computer shell when enabled.",
+                        ]
+                          .filter(Boolean)
+                          .join("\n\n")
+                      : systemInstructions,
                   conversation: snapshot.conversation,
                   originalPrompt: snapshot.originalPrompt,
                   viberSession: {
@@ -612,7 +698,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             input.request_id,
             signal.aborted ? (this.state.closed ? "interrupted" : "cancelled") : "failed",
             undefined,
-            String(error),
+            signal.aborted ? undefined : String(error),
           );
         } finally {
           this.host.changed();

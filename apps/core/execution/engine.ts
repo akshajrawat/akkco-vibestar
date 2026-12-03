@@ -321,6 +321,8 @@ export class Engine extends EventEmitter {
       }
     })());
 
+  clearProviderDetection = () => this.runner.clearProviderDetection();
+
   providers = async () => {
     this.runner.clearProviderDetection();
     return detectProviders(this.root);

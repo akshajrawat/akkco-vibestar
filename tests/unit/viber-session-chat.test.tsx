@@ -3,7 +3,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { defaultSettings } from "../../apps/core/domain";
-import type { ViberMessage } from "../../apps/core/vibers/contracts";
+import { continueLabel, type ViberMessage } from "../../apps/core/vibers/contracts";
+import {
+  claudeConsoleCreditsMessage,
+  claudeFableCreditsMessage,
+} from "../../apps/core/execution/providers/contracts";
+import { RunError } from "../../apps/desktop/features/chat/RunError";
 import { ViberSessionChat } from "../../apps/desktop/features/vibers/ViberSessionChat";
 import { viberProfile } from "../helpers/viber-fixtures";
 import { mockDialog } from "../helpers/dialog";
@@ -303,14 +308,7 @@ it("disables overlapping turns, shows interrupted errors and stops only the curr
   expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
 
   expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
-  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  const dialog = await screen.findByRole("dialog", { name: "Review previous work" });
-  expect(dialog).toBeTruthy();
-  expect(rpc.mock.calls.filter(([method]) => method === "viber.session.send")).toHaveLength(0);
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Continue where you left off." }));
-  fireEvent.click(screen.getByRole("button", { name: "I understand, continue" }));
 
   await waitFor(() =>
     expect(rpc).toHaveBeenCalledWith(
@@ -324,7 +322,7 @@ it("disables overlapping turns, shows interrupted errors and stops only the curr
   );
 });
 
-it("waits for explicit Continue and recovery confirmation after stopping a file-changing turn", async () => {
+it("resumes only after an explicit Continue click following a stopped file-changing turn", async () => {
   const turnId: string = crypto.randomUUID();
 
   const turn: Pick<
@@ -387,14 +385,6 @@ it("waits for explicit Continue and recovery confirmation after stopping a file-
   expect(sends()).toHaveLength(0);
 
   fireEvent.click(resume);
-  await screen.findByRole("dialog", { name: "Review previous work" });
-  expect(sends()).toHaveLength(0);
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sends()).toHaveLength(0);
-
-  fireEvent.click(resume);
-  fireEvent.click(screen.getByRole("button", { name: "I understand, continue" }));
   await screen.findByRole("button", { name: "Stop response" });
 
   expect(sends()).toEqual([
@@ -474,6 +464,7 @@ it("prepares a switched thread before allowing Continue to send", async () => {
     content: "Continue where you left off.",
     history_ids: [],
     continue_message_id: turn.id,
+    acknowledge_uncertain: true,
   });
 });
 
@@ -511,7 +502,7 @@ it("sends beyond 50 saved messages using native context", async () => {
   );
 });
 
-it("bypasses recovery only with backend evidence", async () => {
+it("sends an explicit instruction directly after a provider failure", async () => {
   rpc.mockImplementation(async () => ({
     ...stored,
     recovery_required: false,
@@ -550,7 +541,7 @@ it("bypasses recovery only with backend evidence", async () => {
 
   expect(
     rpc.mock.calls.find(([method]) => method === "viber.session.send")?.[1].acknowledge_uncertain,
-  ).toBeUndefined();
+  ).toBe(true);
 });
 
 it("retains request identity across remounts after a lost transport response", async () => {
@@ -693,7 +684,6 @@ it("retains recovery acknowledgement when resending a lost-response request afte
   });
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  fireEvent.click(screen.getByRole("button", { name: "I understand, continue" }));
 
   await screen.findByText("Connection lost");
   first.unmount();
@@ -751,7 +741,6 @@ it("enforces Viber Workspace sharing permissions after recovery and without re-p
   });
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  fireEvent.click(screen.getByRole("button", { name: "I understand, continue" }));
   expect(screen.getByRole("dialog", { name: "Shared workspace permission" })).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Allow for this turn" }));
@@ -794,7 +783,6 @@ it("enforces Viber Workspace sharing permissions after recovery and without re-p
   });
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  fireEvent.click(screen.getByRole("button", { name: "I understand, continue" }));
   await waitFor(() => expect(rpc).toHaveBeenCalledWith("viber.session.send", expect.any(Object)));
 
   expect(
@@ -924,4 +912,144 @@ it("clears a stopped send cleanly when Electron rejects with a serialized cancel
   await waitFor(() => expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull());
   expect(screen.queryByText("The message was stopped.")).toBeNull();
   expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
+});
+
+it("keeps a stopped Claude prompt editable when no native session can continue", async () => {
+  rpc.mockResolvedValue({
+    ...stored,
+    claude_can_continue: false,
+    messages: [{ ...stored.messages[0], status: "cancelled" }],
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
+
+  await screen.findByText(/send a new message to continue/i);
+  expect(screen.queryByRole("button", { name: /continue where you left off/i })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Edit original prompt" }));
+
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${viberProfile.name}` })
+      .value,
+  ).toBe(stored.messages[0].content);
+
+  expect(rpc.mock.calls.map(([method]) => method)).not.toContain("viber.session.send");
+});
+
+it("keeps the original prompt editable after a Claude resume fails", async () => {
+  const original = { ...stored.messages[0], status: "cancelled" };
+
+  rpc.mockResolvedValue({
+    ...stored,
+    messages: [
+      original,
+      {
+        ...original,
+        id: crypto.randomUUID(),
+        content: continueLabel,
+        status: "failed",
+        continue_message_id: original.id,
+      },
+    ],
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit original prompt" }));
+  expect(screen.queryByRole("button", { name: /continue where you left off/i })).toBeNull();
+
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${viberProfile.name}` })
+      .value,
+  ).toBe(original.content);
+});
+
+it("asks for a new message without recovery actions after Claude loses its session", async () => {
+  const original = { ...stored.messages[0], status: "cancelled" };
+
+  const failed = {
+    ...original,
+    id: crypto.randomUUID(),
+    content: continueLabel,
+    status: "failed",
+    continue_message_id: original.id,
+  };
+
+  rpc.mockResolvedValue({ ...stored, claude_session_lost: true, messages: [original, failed] });
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+
+  const view = render(
+    <ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />,
+  );
+
+  expect((await screen.findByRole("alert")).textContent).toMatch(/send a new message/i);
+  expect(screen.queryByRole("button", { name: "Edit original prompt" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /continue where you left off/i })).toBeNull();
+
+  rpc.mockResolvedValue({
+    ...stored,
+    messages: [original, failed, { ...stored.messages[0], id: crypto.randomUUID() }],
+  });
+
+  view.rerender(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={1} />);
+  await waitFor(() => expect(screen.queryByText(/couldn’t save this session/i)).toBeNull());
+});
+
+it("shows Fable credits recovery in chat without a reset timer", () => {
+  render(<RunError error={claudeFableCreditsMessage} />);
+  expect(screen.getByText(/fable needs usage credits/i)).toBeTruthy();
+  expect(screen.getByText(/choose another model/i)).toBeTruthy();
+
+  expect(screen.getByRole("link", { name: "manage usage credits" }).getAttribute("href")).toBe(
+    "https://claude.ai/settings/usage",
+  );
+
+  expect(screen.queryByText(/reset/i)).toBeNull();
+});
+
+it("sends the next message after a Fable credit rejection without asking to review previous work", async () => {
+  rpc.mockResolvedValue({
+    ...stored,
+    recovery_required: true,
+    messages: [
+      {
+        ...stored.messages[0],
+        status: "failed",
+        error: claudeFableCreditsMessage,
+        effects: "none",
+      },
+    ],
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
+  await screen.findByText("Fable needs usage credits.");
+
+  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
+    target: { value: "Send with the selected model" },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith(
+      "viber.session.send",
+      expect.objectContaining({
+        content: "Send with the selected model",
+        selection: stored.session.selection,
+      }),
+    ),
+  );
+
+  expect(screen.queryByText("Review previous work")).toBeNull();
+});
+
+it("links a Fable Console credit error to Console billing", () => {
+  render(<RunError error={claudeConsoleCreditsMessage} />);
+  expect(screen.getByText(/fable needs claude console credits/i)).toBeTruthy();
+
+  expect(
+    screen.getByRole("link", { name: "manage Claude Console billing" }).getAttribute("href"),
+  ).toBe("https://platform.claude.com/settings/billing");
 });
