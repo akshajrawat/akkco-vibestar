@@ -18,6 +18,7 @@ import { redact } from "../execution/runtime/process";
 import { teamAssignments } from "../teams/context";
 import { teamSchema } from "../teams/schema";
 import { delegationSchema } from "../delegations/schema";
+import { delegationResultLength } from "../delegations/contracts";
 import { PersistedRecords } from "./records";
 import { RepositoryRecordSchema, sqliteFilePaths } from "./contracts";
 import { ViberSnapshots, loadViberSnapshotKey, viberSnapshotKeyPath } from "./viber-snapshots";
@@ -713,6 +714,22 @@ export class Database {
       this.run(
         "UPDATE viber_team_messages SET status='interrupted',error='Execution core stopped. Send a new message to continue.' WHERE status IN ('running','queued')",
       );
+
+      // A delegated run that finished before the core stopped keeps its result.
+      for (const delegation of this.all<{ id: string; output: string }>(
+        `SELECT d.id,r.output FROM viber_delegations d JOIN utility_runs r ON r.id=d.run_id
+         WHERE d.status IN ('running','queued') AND r.status='completed' AND r.output IS NOT NULL`,
+      )) {
+        const parsed = ConversationOutputSchema.safeParse(JSON.parse(delegation.output));
+        if (parsed.success) {
+          this.run(
+            "UPDATE viber_delegations SET status='completed',result=?,error=NULL,updated_at=? WHERE id=?",
+            redact(parsed.data.summary).slice(0, delegationResultLength),
+            now(),
+            delegation.id,
+          );
+        }
+      }
 
       this.run(
         "UPDATE viber_delegations SET status='interrupted',error='Execution core stopped. The delegated task was not repeated.',updated_at=? WHERE status IN ('running','queued')",

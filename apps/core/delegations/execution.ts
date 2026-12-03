@@ -173,13 +173,23 @@ export class ViberDelegations {
           throw denied(path, "the file changed while it was being shared.");
         }
 
+        // One extra byte distinguishes a file at the limit from a larger one.
         const buffer = Buffer.alloc(delegationArtifactBytes + 1);
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-        if (bytesRead > delegationArtifactBytes) {
+        let length = 0;
+        while (length < buffer.length) {
+          const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+          if (!bytesRead) {
+            break;
+          }
+
+          length += bytesRead;
+        }
+
+        if (length > delegationArtifactBytes) {
           throw denied(path, "use an existing regular file up to 1 MB.");
         }
 
-        artifacts.push({ path, content: buffer.subarray(0, bytesRead) });
+        artifacts.push({ path, content: buffer.subarray(0, length) });
       } finally {
         await handle.close();
       }
@@ -250,7 +260,7 @@ export class ViberDelegations {
 
     const id = randomUUID();
     const inputs = artifacts.map(({ path }) => path);
-    this.store.create(id, origin, target.id, { ...request, inputs }, fingerprint);
+    this.store.create(id, origin, target, { ...request, inputs }, fingerprint);
 
     const runSignal = AbortSignal.any([signal, this.shutdown]);
 
@@ -359,11 +369,10 @@ export class ViberDelegations {
   };
 
   private removeWorkspace = async (id: string, workspace: ViberWorkspace) => {
+    // The final checkpoint clears the path once the files are gone, which also ends the record.
     await removeManagedWorkspace(this.host.root, workspace, () =>
-      this.store.saveWorkspace(id, workspace),
+      this.store.saveWorkspace(id, workspace.worktree_path ? workspace : null),
     );
-
-    this.store.saveWorkspace(id, null);
   };
 
   /** Retries workspace removal for delegations that ended before cleanup finished. */

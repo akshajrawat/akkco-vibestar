@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS viber_delegations(
   origin_message_id TEXT NOT NULL,
   source_profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
   target_profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
+  target_name TEXT NOT NULL,
   task TEXT NOT NULL,
   context TEXT NOT NULL,
   inputs TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(inputs)),

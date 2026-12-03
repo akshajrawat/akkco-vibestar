@@ -355,8 +355,8 @@ it("rejects busy targets and cycles instead of choosing another Viber", async ()
 
   const insert = (sourceId: string, targetId: string, sessionId: string) =>
     engine.db.run(
-      `INSERT INTO viber_delegations(id,origin_session_id,origin_message_id,source_profile_id,target_profile_id,task,context,depth,fingerprint,status,created_at,updated_at)
-       VALUES(?,?,?,?,?,'Earlier task','',1,?,'running',?,?)`,
+      `INSERT INTO viber_delegations(id,origin_session_id,origin_message_id,source_profile_id,target_profile_id,target_name,task,context,depth,fingerprint,status,created_at,updated_at)
+       VALUES(?,?,?,?,?,'Earlier target','Earlier task','',1,?,'running',?,?)`,
       randomUUID(),
       sessionId,
       randomUUID(),
@@ -516,7 +516,17 @@ it("caps delegation fan-out for a single parent turn", async () => {
   expect(provider.children).toHaveLength(3);
 });
 
-it("marks unfinished delegations interrupted on restart without repeating them", async () => {
+it("restores finished results and marks other unfinished delegations interrupted on restart", async () => {
+  provider.script = [delegate()];
+  await settled(send("Ask the Reviewer."));
+  const finished = detail().delegations[0];
+
+  // The run completed, but the core stopped before the delegation recorded it.
+  engine.db.run(
+    "UPDATE viber_delegations SET status='running',result=NULL WHERE id=?",
+    finished.id,
+  );
+
   const id = randomUUID();
   const timestamp = new Date().toISOString();
 
@@ -538,8 +548,8 @@ it("marks unfinished delegations interrupted on restart without repeating them",
   });
 
   engine.db.run(
-    `INSERT INTO viber_delegations(id,origin_session_id,origin_message_id,source_profile_id,target_profile_id,task,context,depth,fingerprint,status,workspace,created_at,updated_at)
-     VALUES(?,?,?,?,?,'Earlier task','',1,'fingerprint','running',?,?,?)`,
+    `INSERT INTO viber_delegations(id,origin_session_id,origin_message_id,source_profile_id,target_profile_id,target_name,task,context,depth,fingerprint,status,workspace,created_at,updated_at)
+     VALUES(?,?,?,?,?,'Reviewer','Earlier task','',1,'fingerprint','running',?,?,?)`,
     id,
     session.id,
     randomUUID(),
@@ -562,6 +572,12 @@ it("marks unfinished delegations interrupted on restart without repeating them",
     { workspace: null },
   ]);
 
+  expect(engine.delegations.store.get(finished.id)).toMatchObject({
+    status: "completed",
+    result: "Child result. ",
+    error: null,
+  });
+
   await workspaceRemoved(id);
-  expect(provider.children).toEqual([]);
+  expect(provider.children).toHaveLength(1);
 });

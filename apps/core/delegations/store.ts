@@ -2,7 +2,6 @@ import { AdeError, now } from "../domain";
 import { redact } from "../execution/runtime/process";
 import type { Database } from "../storage/database";
 import { ViberWorkspaceSchema, type ViberWorkspace } from "../vibers/contracts";
-import { ViberStore } from "../vibers/store";
 import {
   delegationDepth,
   delegationResultLength,
@@ -11,24 +10,19 @@ import {
   type ViberDelegation,
 } from "./contracts";
 
-type DelegationRecord = Omit<ViberDelegation, "target_name" | "inputs"> & { inputs: string };
+type DelegationRecord = Omit<ViberDelegation, "inputs"> & { inputs: string };
 
 const columns =
-  "id,origin_session_id,origin_message_id,source_profile_id,target_profile_id,task,inputs,depth,status,run_id,result,error,created_at,updated_at";
+  "id,origin_session_id,origin_message_id,source_profile_id,target_profile_id,target_name,task,inputs,depth,status,run_id,result,error,created_at,updated_at";
 
 const active = "status IN ('queued','running')";
 
 export class DelegationStore {
-  private readonly profiles: ViberStore;
-
-  constructor(private readonly db: Database) {
-    this.profiles = new ViberStore(db);
-  }
+  constructor(private readonly db: Database) {}
 
   private view = (record: DelegationRecord): ViberDelegation => ({
     ...record,
     inputs: JSON.parse(record.inputs) as string[],
-    target_name: this.profiles.profile(record.target_profile_id).name,
   });
 
   get = (id: string) => {
@@ -82,20 +76,21 @@ export class DelegationStore {
   create = (
     id: string,
     origin: DelegationOrigin,
-    targetId: string,
+    target: { id: string; name: string },
     request: { task: string; context: string; inputs: string[] },
     fingerprint: string,
   ) => {
     const timestamp = now();
 
     this.db.run(
-      `INSERT INTO viber_delegations(id,origin_session_id,origin_message_id,source_profile_id,target_profile_id,task,context,inputs,depth,fingerprint,status,created_at,updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?)`,
+      `INSERT INTO viber_delegations(id,origin_session_id,origin_message_id,source_profile_id,target_profile_id,target_name,task,context,inputs,depth,fingerprint,status,created_at,updated_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',?,?)`,
       id,
       origin.sessionId,
       origin.messageId,
       origin.profileId,
-      targetId,
+      target.id,
+      target.name,
       request.task,
       request.context,
       JSON.stringify(request.inputs),
