@@ -6,9 +6,6 @@ export const delegationDepth = 1;
 /** Fan-out cap for a single sending turn, counting every distinct delegation it requested. */
 export const delegationsPerTurn = 3;
 
-/** Bounded so the sender's tool call finishes before provider MCP clients give up on it. */
-export const delegationTimeoutSecs = 1500;
-
 export const delegationResultLength = 16_000;
 
 export const DelegateInput = z.strictObject({
@@ -28,6 +25,16 @@ export const DelegateInput = z.strictObject({
 
 export type DelegateRequest = z.output<typeof DelegateInput>;
 
+/** Delegations this chat requested, by the IDs `delegate_to_viber` returned. */
+export const DelegationIdsInput = z.strictObject({
+  delegation_ids: z
+    .array(z.string().uuid())
+    .min(1)
+    .max(10)
+    .refine((ids) => new Set(ids).size === ids.length, "Delegation IDs must be unique.")
+    .describe("Delegation IDs returned by delegate_to_viber in this chat."),
+});
+
 export type DelegationStatus =
   "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 
@@ -45,6 +52,10 @@ export interface ViberDelegation {
   context: string;
   depth: number;
   status: DelegationStatus;
+  /** The sender suspended itself until this delegation finishes. */
+  awaited: number;
+  /** The sender's message that delivered this result after it waited. */
+  resume_message_id: string | null;
   result: string | null;
   error: string | null;
   created_at: string;
@@ -55,6 +66,4 @@ export interface DelegationOrigin {
   sessionId: string;
   profileId: string;
   messageId: string;
-  /** A read-only turn fails if its checkout changes, so it never lends it while running. */
-  readOnly?: boolean;
 }

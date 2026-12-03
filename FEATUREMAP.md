@@ -341,12 +341,19 @@ sequenceDiagram
     else Same request again in this turn
         Core-->>Chat: Same delegation and outcome
     else Accepted
-        Core->>Core: Record as queued · checkout must belong to the sender
-        alt Busy in its chat, a schedule, a Team or another Viber's message, no free slot, or a read-only or busy sender checkout
-            Core-->>Chat: Queued · outcome not known yet · any reply appears in the other chat
-            Note over Core: Waits in the queue · kept across restarts
+        Core->>Core: Record as queued in SQLite · checkout must belong to the sender
+        Core-->>Chat: Delegation ID · queued · nothing waits inside the tool call
+        opt wait_for_vibers with delegation IDs
+            alt All already finished
+                Core-->>Chat: Results at once
+            else Still queued or running
+                Core->>Core: Record the wait in SQLite
+                Core-->>Chat: Suspended · the model ends its turn and frees its execution slot
+                Note over Chat: Banner on the prompt box: "Waiting for Reviewer to return" with Stop waiting · the user can still send messages
+            end
         end
-        Note over Core: When any turn ends, a chat is cleared, maintenance ends or the core starts: queued user messages first, then the oldest queued Viber message per free Viber and free sender checkout · busy or recovering targets keep it queued · a deleted target chat fails it
+        Note over Chat,Core: delegation_status returns status, reply and error for this chat's own delegations
+        Note over Core: When any turn ends, a chat is cleared, maintenance ends or the core starts: queued user messages first, then the oldest queued Viber message per free Viber and idle sender checkout · busy or recovering targets keep it queued · a deleted target chat fails it
         Core->>Target: Normal message · "Sent by" label · its native thread · created if no chat yet
         Note over Target: Works in the sender's checkout, uncommitted changes included, also on Continue · the sender cannot start a turn there until it ends · its own permissions · cannot delegate again
         alt Replied
@@ -355,7 +362,12 @@ sequenceDiagram
             Target-->>Core: Error or cancelled
             Core-->>Chat: Warning in the sender's chat if it or a Continue may have changed the checkout · stopping the sender alone never stops it
         end
-        Core-->>Chat: Reply to a message sent at once · a turn still running replies in the other chat
+        opt The sender waits and every awaited delegation finished
+            Note over Core: After queued user messages · once the sender's chat and checkout are free
+            Core->>Chat: New turn in its existing chat and native thread with every awaited reply or error as Markdown · labeled with the Vibers' names · delegation IDs only in the hidden framing · long replies shortened
+            Chat-->>User: Continues the original task
+        end
+        Note over Chat,Core: Stop or /clear in the waiting chat ends the wait · the delegated work keeps running
     end
-    Note over Core: After restart: queued messages stay queued · posted ones are never sent again · they keep a recorded reply, failure or stop, others interrupted
+    Note over Core: After restart: queued messages stay queued · posted ones are never sent again · they keep a recorded reply, failure or stop, others interrupted · waits are kept and resume the sender, unless its suspended turn was interrupted and awaits the user's recovery choice
 ```

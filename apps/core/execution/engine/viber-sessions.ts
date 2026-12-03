@@ -26,14 +26,15 @@ import { sandboxInvocation } from "../runtime/sandbox";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
 
-/** A message another Viber sends on the user's behalf, run as an ordinary turn of this chat. */
+/**
+ * A message Vibestar posts as an ordinary turn of this chat: another Viber's request, or the
+ * results a suspended Viber waited for.
+ */
 export interface DeliveredMessage {
-  /** Tells the receiving Viber who sent the message; it is not shown in the chat. */
+  /** Tells the Viber where the message came from; it is not shown in the chat. */
   framing: string;
-  /** The sender's session, whose checkout the turn works in. */
-  checkout: { sessionId: string; profileId: string };
-  /** The sender's running turn waits for this reply, so it does not write to the checkout meanwhile. */
-  senderWaiting: boolean;
+  /** The sender's session, whose checkout a request from another Viber works in. */
+  checkout?: { sessionId: string; profileId: string };
 }
 
 /** Explicit turns use the same foreground admission, cancellation and runner as other executions. */
@@ -186,6 +187,8 @@ export class ViberSessions {
       }
 
       const cleared = this.store.clearContext(input.session_id, input.profile_id, input.request_id);
+      // A cleared chat no longer has the task its awaited results belong to.
+      this.host.delegations.store.dropWait(input.session_id);
       this.host.changed();
       // A chat that waited for the user's recovery choice can now take queued Viber messages.
       this.host.delegations.dispatch();
@@ -447,15 +450,14 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
         ? this.host.delegations.store.checkout(input.continue_message_id)
         : undefined);
 
-    // One turn at a time writes to a checkout, except that a sender waiting for a reply lends it.
+    // One turn at a time writes to a checkout.
     if (checkout) {
       const senderKey = `viber:${checkout.sessionId}`;
       if (
         this.lentCheckouts.has(checkout.sessionId) ||
-        (!delivered?.senderWaiting &&
-          (this.host.isActive(senderKey) ||
-            this.preparing.has(senderKey) ||
-            this.operations.isQueued(senderKey)))
+        this.host.isActive(senderKey) ||
+        this.preparing.has(senderKey) ||
+        this.operations.isQueued(senderKey)
       ) {
         throw new AdeError("busy", "The sender's checkout is in use. Try again when it is free.");
       }
@@ -517,7 +519,10 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           };
 
           const userMessage =
-            !checkout && !input.continue_message_id && !/^\s*\/[\w-]+(?:\s|$)/.test(input.content);
+            !delivered &&
+            !checkout &&
+            !input.continue_message_id &&
+            !/^\s*\/[\w-]+(?:\s|$)/.test(input.content);
 
           const suggestionSignal = userMessage ? memory.suggestionSignal(input.content) : undefined;
 
@@ -562,7 +567,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                     sessionId: input.session_id,
                     profileId: input.profile_id,
                     messageId: input.request_id,
-                    readOnly: snapshot.execution.access === "read-only",
                   })),
             ];
 
@@ -790,6 +794,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       ...detail,
       user_actions: this.userActions.list(sessionId),
       queued: this.operations.isQueued(`viber:${sessionId}`),
+      waiting_for: this.host.delegations.store.waitingFor(sessionId),
       runs: this.host.db.all(
         "SELECT * FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
         sessionId,
@@ -801,11 +806,16 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     };
   };
 
+  /** Stops the running turn and any wait for other Vibers, so the chat is not resumed later. */
   cancel = async (sessionId: string, profileId: string) => {
     this.store.session(sessionId, profileId);
+    this.host.delegations.store.dropWait(sessionId);
 
     await this.operations.stopActivity(`run:viber:${sessionId}`);
 
+    // The stopped turn may have suspended itself before it ended.
+    this.host.delegations.store.dropWait(sessionId);
+    this.host.changed(sessionId);
     return this.detail(sessionId, profileId);
   };
 }

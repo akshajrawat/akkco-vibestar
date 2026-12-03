@@ -223,3 +223,41 @@ it("labels a message another Viber sent above its bubble, and only that message"
   expect(bubble("typed").textContent).toContain("Thanks.");
   expect(bubble("typed").previousElementSibling?.textContent ?? "").not.toContain("Sent by");
 });
+
+it("shows the sending Viber's avatar and bubble color instead of the generic label icon", () => {
+  render(
+    <AgentTimeline
+      runs={[]}
+      events={[]}
+      sender={(ids) =>
+        ids[0] === "reviewer"
+          ? {
+              avatar: <span data-testid="sender-avatar" />,
+              style: { "--viber-message-bg": "#123456" } as React.CSSProperties,
+            }
+          : undefined
+      }
+      messages={[
+        {
+          id: "results",
+          role: "user",
+          content: "### Reviewer · completed\n\nLooks **good**.",
+          created_at: run.started_at,
+          status: "completed",
+          sent_by: "Reviewer",
+          sent_by_ids: ["reviewer"],
+        },
+      ]}
+    />,
+  );
+
+  const bubble = document.querySelector<HTMLElement>('[data-message-id="results"]')!;
+
+  expect(
+    bubble.previousElementSibling?.querySelector('[data-testid="sender-avatar"]'),
+  ).not.toBeNull();
+
+  expect(bubble.style.getPropertyValue("--viber-message-bg")).toBe("#123456");
+  expect(bubble.querySelector("h3")?.textContent).toBe("Reviewer · completed");
+  expect(bubble.querySelector("strong")?.textContent).toBe("good");
+});

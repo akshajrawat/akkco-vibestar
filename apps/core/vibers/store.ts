@@ -515,7 +515,14 @@ export class ViberSessionStore {
       messages: this.db
         .all(
           `SELECT *,json_extract(configuration,'$.continue_message_id') AS continue_message_id,CASE WHEN timeline_kind IS NOT NULL THEN 1 END AS local_schedule,
-           (SELECT source_name FROM viber_delegations d WHERE d.target_message_id=viber_messages.id) AS sent_by
+           COALESCE(
+             (SELECT source_name FROM viber_delegations d WHERE d.target_message_id=viber_messages.id),
+             (SELECT group_concat(target_name,', ') FROM (SELECT DISTINCT target_name FROM viber_delegations d WHERE d.resume_message_id=viber_messages.id ORDER BY target_name))
+           ) AS sent_by,
+           COALESCE(
+             (SELECT json_array(source_profile_id) FROM viber_delegations d WHERE d.target_message_id=viber_messages.id),
+             NULLIF((SELECT json_group_array(target_profile_id) FROM (SELECT DISTINCT target_profile_id,target_name FROM viber_delegations d WHERE d.resume_message_id=viber_messages.id ORDER BY target_name)),'[]')
+           ) AS sent_by_ids
            FROM viber_messages WHERE session_id=? ORDER BY rowid`,
           sessionId,
         )

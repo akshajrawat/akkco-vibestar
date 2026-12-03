@@ -18,6 +18,9 @@ import { AgentTimeline } from "../chat/AgentTimeline";
 import { TypingBubble } from "../chat/TypingBubble";
 import { RunError } from "../chat/RunError";
 import { ViberModelPicker } from "./ViberModelPicker";
+import { WaitingBanner } from "./WaitingBanner";
+import { ViberProfileAvatar } from "./ViberAvatar";
+import { viberMessageStyle } from "./messageColor";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
 import { configurationError } from "../../../core/execution/providers/contracts";
@@ -31,6 +34,7 @@ type SessionDetail = ViberSessionDetail & {
 export const ViberSessionChat = (props: {
   sessionId: string;
   profile: AgentProfile;
+  profiles?: AgentProfile[];
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
@@ -40,6 +44,7 @@ export const ViberSessionChat = (props: {
 const SessionChat = ({
   sessionId,
   profile,
+  profiles = [],
   revision,
   computerSupported = false,
   settings,
@@ -47,6 +52,7 @@ const SessionChat = ({
 }: {
   sessionId: string;
   profile: AgentProfile;
+  profiles?: AgentProfile[];
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
@@ -127,6 +133,7 @@ const SessionChat = ({
   }
 
   const active = data?.messages.some((message) => message.status === "pending");
+  const waitingFor = !active && !submitted && data?.waiting_for?.length ? data.waiting_for : [];
   const provider = providers.find((provider) => provider.provider === selection.provider);
 
   const invalid = provider
@@ -312,10 +319,24 @@ const SessionChat = ({
     }
   };
 
+  /** Messages from other Vibers show their avatars and the first sender's color. */
+  const sender = (ids: string[]) => {
+    const senders = ids.flatMap((senderId) => profiles.filter(({ id }) => id === senderId));
+    return senders.length
+      ? {
+          avatar: senders.map((viber) => (
+            <ViberProfileAvatar key={viber.id} profile={viber} className="size-4 shrink-0" />
+          )),
+          style: viberMessageStyle(senders[0]),
+        }
+      : undefined;
+  };
+
   const renderTimeline = () =>
     data ? (
       <AgentTimeline
         typing
+        sender={sender}
         runs={data.runs}
         events={data.events}
         pendingLabel={
@@ -386,54 +407,58 @@ const SessionChat = ({
           </>
         }
         actions={
-          !active &&
-          !busy &&
-          !stopping &&
-          (stopped || failedResume || sessionLost) &&
-          previousTurn && (
-            <>
-              {sessionLost && (
-                <p role="alert" className="failure text-xs">
-                  Claude couldn’t save this session. Send a new message to start a fresh Claude
-                  session.
-                </p>
-              )}
-              {data?.claude_can_continue === false && (
-                <p role="status" className="text-xs text-ink-muted">
-                  This Claude session can’t be resumed. Send a new message to continue.
-                </p>
-              )}
-              {canEditOriginal && originalTurn && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    updateTaskView(id, { draft: originalTurn.content, draftContext: [] })
-                  }
-                >
-                  Edit original prompt
-                </Button>
-              )}
-              {canContinue && (!data?.claude_can_continue || selection.provider === "claude") && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    if (data?.claude_can_continue) {
-                      updateTaskView(id, {
-                        followupProvider: null,
-                        followupModel: null,
-                        followupEffort: null,
-                      });
+          !busy && waitingFor.length > 0 ? (
+            <WaitingBanner vibers={waitingFor} stopping={stopping} stop={() => void stop()} />
+          ) : (
+            !active &&
+            !busy &&
+            !stopping &&
+            (stopped || failedResume || sessionLost) &&
+            previousTurn && (
+              <>
+                {sessionLost && (
+                  <p role="alert" className="failure text-xs">
+                    Claude couldn’t save this session. Send a new message to start a fresh Claude
+                    session.
+                  </p>
+                )}
+                {data?.claude_can_continue === false && (
+                  <p role="status" className="text-xs text-ink-muted">
+                    This Claude session can’t be resumed. Send a new message to continue.
+                  </p>
+                )}
+                {canEditOriginal && originalTurn && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      updateTaskView(id, { draft: originalTurn.content, draftContext: [] })
                     }
+                  >
+                    Edit original prompt
+                  </Button>
+                )}
+                {canContinue && (!data?.claude_can_continue || selection.provider === "claude") && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      if (data?.claude_can_continue) {
+                        updateTaskView(id, {
+                          followupProvider: null,
+                          followupModel: null,
+                          followupEffort: null,
+                        });
+                      }
 
-                    void send(continueLabel, previousTurn.id);
-                  }}
-                >
-                  {continueLabel}
-                </Button>
-              )}
-            </>
+                      void send(continueLabel, previousTurn.id);
+                    }}
+                  >
+                    {continueLabel}
+                  </Button>
+                )}
+              </>
+            )
           )
         }
         composer={

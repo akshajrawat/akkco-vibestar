@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS viber_delegations(
   depth INTEGER NOT NULL CHECK(depth = 1),
   fingerprint TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed','cancelled','interrupted')),
+  awaited INTEGER NOT NULL DEFAULT 0,
+  resume_message_id TEXT,
   result TEXT,
   error TEXT,
   created_at TEXT NOT NULL,
@@ -30,11 +32,15 @@ export const delegationColumns = {
   source_name: "TEXT NOT NULL DEFAULT ''",
   target_session_id: "TEXT REFERENCES viber_sessions(id) ON DELETE SET NULL",
   target_message_id: "TEXT",
+  awaited: "INTEGER NOT NULL DEFAULT 0",
+  resume_message_id: "TEXT",
 };
 
-/** Created after the column migration, since older tables gain `target_message_id` there. */
-export const delegationTargetIndex =
-  "CREATE INDEX IF NOT EXISTS viber_delegation_target ON viber_delegations(target_message_id)";
+/** Created after the column migration, since older tables gain these columns there. */
+export const delegationIndexes = `
+CREATE INDEX IF NOT EXISTS viber_delegation_target ON viber_delegations(target_message_id);
+CREATE INDEX IF NOT EXISTS viber_delegation_resume ON viber_delegations(resume_message_id);
+`;
 
 /** The target Viber's reply from the delegated message's own run, once that message completed. */
 export const delegationReply = `(SELECT a.content FROM viber_messages u

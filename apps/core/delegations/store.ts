@@ -13,7 +13,7 @@ import {
 import { delegationReply } from "./schema";
 
 const columns =
-  "id,origin_session_id,origin_message_id,source_profile_id,source_name,target_profile_id,target_name,target_session_id,target_message_id,task,context,depth,status,result,error,created_at,updated_at";
+  "id,origin_session_id,origin_message_id,source_profile_id,source_name,target_profile_id,target_name,target_session_id,target_message_id,task,context,depth,status,awaited,resume_message_id,result,error,created_at,updated_at";
 
 const active = "status IN ('queued','running')";
 
@@ -65,6 +65,67 @@ export class DelegationStore {
   queued = () =>
     this.db.all<ViberDelegation>(
       `SELECT ${columns} FROM viber_delegations WHERE status='queued' ORDER BY created_at,rowid`,
+    );
+
+  /** This chat's own delegations; any ID it did not request is rejected. */
+  owned = (sessionId: string, ids: string[]) => {
+    const records = this.db.all<ViberDelegation>(
+      `SELECT ${columns} FROM viber_delegations WHERE origin_session_id=? AND id IN (SELECT value FROM json_each(?)) ORDER BY created_at,rowid`,
+      sessionId,
+      JSON.stringify(ids),
+    );
+
+    if (records.length !== ids.length) {
+      throw new AdeError(
+        "not_found",
+        "Use delegation IDs that delegate_to_viber returned in this chat.",
+      );
+    }
+
+    return records;
+  };
+
+  /** Suspends the sender until these delegations finish; a result already delivered is not sent again. */
+  await = (sessionId: string, ids: string[]) =>
+    this.db.run(
+      "UPDATE viber_delegations SET awaited=1,updated_at=? WHERE origin_session_id=? AND id IN (SELECT value FROM json_each(?)) AND resume_message_id IS NULL",
+      now(),
+      sessionId,
+      JSON.stringify(ids),
+    );
+
+  /** The sender no longer waits, so it is not resumed automatically. */
+  dropWait = (sessionId: string) =>
+    this.db.run(
+      "UPDATE viber_delegations SET awaited=0 WHERE origin_session_id=? AND awaited=1 AND resume_message_id IS NULL",
+      sessionId,
+    ).changes > 0;
+
+  /** Names of the Vibers a suspended chat is waiting for. */
+  waitingFor = (sessionId: string) =>
+    this.db
+      .all<{ target_name: string }>(
+        "SELECT DISTINCT target_name FROM viber_delegations WHERE origin_session_id=? AND awaited=1 AND resume_message_id IS NULL ORDER BY target_name",
+        sessionId,
+      )
+      .map(({ target_name }) => target_name);
+
+  /** Awaited delegations of suspended chats whose every awaited delegation finished, oldest first. */
+  resumable = () =>
+    this.db.all<ViberDelegation>(
+      `SELECT ${columns} FROM viber_delegations d
+       WHERE awaited=1 AND resume_message_id IS NULL AND NOT EXISTS (
+         SELECT 1 FROM viber_delegations w
+         WHERE w.origin_session_id=d.origin_session_id AND w.awaited=1 AND w.resume_message_id IS NULL AND w.${active}
+       )
+       ORDER BY updated_at,rowid`,
+    );
+
+  markResumed = (ids: string[], messageId: string) =>
+    this.db.run(
+      "UPDATE viber_delegations SET resume_message_id=? WHERE id IN (SELECT value FROM json_each(?)) AND resume_message_id IS NULL",
+      messageId,
+      JSON.stringify(ids),
     );
 
   /** The sender's checkout for a delivered message, or for a continuation of one. */

@@ -246,7 +246,10 @@ describe("openCodeAcpConversation", () => {
     },
   );
 
-  it("maps a confirmed missing session to thread_resume_rejected", () => {
+  it.each([
+    "Invalid params: session not found: missing-session",
+    "Invalid params: session missing-session does not belong to cwd: /other/checkout",
+  ])("maps a saved session OpenCode cannot resume to thread_resume_rejected: %s", (message) => {
     const invocation = openCodeAcpConversation({
       ...baseRequest,
       conversation: { threadId: "missing-session", confirmResume: true },
@@ -264,7 +267,7 @@ describe("openCodeAcpConversation", () => {
       id: 2,
       error: {
         code: -32602,
-        message: "Invalid params: session not found: missing-session",
+        message,
         data: { sessionId: "missing-session" },
       },
     });

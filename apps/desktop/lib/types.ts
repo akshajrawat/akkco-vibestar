@@ -69,6 +69,7 @@ export interface Message {
   error?: string | null;
   /** Name of the Viber that sent this message on the user's behalf. */
   sent_by?: string;
+  sent_by_ids?: string[];
 }
 
 export type { CoreEvent } from "../../core/domain";
