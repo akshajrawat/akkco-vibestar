@@ -24,6 +24,14 @@ import { providerTraits } from "../providers/registry";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
 
+/** A message another Viber sends on the user's behalf, run as an ordinary turn of this chat. */
+export interface DeliveredMessage {
+  /** Tells the receiving Viber who sent the message; it is not shown in the chat. */
+  framing: string;
+  /** The sender's session, whose checkout the turn works in. */
+  checkout: { sessionId: string; profileId: string };
+}
+
 /** Explicit turns use the same foreground admission, cancellation and runner as other executions. */
 export class ViberSessions {
   readonly store: ViberSessionStore;
@@ -175,7 +183,13 @@ export class ViberSessions {
       return cleared;
     }
 
-    return this.sendTurn(input);
+    return this.sendTurn(input).message;
+  };
+
+  deliver = (raw: z.input<typeof ViberSessionSendSchema>, delivered: DeliveredMessage) => {
+    const input = ViberSessionSendSchema.parse(raw);
+    this.host.assertAvailable();
+    return this.sendTurn(input, delivered);
   };
 
   takeUserAction = (sessionId: string, profileId: string, actionId: string) => {
@@ -396,7 +410,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     );
   };
 
-  private sendTurn = (input: SendRequest) => {
+  private sendTurn = (input: SendRequest, delivered?: DeliveredMessage) => {
     const key = `viber:${input.session_id}`;
     if (this.preparing.has(key) || this.operations.isQueued(key)) {
       throw new AdeError("busy", "This Viber is already preparing or handling a queued message.");
@@ -411,7 +425,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       throw new AdeError("busy", "A user is signing in on Shared Computer.");
     }
 
-    const snapshot = this.store.capture(input);
+    const snapshot = this.store.capture(input, delivered?.framing);
     const allowed = () => this.host.db.settings().allow_viber_communication;
 
     const resource = shareWorkspace
@@ -437,7 +451,15 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       this.state.repositoryController.signal,
       async (signal) => {
         try {
-          const workspace = await this.prepareWorkspace(input.session_id, input.profile_id, signal);
+          if (delivered) {
+            this.store.activeSession(delivered.checkout.sessionId, delivered.checkout.profileId);
+          }
+
+          const workspace = await this.prepareWorkspace(
+            delivered?.checkout.sessionId ?? input.session_id,
+            delivered?.checkout.profileId ?? input.profile_id,
+            signal,
+          );
 
           const memory = this.host.memory;
 
@@ -450,7 +472,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           };
 
           const userMessage =
-            !input.continue_message_id && !/^\s*\/[\w-]+(?:\s|$)/.test(input.content);
+            !delivered && !input.continue_message_id && !/^\s*\/[\w-]+(?:\s|$)/.test(input.content);
 
           const suggestionSignal = userMessage ? memory.suggestionSignal(input.content) : undefined;
 
@@ -471,7 +493,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
             const evidence = scheduleEvidenceTools(
               this.host,
-              this.store.workspace(input.session_id),
+              this.store.workspace(delivered?.checkout.sessionId ?? input.session_id),
             );
 
             const tools = [
@@ -488,11 +510,14 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   assertScheduleEvidence(instructions, browser?.verified, evidence.files),
                 providerTraits(snapshot.execution.provider).schedules,
               ),
-              ...delegationTools(this.host.delegations, {
-                sessionId: input.session_id,
-                profileId: input.profile_id,
-                messageId: input.request_id,
-              }),
+              // A delivered message cannot be passed on, so delegation stays one level deep.
+              ...(delivered
+                ? []
+                : delegationTools(this.host.delegations, {
+                    sessionId: input.session_id,
+                    profileId: input.profile_id,
+                    messageId: input.request_id,
+                  })),
             ];
 
             if (browser) {
@@ -526,7 +551,11 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   systemInstructions,
                   conversation: snapshot.conversation,
                   originalPrompt: snapshot.originalPrompt,
-                  viberSession: { sessionId: input.session_id, messageId: input.request_id },
+                  viberSession: {
+                    sessionId: input.session_id,
+                    messageId: input.request_id,
+                    checkoutSessionId: delivered?.checkout.sessionId,
+                  },
                   memory: {
                     service: memory,
                     scope,
@@ -585,7 +614,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     );
 
     // A failed admission must finish the captured message even if no turn started.
-    void completed.catch((error) => {
+    const done = completed.then(undefined, (error: unknown) => {
       const status = this.state.closed
         ? "interrupted"
         : error instanceof AdeError && error.kind === "cancelled"
@@ -603,7 +632,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     });
 
     this.host.changed();
-    return this.store.previous(input)!;
+    return { message: this.store.previous(input)!, done };
   };
 
   detail = (sessionId: string, profileId: string) => {
@@ -613,7 +642,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       ...detail,
       user_actions: this.userActions.list(sessionId),
       queued: this.operations.isQueued(`viber:${sessionId}`),
-      delegations: this.host.delegations.store.list(sessionId),
       runs: this.host.db.all(
         "SELECT * FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
         sessionId,

@@ -189,3 +189,35 @@ it("keeps partial reply text visible when a typing turn stops during a tool call
   expect(screen.getByText("Partial answer")).toBeTruthy();
   expect(screen.queryByText("npm test")).toBeNull();
 });
+
+it("labels a message another Viber sent above its bubble, and only that message", () => {
+  render(
+    <AgentTimeline
+      runs={[]}
+      events={[]}
+      messages={[
+        {
+          id: "delegated",
+          role: "user",
+          content: "Review the release notes.",
+          created_at: run.started_at,
+          status: "completed",
+          sent_by: "Bot tester 1",
+        },
+        {
+          id: "typed",
+          role: "user",
+          content: "Thanks.",
+          created_at: "2026-11-17T12:00:05.000Z",
+          status: "completed",
+        },
+      ]}
+    />,
+  );
+
+  expect(screen.getAllByText(/^Sent by/).map(({ textContent }) => textContent)).toEqual([
+    "Sent by Bot tester 1",
+  ]);
+
+  expect(screen.getByText("Review the release notes.")).toBeTruthy();
+});

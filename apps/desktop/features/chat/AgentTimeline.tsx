@@ -1,5 +1,13 @@
 import { useMemo } from "react";
-import { FileSearch, FilePenLine, TerminalSquare, FlaskConical, Brain, Copy } from "lucide-react";
+import {
+  FileSearch,
+  FilePenLine,
+  TerminalSquare,
+  FlaskConical,
+  Brain,
+  Copy,
+  Bot,
+} from "lucide-react";
 import type { AgentEvent, Run, Message } from "../../lib/types";
 import { agentEntries, toolState } from "./output/activity";
 import { AgentResponse } from "./AgentResponse";
@@ -262,6 +270,12 @@ export const AgentTimeline = ({
       key: message.id,
       content: (
         <>
+          {message.role === "user" && message.sent_by && (
+            <small className="mt-5 mb-1 flex items-center justify-end gap-1 pr-3 text-[12px] text-ink-muted">
+              <Bot size={12} aria-hidden />
+              Sent by {message.sent_by}
+            </small>
+          )}
           {failed && (
             <small className="mb-1 block pr-3 text-right font-medium text-accent-red">Failed</small>
           )}
@@ -269,7 +283,7 @@ export const AgentTimeline = ({
             className={
               message.role === "assistant"
                 ? "saved-assistant-message"
-                : `user-message relative mb-3 ml-auto px-[13px] py-[9px] ${failed ? "mt-0" : "mt-5"}`
+                : `user-message relative mb-3 ml-auto px-[13px] py-[9px] ${failed || message.sent_by ? "mt-0" : "mt-5"}`
             }
             data-message-id={message.id}
           >

@@ -70,6 +70,7 @@ export class Engine extends EventEmitter {
       return await this.scheduling.withStorageMaintenance(operation, drainingSignal);
     } finally {
       this.schedules.wake();
+      this.delegations.dispatch();
     }
   };
 
@@ -154,7 +155,6 @@ export class Engine extends EventEmitter {
 
     this.delegations = new ViberDelegations(
       this,
-      this.runner,
       this.scheduling,
       this.state.repositoryController.signal,
     );
@@ -224,11 +224,8 @@ export class Engine extends EventEmitter {
         console.error(`Could not finish removing a team workspace: ${String(error)}`);
       });
 
-      await engine.delegations.finishRemovals().catch((error: unknown) => {
-        console.error(`Could not finish removing a delegated task workspace: ${String(error)}`);
-      });
-
       engine.schedules.start();
+      engine.delegations.dispatch();
       return engine;
     } catch (error) {
       database?.close();

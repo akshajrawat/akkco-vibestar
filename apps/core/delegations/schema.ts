@@ -4,18 +4,18 @@ CREATE TABLE IF NOT EXISTS viber_delegations(
   origin_session_id TEXT NOT NULL REFERENCES viber_sessions(id) ON DELETE CASCADE,
   origin_message_id TEXT NOT NULL,
   source_profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
+  source_name TEXT NOT NULL DEFAULT '',
   target_profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
   target_name TEXT NOT NULL,
+  target_session_id TEXT REFERENCES viber_sessions(id) ON DELETE SET NULL,
+  target_message_id TEXT,
   task TEXT NOT NULL,
   context TEXT NOT NULL,
-  inputs TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(inputs)),
   depth INTEGER NOT NULL CHECK(depth = 1),
   fingerprint TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed','cancelled','interrupted')),
-  run_id TEXT UNIQUE REFERENCES utility_runs(id) ON DELETE SET NULL,
   result TEXT,
   error TEXT,
-  workspace TEXT CHECK(workspace IS NULL OR json_valid(workspace)),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   CHECK(source_profile_id <> target_profile_id),
@@ -24,3 +24,16 @@ CREATE TABLE IF NOT EXISTS viber_delegations(
 
 CREATE INDEX IF NOT EXISTS viber_delegation_origin ON viber_delegations(origin_session_id,created_at);
 `;
+
+/** Columns added after the first delegation schema, which ran delegated tasks outside any chat. */
+export const delegationColumns = {
+  source_name: "TEXT NOT NULL DEFAULT ''",
+  target_session_id: "TEXT REFERENCES viber_sessions(id) ON DELETE SET NULL",
+  target_message_id: "TEXT",
+};
+
+/** The target Viber's reply to the delegated message, once that message completed. */
+export const delegationReply = `(SELECT a.content FROM viber_messages u
+  JOIN viber_messages a ON a.session_id=u.session_id AND a.role='assistant' AND a.rowid>u.rowid
+  WHERE u.id=viber_delegations.target_message_id AND u.status='completed'
+  ORDER BY a.rowid LIMIT 1)`;

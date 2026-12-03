@@ -179,6 +179,8 @@ export const ViberMessageSchema = z.object({
     z.literal(true).optional(),
   ),
   continue_message_id: z.preprocess((value) => value ?? undefined, identity.optional()),
+  /** Name of the Viber that sent this message on the user's behalf. */
+  sent_by: z.preprocess((value) => value ?? undefined, z.string().optional()),
 });
 
 export type ViberSession = z.infer<typeof ViberSessionSchema>;

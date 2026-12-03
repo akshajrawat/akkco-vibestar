@@ -17,7 +17,7 @@ import { ConversationOutputSchema } from "../execution/contracts";
 import { redact } from "../execution/runtime/process";
 import { teamAssignments } from "../teams/context";
 import { teamSchema } from "../teams/schema";
-import { delegationSchema } from "../delegations/schema";
+import { delegationColumns, delegationReply, delegationSchema } from "../delegations/schema";
 import { delegationResultLength } from "../delegations/contracts";
 import { PersistedRecords } from "./records";
 import { RepositoryRecordSchema, sqliteFilePaths } from "./contracts";
@@ -430,6 +430,18 @@ export class Database {
       this.transaction(() => {
         this.connection.exec(teamSchema);
         this.connection.exec(delegationSchema);
+        for (const [column, definition] of Object.entries(delegationColumns)) {
+          if (
+            !this.connection
+              .prepare("SELECT 1 FROM pragma_table_info('viber_delegations') WHERE name=?")
+              .get(column)
+          ) {
+            this.connection.exec(
+              `ALTER TABLE viber_delegations ADD COLUMN ${column} ${definition}`,
+            );
+          }
+        }
+
         if (
           !this.connection
             .prepare("SELECT 1 FROM pragma_table_info('viber_teams') WHERE name='logo'")
@@ -715,28 +727,22 @@ export class Database {
         "UPDATE viber_team_messages SET status='interrupted',error='Execution core stopped. Send a new message to continue.' WHERE status IN ('running','queued')",
       );
 
-      // A delegated run that finished before the core stopped keeps its result.
-      for (const delegation of this.all<{ id: string; output: string }>(
-        `SELECT d.id,r.output FROM viber_delegations d JOIN utility_runs r ON r.id=d.run_id
-         WHERE d.status IN ('running','queued') AND r.status='completed' AND r.output IS NOT NULL`,
-      )) {
-        let summary: string;
-        try {
-          summary = ConversationOutputSchema.parse(JSON.parse(delegation.output)).summary;
-        } catch {
-          continue;
-        }
-
-        this.run(
-          "UPDATE viber_delegations SET status='completed',result=?,error=NULL,updated_at=? WHERE id=?",
-          redact(summary).slice(0, delegationResultLength),
-          now(),
-          delegation.id,
-        );
-      }
-
+      // A queued message already posted to its target counts as delivered, so it is never sent twice.
       this.run(
-        "UPDATE viber_delegations SET status='interrupted',error='Execution core stopped. The delegated task was not repeated.',updated_at=? WHERE status IN ('running','queued')",
+        "UPDATE viber_delegations SET status='running' WHERE status='queued' AND target_message_id IN (SELECT id FROM viber_messages)",
+      );
+
+      // A delivered message answered before the core stopped keeps its reply as the result.
+      this.run(
+        `UPDATE viber_delegations SET status='completed',result=substr(${delegationReply},1,?),error=NULL,updated_at=?
+         WHERE status='running' AND ${delegationReply} IS NOT NULL`,
+        delegationResultLength,
+        now(),
+      );
+
+      // Queued messages stay queued and are sent once their target is free.
+      this.run(
+        "UPDATE viber_delegations SET status='interrupted',error='Execution core stopped. The delegated message was not repeated.',updated_at=? WHERE status='running'",
         now(),
       );
 

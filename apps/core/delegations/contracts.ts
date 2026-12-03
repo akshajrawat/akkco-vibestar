@@ -1,16 +1,12 @@
 import { z } from "zod";
 
-/** Delegated tasks may not delegate again, so every delegation is one level deep. */
+/** Delegated messages may not be passed on, so every delegation is one level deep. */
 export const delegationDepth = 1;
 
-/** Fan-out cap for a single parent turn, counting every distinct delegation it requested. */
+/** Fan-out cap for a single sending turn, counting every distinct delegation it requested. */
 export const delegationsPerTurn = 3;
 
-export const delegationArtifactLimit = 5;
-
-export const delegationArtifactBytes = 1_000_000;
-
-/** Bounded so a parent's tool call finishes before provider MCP clients give up on it. */
+/** Bounded so the sender's tool call finishes before provider MCP clients give up on it. */
 export const delegationTimeoutSecs = 1500;
 
 export const delegationResultLength = 16_000;
@@ -28,27 +24,6 @@ export const DelegateInput = z.strictObject({
     .max(16_000)
     .default("")
     .describe("Only the minimum context the other Viber needs. Never include secrets."),
-  artifacts: z
-    .array(
-      z
-        .string()
-        .min(1)
-        .max(1000)
-        .transform((path) => path.replace(/^(?:\.\/)+/, "")),
-    )
-    .max(delegationArtifactLimit)
-    .refine(
-      (paths) =>
-        paths.every(
-          (path, index) =>
-            paths.indexOf(path) === index && !paths.some((other) => other.startsWith(`${path}/`)),
-        ),
-      "List each file once, and never a file together with a path inside it.",
-    )
-    .default([])
-    .describe(
-      "Workspace-relative files the user approved sharing. They are copied into the other Viber's inputs folder.",
-    ),
 });
 
 export type DelegateRequest = z.output<typeof DelegateInput>;
@@ -61,13 +36,15 @@ export interface ViberDelegation {
   origin_session_id: string;
   origin_message_id: string;
   source_profile_id: string;
+  source_name: string;
   target_profile_id: string;
   target_name: string;
+  target_session_id: string | null;
+  target_message_id: string | null;
   task: string;
-  inputs: string[];
+  context: string;
   depth: number;
   status: DelegationStatus;
-  run_id: string | null;
   result: string | null;
   error: string | null;
   created_at: string;
