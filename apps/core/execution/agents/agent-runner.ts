@@ -309,7 +309,7 @@ export class AgentRunner {
     const provider = this.providers(0, execution.provider);
     const config = execution;
 
-    if (options.background && !provider.traits.schedules) {
+    if ((options.background || delegated) && !provider.traits.schedules) {
       throw new AdeError(
         "provider_unavailable",
         `${provider.label} detached runs are blocked until its provider state can be isolated from foreground conversations.`,

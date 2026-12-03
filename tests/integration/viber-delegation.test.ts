@@ -403,6 +403,37 @@ it("rejects busy targets and cycles instead of choosing another Viber", async ()
   expect(provider.children).toHaveLength(1);
 });
 
+it("excludes and rejects Vibers whose provider shares credentials with chat history", async () => {
+  const row = engine.db.all<{ data: string }>(
+    "SELECT data FROM agent_profile_revisions WHERE profile_id=? AND revision=1",
+    third,
+  )[0];
+
+  const profile = JSON.parse(row.data);
+  profile.execution = { ...profile.execution, provider: "opencode", model: "" };
+
+  engine.db.run(
+    "UPDATE agent_profile_revisions SET data=? WHERE profile_id=? AND revision=1",
+    JSON.stringify(profile),
+    third,
+  );
+
+  provider.script = [call("list_vibers"), delegate({ viber_id: third })];
+  await settled(send("Ask the Planner."));
+
+  const [roster, rejected] = results();
+  expect(roster.result!.vibers).toEqual([expect.objectContaining({ id: target })]);
+
+  expect(rejected).toEqual({
+    ok: false,
+    error:
+      "Planner uses a provider that cannot keep a delegated task apart from its private chats.",
+  });
+
+  expect(provider.children).toEqual([]);
+  expect(delegationRows()).toEqual([]);
+});
+
 it("caps delegation fan-out for a single parent turn", async () => {
   provider.script = ["One", "Two", "Three", "Four"].map((task) => delegate({ task }));
   await settled(send("Ask the Reviewer four times."));

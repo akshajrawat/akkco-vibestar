@@ -8,6 +8,7 @@ import type { Engine } from "../execution/engine";
 import type { AgentRunner } from "../execution/agents/agent-runner";
 import type { EngineScheduling } from "../execution/engine/scheduling";
 import { ConversationOutputSchema } from "../execution/contracts";
+import { providerTraits } from "../execution/providers/registry";
 import { prepareManagedWorkspace, removeManagedWorkspace } from "../workspace/managed";
 import { workspaceEntry } from "../workspace/paths";
 import { teamHandles } from "../teams/context";
@@ -31,6 +32,9 @@ const executionKey = (profileId: string) => `delegation:${profileId}`;
 
 const denied = (path: string, reason: string) =>
   new AdeError("artifact_denied", `Cannot share ${JSON.stringify(path)}: ${reason}`);
+
+// Providers whose credentials share a store with their chat history cannot run isolated tasks.
+const isolatable = (profile: AgentProfile) => providerTraits(profile.execution.provider).schedules;
 
 // Hidden entries hold Git data, environment files and credential stores; key files hold secrets.
 const privatePath = (path: string) =>
@@ -95,14 +99,16 @@ export class ViberDelegations {
 
   /** Lists other Vibers with their user-written descriptions only, never their chats or memory. */
   roster = (sourceId: string) =>
-    teamHandles(this.profiles.listProfiles().filter(({ id }) => id !== sourceId)).map(
-      ({ id, handle, description }) => ({
-        id,
-        name: handle,
-        description,
-        availability: this.busy(id) ? ("busy" as const) : ("available" as const),
-      }),
-    );
+    teamHandles(
+      this.profiles
+        .listProfiles()
+        .filter((profile) => profile.id !== sourceId && isolatable(profile)),
+    ).map(({ id, handle, description }) => ({
+      id,
+      name: handle,
+      description,
+      availability: this.busy(id) ? ("busy" as const) : ("available" as const),
+    }));
 
   private target = (sourceId: string, targetId: string) => {
     if (targetId === sourceId) {
@@ -114,6 +120,13 @@ export class ViberDelegations {
       throw new AdeError(
         "invalid_target",
         "That Viber is not available for delegation. Use an ID from list_vibers.",
+      );
+    }
+
+    if (!isolatable(target)) {
+      throw new AdeError(
+        "invalid_target",
+        `${target.name} uses a provider that cannot keep a delegated task apart from its private chats.`,
       );
     }
 
@@ -146,19 +159,24 @@ export class ViberDelegations {
         throw denied(raw, "use an existing regular file up to 1 MB.");
       }
 
-      const handle = await open(entry.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const handle = await open(
+        entry.path,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+
       try {
         const opened = await handle.stat();
         if (opened.dev !== entry.metadata.dev || opened.ino !== entry.metadata.ino) {
           throw denied(raw, "the file changed while it was being shared.");
         }
 
-        const content = await handle.readFile();
-        if (content.length > delegationArtifactBytes) {
+        const buffer = Buffer.alloc(delegationArtifactBytes + 1);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        if (bytesRead > delegationArtifactBytes) {
           throw denied(raw, "use an existing regular file up to 1 MB.");
         }
 
-        artifacts.push({ path, content });
+        artifacts.push({ path, content: buffer.subarray(0, bytesRead) });
       } finally {
         await handle.close();
       }

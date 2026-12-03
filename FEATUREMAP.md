@@ -319,9 +319,9 @@ sequenceDiagram
 
     User->>Chat: Ask the Viber to involve another Viber
     Chat->>Core: list_vibers
-    Core-->>Chat: Stable ID, name, description, availability · no chats or memory
+    Core-->>Chat: Stable ID, name, description, availability · no chats or memory · no OpenCode Vibers
     Chat->>Core: delegate_to_viber · task, minimal context, approved workspace files
-    alt Self, unknown Viber, hidden or key file, link or outside path
+    alt Self, unknown or OpenCode Viber, hidden or key file, link or outside path
         Core-->>Chat: Rejected · nothing dispatched
     else Busy target, cycle, more than 3 per turn or no free slot
         Core-->>Chat: Rejected · no other Viber chosen
