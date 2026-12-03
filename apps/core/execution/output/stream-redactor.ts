@@ -150,7 +150,7 @@ export class StreamRedactor {
       }
 
       this.mode = "plain";
-      if (value === ";") {
+      if (value === ";" || value === "=") {
         this.cookieHeader = true;
         this.mode = "value";
         return;
@@ -204,6 +204,14 @@ export class StreamRedactor {
             this.continuation = [];
           }
 
+          return;
+        }
+
+        if (this.quote && cookie) {
+          // A quoted cookie name can be followed by its equals sign.
+          this.quote = "";
+          this.mode = "cookieGap";
+          this.output += raw;
           return;
         }
 
