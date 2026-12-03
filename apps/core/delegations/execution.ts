@@ -59,7 +59,8 @@ export class ViberDelegations {
     const chat = this.chat(profileId);
     const chatKey = chat && `viber:${chat}`;
     return (
-      this.store.delivered(profileId) ||
+      // A turn whose outcome could not be recorded no longer blocks its target; restart settles it.
+      this.store.running(profileId).some(({ id }) => this.pending.has(id)) ||
       this.host.db.all(
         "SELECT 1 FROM viber_team_messages WHERE profile_id=? AND status IN ('queued','running')",
         profileId,

@@ -46,7 +46,7 @@ class DelegationProvider extends CodexProvider {
 
   script: Step[] = [];
 
-  child: "success" | "fail" | "wait" | "hold" | "nested" | "evidence" = "success";
+  child: "success" | "fail" | "wait" | "hold" | "nested" | "evidence" | "long" = "success";
 
   invocation = (request: AgentRunRequest) => {
     const prelude = `
@@ -75,6 +75,7 @@ class DelegationProvider extends CodexProvider {
       ? {
           wait: "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);",
           fail: "log({ type: 'turn.failed', error: { message: 'Child provider rejected the task.' } }); process.exitCode = 1;",
+          long: `reply("\\u{1F600}".repeat(9000));`,
           hold: `const until = () => fs.existsSync("release") ? reply("Child held.") : setTimeout(until, 20);
                  process.on('SIGTERM', () => process.exit(0));
                  until();`,
@@ -763,7 +764,8 @@ it("starts and finishes storage maintenance even when queued messages cannot be 
   expect(provider.children).toHaveLength(1);
 });
 
-it("keeps completed, failed and cancelled outcomes across a restart without sending again", async () => {
+it("keeps completed, failed, cancelled and interrupted outcomes across a restart without sending again", async () => {
+  provider.child = "long";
   provider.script = [delegate()];
   await settled(send("Ask the Reviewer."));
   const [completed] = delegationRows();
@@ -809,13 +811,15 @@ it("keeps completed, failed and cancelled outcomes across a restart without send
 
   const failed = ended("failed", "Provider rejected the task.");
   const cancelled = ended("cancelled", null);
+  const interrupted = ended("interrupted", "Provider process exited.");
 
   await engine.close();
   await open();
 
+  // The reply is cut to the same length as when the turn finishes live.
   expect(engine.delegations.store.get(completed.id)).toMatchObject({
     status: "completed",
-    result: "Child result. ",
+    result: "\u{1F600}".repeat(8000),
     error: null,
   });
 
@@ -829,11 +833,17 @@ it("keeps completed, failed and cancelled outcomes across a restart without send
     error: "The delegated message did not finish.",
   });
 
+  expect(engine.delegations.store.get(interrupted)).toMatchObject({
+    status: "interrupted",
+    error: "Provider process exited.",
+  });
+
   expect(provider.children).toHaveLength(1);
 
-  expect(transcript(session).slice(-2)).toEqual([
+  expect(transcript(session).slice(-3)).toEqual([
     checkoutWarning("failed"),
     checkoutWarning("was stopped"),
+    checkoutWarning("was interrupted"),
   ]);
 });
 

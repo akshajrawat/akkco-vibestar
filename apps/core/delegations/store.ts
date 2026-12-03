@@ -54,12 +54,12 @@ export class DelegationStore {
       messageId,
     )[0].count;
 
-  /** A delivered message the target is still answering. */
-  delivered = (profileId: string) =>
-    this.db.all(
-      "SELECT 1 FROM viber_delegations WHERE target_profile_id=? AND status='running'",
+  /** Delivered messages each target is still answering. */
+  running = (profileId: string) =>
+    this.db.all<{ id: string }>(
+      "SELECT id FROM viber_delegations WHERE target_profile_id=? AND status='running'",
       profileId,
-    ).length > 0;
+    );
 
   /** Messages waiting for their target, oldest first. */
   queued = () =>
@@ -230,38 +230,34 @@ export class DelegationStore {
    */
   recover = () =>
     this.db.transaction(() => {
-      const timestamp = now();
-
       this.db.run(
         "UPDATE viber_delegations SET status='running' WHERE status='queued' AND target_message_id IN (SELECT id FROM viber_messages)",
       );
 
-      const posted = this.db.all<{ id: string }>(
+      const posted = this.db.all<{ id: string; ended: number }>(
+        `SELECT viber_delegations.id,
+           m.status IN ('failed','cancelled','interrupted') OR ${delegationReply} IS NOT NULL AS ended
+         FROM viber_delegations JOIN viber_messages m ON m.id=viber_delegations.target_message_id
+         WHERE viber_delegations.status='running'`,
+      );
+
+      // A recorded outcome is kept exactly as the live path records it.
+      for (const { id, ended } of posted) {
+        if (ended) {
+          this.finish(id);
+        }
+      }
+
+      const unanswered = this.db.all<{ id: string }>(
         "SELECT id FROM viber_delegations WHERE status='running'",
       );
 
       this.db.run(
-        `UPDATE viber_delegations SET status='completed',result=substr(${delegationReply},1,?),error=NULL,updated_at=?
-         WHERE status='running' AND ${delegationReply} IS NOT NULL`,
-        delegationResultLength,
-        timestamp,
-      );
-
-      this.db.run(
-        `UPDATE viber_delegations
-         SET status=m.status,error=substr(coalesce(m.error,'The delegated message did not finish.'),1,4000),updated_at=?
-         FROM viber_messages m
-         WHERE m.id=viber_delegations.target_message_id AND viber_delegations.status='running'
-           AND m.status IN ('failed','cancelled')`,
-        timestamp,
-      );
-
-      this.db.run(
         "UPDATE viber_delegations SET status='interrupted',error='Execution core stopped. The delegated message was not repeated.',updated_at=? WHERE status='running'",
-        timestamp,
+        now(),
       );
 
-      for (const { id } of posted) {
+      for (const { id } of unanswered) {
         this.warnSender(id);
       }
     });
