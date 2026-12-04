@@ -10,7 +10,7 @@ import { useProviders } from "../../hooks/useWorkspace";
 import { Select } from "../../components/ui/Select";
 import { ProviderIcon } from "../../components/ui/ProviderIcon";
 
-const providerNames = {
+export const providerNames = {
   codex: "Codex",
   antigravity: "Antigravity",
   opencode: "OpenCode",
@@ -28,7 +28,7 @@ const effortNames: Record<string, string> = {
   ultra: "Ultra",
 };
 
-const modelName = (name: string) =>
+export const modelName = (name: string) =>
   name
     .replace(/^GPT-/i, "")
     .replaceAll("-", " ")

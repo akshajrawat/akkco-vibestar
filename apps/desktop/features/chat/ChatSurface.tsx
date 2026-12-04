@@ -7,7 +7,6 @@ import { Button } from "../../components/ui/button";
 interface ChatSurfaceProps {
   id: string;
   conversation: React.ReactNode;
-  actions?: React.ReactNode;
   composer: React.ReactNode;
   revision: string | number;
   empty?: boolean;
@@ -21,7 +20,6 @@ export const ChatSurface = (props: ChatSurfaceProps) => (
 const ConversationSurface = ({
   id,
   conversation,
-  actions,
   composer,
   revision,
   empty = false,
@@ -205,11 +203,6 @@ const ConversationSurface = ({
         </Button>
       )}
       <div className="composer-lane shrink-0" ref={composerLane}>
-        {actions && (
-          <div className="px-[var(--chat-gutter)] py-0">
-            <div className="chat-actions-content max-w-[var(--chat-reading-width)]">{actions}</div>
-          </div>
-        )}
         {composer}
       </div>
     </div>

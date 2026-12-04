@@ -17,10 +17,13 @@ sequenceDiagram
     Note over Chat: A live turn shows three bouncing dots<br/>Click to expand its activity, click again or outside to close
     Note over Chat: A streamed reply stays outside the typing bubble when an empty thought arrives
     Note over Chat: A finished turn keeps only the permanent reply
-    User->>Chat: Switch to Antigravity and send
+    User->>Chat: Select an Antigravity model
+    Chat-->>User: Context handoff pending · Codex model → Antigravity model
+    User->>Chat: Send
+    Note over Chat: Select intact saved history by priority and show it in chronological order
     Chat->>AGY: Negotiate ACP v1 initialize and create session
     AGY-->>Chat: Return session ID, set scoped mode and config
-    Chat->>AGY: Dispatch prompt
+    Chat->>AGY: Dispatch budgeted history and the current instruction
     AGY-->>Chat: Stream message and tool call updates
     User->>Chat: Switch to OpenCode and send
     Chat->>OC: Negotiate ACP v1 initialize and create session
@@ -34,7 +37,13 @@ sequenceDiagram
     Note over Chat,OC: The session stays in the private workspace<br/>Shared Computer files are attached only when shared
     Note over Chat,OC: Creating or converting a schedule to an OpenCode instruction is blocked
     User->>Chat: Switch back to Codex and send
-    Chat->>Codex: Resume thread with Antigravity exchange and new message
+    Chat->>Codex: Resume saved thread with unseen exchanges and the new instruction
+    opt User asks about a previous message or Continue
+        Codex->>Chat: Call read_conversation_history
+        Chat-->>Codex: List saved items and the latest Continue's linked message ID
+        Codex->>Chat: Read an item by ID
+        Chat-->>Codex: Return chunks of saved text, including messages before /clear
+    end
     Codex-->>Chat: Reply
     User->>Chat: Continue an OpenCode thread after restart
     alt OpenCode supports session resume
@@ -62,7 +71,7 @@ sequenceDiagram
             Chat->>Print: Dispatch new prompt
             Print-->>Chat: Stream reply
         else Print mode cannot confirm the ID
-            Chat-->>User: Show failure and keep the saved thread
+            Chat->>AGY: Start a fresh session and restore saved context
         end
     end
     User->>Chat: Choose another model or effort and send
@@ -89,7 +98,7 @@ sequenceDiagram
     else Codex
         Chat->>Codex: Start turn with selected model and effort
         User->>Chat: Stop response
-        Chat->>Codex: Interrupt process
+        Chat->>Codex: Send turn/interrupt or interrupt process during setup
     else OpenCode
         Chat->>OC: Dispatch prompt
         User->>Chat: Stop response
@@ -101,45 +110,25 @@ sequenceDiagram
             Chat->>OC: Interrupt process without an acknowledgment
         end
     end
-    Chat-->>User: Show Continue where you left off
-    opt User selects another provider for the stopped turn
-        alt Target is Codex
-            opt Saved Codex target exists
-                Chat->>Codex: Resume the saved target
-            end
-            alt Saved target is confirmed
-                Chat->>Codex: Append unseen redacted history without a turn
-            else Saved target is absent or confirmed missing
-                Chat->>Codex: Start a fresh target and append redacted history without a turn
-            end
-            Codex-->>Chat: Confirm the prepared thread
-        else Target is Antigravity
-            Chat-->>User: Context-only preload is unavailable. Keep the original provider selected
-        else Target is OpenCode
-            Chat-->>User: Context-only preload is unavailable. Continue with the original provider or start a new instruction
+    Note over Chat: Save the interrupted run and whether its prompt was dispatched
+    alt Latest run is interrupted or usage-limited and can resume
+        Chat-->>User: Show Play while idle with an empty draft and no pending user action
+        User->>Chat: Play
+        opt Previous turn may have changed files or run commands
+            Chat-->>User: Show activity and request acknowledgment
+            User->>Chat: Acknowledge the possible effects
         end
-    end
-    User->>Chat: Continue where you left off
-    opt Previous turn may have changed files or run commands
-        Chat-->>User: Show activity and request acknowledgment
-        User->>Chat: Acknowledge the possible effects
-    end
-    alt Provider confirms the saved thread
-        Chat->>Provider: Send only Continue where you left off to the saved or prepared thread
-        Provider-->>Chat: Reply
-    else No saved thread or confirmed missing Codex or ACP thread
-        alt Original provider
-            Chat->>Provider: Start a fresh thread with Viber instructions and the exact interrupted request
-            Note over Provider: Inspect workspace files and partial edits before continuing
-        else Prepared Codex thread is missing
-            Chat->>Codex: Start a fresh thread and append redacted reference history
-            Chat->>Codex: Send only Continue where you left off
+        alt Prompt was already dispatched and the same session can resume
+            Chat->>Provider: Reopen the native session and send Continue where you left off
+            opt The native session is missing or corrupt
+                Chat-->>User: Show the resume failure
+            end
+        else Prompt was never dispatched
+            Chat->>Provider: Submit the saved instruction
         end
-        Provider-->>Chat: Reply
-    else Resume outcome is uncertain or a saved print-mode thread is rejected
-        Chat-->>User: Show the failure and keep the saved thread
+    else Latest run completed or its delivered prompt cannot resume
+        Chat-->>User: Show Send
     end
-    Note over Chat: A missing native thread shows /clear guidance even after a connection interruption
     User->>Chat: Send /clear
     alt Viber has an active turn
         Chat-->>User: Wait for the turn to finish
@@ -248,6 +237,11 @@ flowchart LR
     Actions -->|Edit| Edit["Edit Viber dialog · Profile fields and live avatar preview"] --> Avatar
     Actions -->|Pin| Pinned["Pinned avatars below search"]
     Actions -->|Delete| DeleteConfirmation["Compact, centered delete confirmation · Cancel or Delete Viber"]
+    DeleteConfirmation -->|Confirm| Maintenance{"Storage maintenance available?"}
+    Maintenance -->|Busy| DeleteBlocked["Wait for blocking activity to finish"]
+    Maintenance -->|Available| Cleanup["Remove owned workspaces and session logs"]
+    Cleanup -->|Succeeded| Retire["Retire Viber · Cancel schedules and remove Team memberships"]
+    Cleanup -->|Failed| RetryDelete["Show cleanup error · Retry deletion"]
     Pinned -->|Select avatar| Chat
     Chat --> Lookup{"Conversation lookup succeeded?"}
     Lookup -->|No| RetryLookup["Retry lookup"] --> Lookup

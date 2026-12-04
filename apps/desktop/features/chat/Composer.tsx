@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { ArrowUp, AtSign, LoaderCircle, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, AtSign, LoaderCircle, Paperclip, Play, Square, X } from "lucide-react";
 
 import { useTaskView, updateTaskView } from "../../lib/taskView";
 import { containDialogFocus } from "../../lib/keyboard";
@@ -216,6 +216,7 @@ export const Composer = ({
   sendLabel,
   onSend,
   stop,
+  resume,
   model,
   context,
   busy,
@@ -233,6 +234,7 @@ export const Composer = ({
   sendLabel: string;
   onSend: () => void;
   stop?: () => void;
+  resume?: { label: string; run: () => void };
   model?: ReactNode;
   context: ContextOption[];
   mentions?: ComposerMentionOption[];
@@ -256,6 +258,7 @@ export const Composer = ({
   const [activeMention, setActiveMention] = useState(0);
   const picker = useDialogFocus(open);
   const content = composerContent(view);
+  const showResume = !stop && !content && !!resume;
   const tooLong = content.length > maxLength;
   const mentionOptions = mention ? matchingMentions(mentions, mention.query) : [];
   const mentionOpen = Boolean(mention) && mentionOptions.length > 0 && !disabled;
@@ -716,7 +719,19 @@ export const Composer = ({
             <Square size={14} />
           </Button>
         )}
-        {(!stop || allowSendWithStop) && (
+        {showResume && (
+          <Button
+            type="button"
+            variant="default"
+            aria-label={resume.label}
+            title={resume.label}
+            disabled={busy || disabled || attaching}
+            onClick={resume.run}
+          >
+            <Play size={16} fill="currentColor" />
+          </Button>
+        )}
+        {(!stop || allowSendWithStop) && !showResume && (
           <Button
             type="submit"
             variant="default"

@@ -12,10 +12,8 @@ import type { AgentRunner } from "../agents/agent-runner";
 import type { EngineScheduling } from "./scheduling";
 import type { ExecutionState } from "./state";
 import { ViberSessionStore, ViberStore } from "../../vibers/store";
-import {
-  ViberSessionSendSchema,
-  type ViberContinuationPrepareSchema,
-} from "../../vibers/contracts";
+import { ViberSessionSendSchema } from "../../vibers/contracts";
+import { historyInstructions } from "../../vibers/handoff";
 import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
@@ -28,8 +26,6 @@ export class ViberSessions {
   readonly store: ViberSessionStore;
 
   readonly userActions: UserActions;
-
-  private readonly preparing = new Set<string>();
 
   constructor(
     private readonly host: Pick<
@@ -83,71 +79,6 @@ export class ViberSessions {
 
     this.store.saveWorkspace(sessionId, assignment);
     return this.host.git.assertOwnedTask(assignment);
-  };
-
-  prepareContinuation = async (input: z.output<typeof ViberContinuationPrepareSchema>) => {
-    const key = `viber:${input.session_id}`;
-    if (this.preparing.has(key) || this.operations.isQueued(key)) {
-      throw new AdeError("busy", "This Viber is already preparing or handling a message.");
-    }
-
-    this.preparing.add(key);
-
-    try {
-      await this.operations.withExecutionSlot(
-        key,
-        "Prepare Viber continuation",
-        this.state.repositoryController.signal,
-        async (signal) => {
-          let preparation = this.store.continuationPreparation(input);
-          if (!preparation) {
-            this.store.finishContinuationPreparation(input);
-            return;
-          }
-
-          if (preparation.execution.provider !== "codex") {
-            throw new AdeError(
-              "context",
-              "This provider cannot prepare a stopped turn without starting one. Continue with the original provider, or start a new instruction with the selected provider.",
-            );
-          }
-
-          const workspace = await this.prepareWorkspace(input.session_id, input.profile_id, signal);
-
-          const preload = (plan: NonNullable<typeof preparation>) =>
-            this.runner.preloadViberThread(input.session_id, workspace, plan, signal);
-
-          let prepared;
-          try {
-            prepared = await preload(preparation);
-          } catch (error) {
-            if (
-              !preparation.thread ||
-              !(error instanceof AdeError) ||
-              error.kind !== "thread_resume_rejected"
-            ) {
-              throw error;
-            }
-
-            // The selected target is missing. Prepare a replacement without starting a turn.
-            preparation = this.store.continuationPreparation(input, true);
-            if (!preparation) {
-              throw error;
-            }
-
-            prepared = await preload(preparation);
-          }
-
-          signal.throwIfAborted();
-          this.store.finishContinuationPreparation(input, { ...preparation, ...prepared });
-        },
-      );
-    } finally {
-      this.preparing.delete(key);
-    }
-
-    this.host.changed();
-    return this.detail(input.session_id, input.profile_id);
   };
 
   send = (raw: z.input<typeof ViberSessionSendSchema>) => {
@@ -396,11 +327,14 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
   private sendTurn = (input: SendRequest) => {
     const key = `viber:${input.session_id}`;
-    if (this.preparing.has(key) || this.operations.isQueued(key)) {
-      throw new AdeError("busy", "This Viber is already preparing or handling a queued message.");
+    if (this.operations.isQueued(key)) {
+      throw new AdeError("busy", "This Viber is already handling a queued message.");
     }
 
     this.state.repositoryController.signal.throwIfAborted();
+    if (input.continue_message_id && this.userActions.list(input.session_id).length) {
+      throw new AdeError("busy", "Resolve the pending user action before continuing.");
+    }
 
     const shareWorkspace =
       input.shared_computer && this.host.db.settings().allow_viber_communication;
@@ -474,6 +408,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
             const tools = [
               skillTool,
+              this.store.historyTool(input.session_id, input.request_id),
               evidence.tool,
               ...schedulingTools(
                 this.host.schedules,
@@ -517,8 +452,8 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   assertSharedComputerAvailable: sharedComputer ? assertNoTakeover : undefined,
                   nativeTools,
                   systemInstructions,
+                  turnInstructions: historyInstructions(input.continue_message_id),
                   conversation: snapshot.conversation,
-                  originalPrompt: snapshot.originalPrompt,
                   viberSession: { sessionId: input.session_id, messageId: input.request_id },
                   memory: {
                     service: memory,
@@ -566,9 +501,9 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
         } catch (error) {
           this.store.finish(
             input.request_id,
-            signal.aborted ? (this.state.closed ? "interrupted" : "cancelled") : "failed",
+            signal.aborted ? "interrupted" : "failed",
             undefined,
-            String(error),
+            signal.aborted ? undefined : String(error),
           );
         } finally {
           this.host.changed();
@@ -579,10 +514,9 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
     // A failed admission must finish the captured message even if no turn started.
     void completed.catch((error) => {
-      const status = this.state.closed
-        ? "interrupted"
-        : error instanceof AdeError && error.kind === "cancelled"
-          ? "cancelled"
+      const status =
+        this.state.closed || (error instanceof AdeError && error.kind === "cancelled")
+          ? "interrupted"
           : "failed";
 
       this.store.finish(
@@ -607,7 +541,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       user_actions: this.userActions.list(sessionId),
       queued: this.operations.isQueued(`viber:${sessionId}`),
       runs: this.host.db.all(
-        "SELECT * FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
+        "SELECT *,json_extract(execution,'$.contextRecovery') AS context_recovery FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
         sessionId,
       ),
       events: this.host.db.all(

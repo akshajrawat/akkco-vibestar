@@ -18,7 +18,7 @@
   @apply absolute inset-x-0 bottom-0 z-[3] pointer-events-none bg-transparent;
 }
 
-.chat-main:not(.chat-draft) .composer-lane :is(.chat-input, .chat-actions-content > *) {
+.chat-main:not(.chat-draft) .composer-lane .chat-input {
   @apply pointer-events-auto;
 }
 
@@ -147,16 +147,6 @@ button.scroll-to-latest {
 .chat-workspace .timeline-content {
   @apply max-w-[var(--chat-reading-width)] ml-auto;
   @apply mr-auto;
-}
-
-.chat-actions-content {
-  @apply ml-auto;
-  @apply mr-auto;
-}
-
-.chat-actions-content > .button {
-  @apply mt-[5px];
-  @apply mb-[5px];
 }
 
 .chat-workspace .chat-input {

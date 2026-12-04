@@ -3,7 +3,13 @@ import { dirname } from "node:path";
 import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
 import { AdeError, type NormalizedEvent } from "../../../domain";
 import type { ProcessInputProtocol } from "../../runtime/process";
-import { object, parseLine, withSystemInstructions, type AgentRunRequest } from "../contracts";
+import {
+  corruptSessionData,
+  object,
+  parseLine,
+  withSystemInstructions,
+  type AgentRunRequest,
+} from "../contracts";
 import { antigravityAcpNormalize } from "../antigravity/antigravity-acp";
 
 type OpenCodePhase =
@@ -110,6 +116,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
   let threadId = request.conversation?.threadId;
   let cancelled = false;
   let supportsAdditionalDirectories = false;
+  let supportsSessionResume = false;
   let modeValues: string[] = [];
   const tools = new Map<unknown, { name: unknown; kind: unknown }>();
 
@@ -125,10 +132,11 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
       ((error.code === -32602 &&
         object(error.data).sessionId === threadId &&
         /session not found/i.test(message)) ||
+        corruptSessionData(message) ||
         /^session (?:not found|does not exist)(?:$|[:.])/i.test(message) ||
         message === `Session ${threadId} not found`)
     ) {
-      throw new AdeError("thread_resume_rejected", "OpenCode could not find the saved session.");
+      throw new AdeError("thread_resume_rejected", "OpenCode could not load the saved session.");
     }
 
     if (!isResponse(raw) || "error" in raw) {
@@ -142,7 +150,10 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
     }
 
     if (threadId && returnedId !== threadId) {
-      throw new AdeError("provider_failed", "OpenCode returned a different session identity.");
+      throw new AdeError(
+        "thread_resume_rejected",
+        "OpenCode returned a different session identity.",
+      );
     }
 
     return returnedId;
@@ -173,6 +184,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
     const promptText = withSystemInstructions(request.prompt, request.systemInstructions);
 
     phase = "turn_active";
+    request.onPromptDispatch?.(supportsSessionResume);
 
     send({
       jsonrpc: "2.0",
@@ -300,12 +312,13 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
           !!sessionCaps.load || !!agentCaps.loadSession || !!agentCaps.load_session;
 
         supportsAdditionalDirectories = !!sessionCaps.additionalDirectories;
+        supportsSessionResume = supportsResume || supportsLoad;
 
         send({ jsonrpc: "2.0", method: "notifications/initialized", params: {} });
 
-        if (threadId && !supportsResume && !supportsLoad) {
+        if (threadId && !supportsSessionResume) {
           throw new AdeError(
-            "provider_unavailable",
+            "thread_resume_rejected",
             "OpenCode ACP does not advertise session resume or load.",
           );
         }

@@ -21,8 +21,6 @@ export interface ProviderTraits {
   printConversations: boolean;
   /** Native sessions can be persisted and resumed. */
   nativeConversations: boolean;
-  /** Conversation history can be preloaded without starting a turn. */
-  preload: boolean;
   /** The provider may suggest Viber memories to save. */
   memory: boolean;
   /** System instructions need only be sent on the first native turn. */
@@ -119,19 +117,24 @@ export interface AgentRunRequest {
   workspaceType?: "task" | "utility";
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };
   signal?: AbortSignal;
+  onPromptDispatch?: (supportsSessionResume: boolean) => void;
   viberMemory?: {
     suggest?: (value: unknown) => void;
-  };
-  preload?: {
-    instructions: string;
-    context?: string;
-    only?: true;
-    onInjected?: (threadId: string) => void;
   };
 }
 
 export const withSystemInstructions = (prompt: string, instructions?: string) =>
   instructions ? `${instructions}\n\n${prompt}` : prompt;
+
+export const corruptSessionData = (message: string) =>
+  /^(?:(?:failed to|could not) (?:read|load|parse) (?:the )?(?:saved )?(?:session|conversation|rollout)\b.*\b(?:corrupt(?:ed)?|invalid json|unexpected eof)\b|(?:session|conversation|rollout)(?: \S+)? (?:is )?corrupt(?:ed)?\b)/i.test(
+    message,
+  );
+
+export const isUsageLimit = (message: string) =>
+  /usage[ _-]*limit|insufficient[ _-]*quota|quota[ _-]*exceeded|rate[ _-]*limit|resource[ _-]*exhausted|too many requests|\b429\b/i.test(
+    message,
+  );
 
 export interface AgentProvider {
   readonly name: ProviderId;
