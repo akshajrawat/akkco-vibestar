@@ -398,11 +398,11 @@
 }
 
 .viber-chat-page .agent-turn {
-  @apply m-0;
+  @apply m-0 flex flex-col gap-2.5;
 }
 
 .viber-chat-page .work-log {
-  @apply mt-0;
+  @apply my-0;
 }
 
 .viber-chat-page .user-message p,

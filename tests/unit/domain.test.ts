@@ -73,19 +73,29 @@ describe("domain and persistence", () => {
 
       expect(db.settings()).toMatchObject({
         allow_viber_communication: true,
-        viber_workspace_permission: "always-ask",
+        viber_workspace_permission: "full-permission",
+        viber_memory: { automatic_saving: true },
       });
 
       expect(
-        SettingsSchema.parse({ ...defaultSettings, allow_viber_communication: undefined })
-          .allow_viber_communication,
-      ).toBe(true);
+        SettingsSchema.parse({
+          ...defaultSettings,
+          allow_viber_communication: undefined,
+          viber_workspace_permission: undefined,
+          viber_memory: {},
+        }),
+      ).toMatchObject({
+        allow_viber_communication: true,
+        viber_workspace_permission: "full-permission",
+        viber_memory: { automatic_saving: true },
+      });
 
       db.saveSettings({
         ...defaultSettings,
         concurrency: 3,
-        viber_workspace_permission: "full-permission",
+        viber_workspace_permission: "always-ask",
         allow_viber_communication: false,
+        viber_memory: { ...defaultSettings.viber_memory, automatic_saving: false },
       });
 
       expect(db.all("SELECT version FROM schema_migrations")).toEqual([{ version: 0 }]);
@@ -95,8 +105,9 @@ describe("domain and persistence", () => {
       db.close();
       const reopened = await Database.open(path);
       expect(reopened.settings().concurrency).toBe(3);
-      expect(reopened.settings().viber_workspace_permission).toBe("full-permission");
+      expect(reopened.settings().viber_workspace_permission).toBe("always-ask");
       expect(reopened.settings().allow_viber_communication).toBe(false);
+      expect(reopened.settings().viber_memory.automatic_saving).toBe(false);
 
       const legacy = {
         ...reopened.settings(),

@@ -42,6 +42,10 @@ export class OpenCodeProvider implements AgentProvider {
   normalize = (raw: Record<string, unknown>): NormalizedEvent[] =>
     this.activeAcp?.normalize(raw) ?? [];
 
+  /** `opencode session import` reports each restored native session ID on stderr. */
+  routineDiagnostic = (stderrLine: string) =>
+    /^Imported session: ses_[\w-]+$/.test(stderrLine.trim());
+
   result = () => undefined;
 
   conversationId = (raw: Record<string, unknown>) => this.activeAcp?.conversationId(raw) ?? null;

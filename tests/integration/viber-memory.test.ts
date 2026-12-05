@@ -122,6 +122,7 @@ it("learns from completed user evidence, corrects an explicit replacement and wi
   await start();
   const session = await create();
   const java = "For DSA examples, use Java from now on.";
+  await configure({ automatic_saving: false });
   expect(engine.memory.suggestionSignal(java)).toBeUndefined();
   await configure({ automatic_saving: true, suggestion_model: "fixture-suggester" });
 

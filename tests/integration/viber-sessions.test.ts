@@ -46,7 +46,10 @@ class SessionProvider extends CodexProvider {
     | "wait"
     | "wait-before-prompt"
     | "open-and-wait"
-    | "write-and-wait" = "success";
+    | "write-and-wait"
+    | "diagnostics" = "success";
+
+  routineDiagnostic = (line: string) => line.startsWith("Resumed native session ");
 
   invocation = (request: AgentRunRequest) => {
     this.requests.push(request);
@@ -64,6 +67,11 @@ class SessionProvider extends CodexProvider {
             ? "process.stderr.write('Provider diagnostic'); process.exit(2)"
             : `
         ${request.access === "read-only" ? "" : "require('node:fs').writeFileSync('answer.txt','Session file');"}
+        if (${this.mode === "diagnostics"}) {
+          console.error('Resumed native session sess-123');
+          console.error('Provider quota exhausted. Try again later.');
+          console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'ls',aggregated_output:'answer.txt',exit_code:0,status:'completed'}}));
+        }
         console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(request.conversation?.threadId || request.runId)}}));
         if (${this.mode === "wait-before-prompt"}) {
           setInterval(() => {}, 1000);
@@ -131,7 +139,7 @@ const detail = async (session: ViberSession) =>
     profile_id: session.profile_id,
   })) as ViberSessionDetail & {
     runs: { id: string; status: string; execution: string; pid: number | null }[];
-    events: { run_id: string; kind: string }[];
+    events: { run_id: string; kind: string; stream: string; data: string }[];
   };
 
 const messagePreviews = async () =>
@@ -1767,4 +1775,50 @@ it("reports a disconnected provider's discovery error instead of a generic sign-
   const prompt = await settled(signedOut, "failed");
   expect(prompt.messages.at(-1)?.error).toContain("Connect codex on the Providers page");
   expect(provider.requests).toHaveLength(0);
+});
+
+it("keeps routine provider diagnostics in logs while tool progress and errors stay in activity", async () => {
+  provider.mode = "diagnostics";
+  const session = await create();
+  await send(session);
+  const live = await settled(session);
+  const runId = live.runs[0].id;
+
+  const stderr = live.events
+    .filter((event) => event.stream === "stderr")
+    .map((event) => JSON.parse(event.data).stderr);
+
+  expect(stderr).toEqual(["Provider quota exhausted. Try again later."]);
+  expect(live.events.some((event) => event.kind.startsWith("command"))).toBe(true);
+  expect(live.events.some((event) => event.kind === "message")).toBe(true);
+
+  const log = await readFile(
+    join(engine.root, "logs", `viber-${session.id}`, `${runId}.stderr.log`),
+    "utf8",
+  );
+
+  expect(log).toContain("Resumed native session sess-123");
+
+  // A turn saved before diagnostics were routed to logs is cleaned up when the chat reloads.
+  engine.db.run("UPDATE utility_runs SET provider='opencode' WHERE id=?", runId);
+  for (const line of [
+    "Imported session: ses_dc9bd7437ffe-RD3IK5jOkLDcXu",
+    "Error: session not found",
+  ]) {
+    engine.db.run(
+      "INSERT INTO utility_events(run_id,timestamp,kind,data,raw,stream) VALUES(?,?,'command.output',?,?,'stderr')",
+      runId,
+      new Date().toISOString(),
+      JSON.stringify({ stderr: line }),
+      line,
+    );
+  }
+
+  const reloaded = (await detail(session)).events;
+
+  expect(
+    reloaded
+      .filter((event) => event.stream === "stderr")
+      .map((event) => JSON.parse(event.data).stderr),
+  ).toEqual(["Provider quota exhausted. Try again later.", "Error: session not found"]);
 });
