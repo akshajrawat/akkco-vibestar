@@ -1,18 +1,19 @@
 import { useState } from "react";
-import { Database, FolderGit2, Plug, Search, Settings2, Terminal } from "lucide-react";
+import { Bot, Database, FolderGit2, GitBranch, Search, Settings2, Terminal } from "lucide-react";
 
 const groups = [
   { label: "Application", items: [{ name: "General", icon: Settings2 }] },
   {
-    label: "AI & Agents",
-    items: [{ name: "Providers", icon: Plug }],
+    label: "Connections",
+    items: [
+      { name: "AI Providers", icon: Bot },
+      { name: "Source Control", icon: GitBranch },
+      { name: "Repositories", icon: FolderGit2 },
+    ],
   },
   {
     label: "Workspace",
-    items: [
-      { name: "Repositories", icon: FolderGit2 },
-      { name: "Execution", icon: Terminal },
-    ],
+    items: [{ name: "Execution", icon: Terminal }],
   },
   {
     label: "System",
@@ -21,6 +22,13 @@ const groups = [
 ] as const;
 
 export type SettingsCategory = (typeof groups)[number]["items"][number]["name"];
+
+const keywords: Partial<Record<SettingsCategory, string>> = {
+  General:
+    "Viber Workspaces Permission Always ask Full permission Allow Vibers to talk with each other Enable Memory",
+  "AI Providers": "Codex Antigravity OpenCode models enable disable connect sign in",
+  "Source Control": "GitHub gh account connect sign in",
+};
 
 export const SettingsNavigation = ({
   selected,
@@ -34,10 +42,7 @@ export const SettingsNavigation = ({
   const visible = groups.map((group) => ({
     ...group,
     items: group.items.filter((item) => {
-      const labels =
-        item.name === "General"
-          ? "Viber Workspaces Permission Always ask Full permission Allow Vibers to talk with each other Enable Memory"
-          : "";
+      const labels = keywords[item.name] ?? "";
 
       return `${group.label} ${item.name} ${labels}`
         .toLowerCase()

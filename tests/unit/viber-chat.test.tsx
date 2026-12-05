@@ -281,11 +281,7 @@ it("omits the Computer toggle from the composer and applies Viber Workspace shar
       profile={autoProfile}
       revision={0}
       computerSupported
-      settings={{
-        ...defaultSettings,
-        allow_viber_communication: true,
-        viber_workspace_permission: "full-permission",
-      }}
+      settings={defaultSettings}
     />,
   );
 
@@ -294,6 +290,7 @@ it("omits the Computer toggle from the composer and applies Viber Workspace shar
   });
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  expect(screen.queryByRole("dialog", { name: "Shared workspace permission" })).toBeNull();
   await screen.findByText("Existing conversation view");
 
   expect(rpc).toHaveBeenCalledWith(

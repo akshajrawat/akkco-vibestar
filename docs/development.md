@@ -71,6 +71,22 @@ HOME="$OPENCODE_LIVE_HOME" opencode auth login
 OPENCODE_LIVE=1 npm exec -- vitest run --project integration tests/integration/opencode-live.test.ts
 ```
 
+Install Claude Code 2.1.334 or newer in the Vibestar Core environment. Open
+**Settings → Providers → Connect Claude Code** to start Anthropic’s native sign-in flow.
+The installed CLI stores its own sign-in in a dedicated configuration directory
+and serves Viber turns through its streaming CLI. Users authenticate and are billed by
+Anthropic according to their own plan. See [Anthropic’s Claude Code terms](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products).
+
+After signing in, run `npm run build` and `npm run test:claude:live` to check
+streaming, a workspace edit, mediated shell access, and native session resume.
+
+### Downgrading a build with Claude session data
+
+The previous build at `0e1a0dca` rejects chat records with saved Claude session metadata,
+including chats currently using another provider that still have a Claude thread.
+Preserve the Vibestar data directory and reopen those chats with a build that understands
+Claude metadata.
+
 ## Run the checkout
 
 ```bash

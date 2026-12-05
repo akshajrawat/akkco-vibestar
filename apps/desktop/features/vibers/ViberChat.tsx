@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { appearanceAccent } from "../../../core/vibers/appearance";
+import { useEffect, useRef, useState } from "react";
 import {
   pendingViberMessage,
   type AgentProfile,
@@ -15,30 +14,24 @@ import { ChatSurface } from "../chat/ChatSurface";
 import { ViberModelPicker } from "./ViberModelPicker";
 import { ViberGreeting } from "./ViberGreeting";
 import { ViberSessionChat } from "./ViberSessionChat";
+import { viberMessageStyle } from "./messageColor";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { RunError } from "../chat/RunError";
 import { useProviders } from "../../hooks/useWorkspace";
-import { configurationError } from "../../../core/execution/providers/contracts";
+import { providerDisabledError, selectionError } from "../../../core/execution/providers/contracts";
 import { Button } from "../../components/ui/button";
-
-const messageTextColor = (color: string) => {
-  const [red, green, blue] = [1, 3, 5].map((index) => {
-    const channel = Number.parseInt(color.slice(index, index + 2), 16) / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  });
-
-  const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-  return luminance > 0.179 ? "#000" : "#fff";
-};
 
 export const ViberChat = ({
   profile,
+  profiles = [],
   revision,
   computerSupported = false,
   settings,
   openComputer,
 }: {
   profile: AgentProfile;
+  /** Every Viber, so messages another Viber sent show its avatar and color. */
+  profiles?: AgentProfile[];
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
@@ -67,11 +60,13 @@ export const ViberChat = ({
 
   const provider = providers.find((provider) => provider.provider === selection.provider);
 
-  const invalid = provider
-    ? !selection.model && !provider.models.some((model) => model.isDefault)
-      ? "Choose a model before sending a message."
-      : configurationError(provider, { ...profile.execution, ...selection })
-    : null;
+  const providerDisabled = providerDisabledError(selection.provider, settings?.disabled_providers);
+
+  const invalid =
+    providerDisabled ||
+    (provider
+      ? selectionError(provider, { ...profile.execution, ...selection }, settings?.disabled_models)
+      : null);
 
   useEffect(() => {
     let active = true;
@@ -259,6 +254,7 @@ export const ViberChat = ({
     <ViberModelPicker
       execution={{ ...profile.execution, ...selection }}
       disabled={busy}
+      providerPreferences={settings}
       change={(execution) => {
         updateTaskView(draftId, {
           followupProvider: execution.provider,
@@ -270,18 +266,11 @@ export const ViberChat = ({
   );
 
   const composerInvalid = handlesLocally(composerContent(view)) ? null : invalid;
-  const color = appearanceAccent(profile.appearance);
-
   return (
     <section
       className="viber-chat-page flex flex-1 flex-col min-h-0 min-w-[260px] chat-workspace"
       aria-label={`Chat with ${profile.name}`}
-      style={
-        {
-          "--viber-message-bg": color,
-          "--viber-message-ink": messageTextColor(color),
-        } as CSSProperties
-      }
+      style={viberMessageStyle(profile)}
     >
       {!sessionId && lookupError && (
         <div className="px-5 py-3 text-xs">
@@ -306,6 +295,7 @@ export const ViberChat = ({
           key={sessionId}
           sessionId={sessionId}
           profile={profile}
+          profiles={profiles}
           revision={revision}
           computerSupported={computerSupported}
           settings={settings}

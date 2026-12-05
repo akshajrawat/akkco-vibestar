@@ -445,7 +445,7 @@ describe("Antigravity ACP Integration", () => {
   );
 });
 
-it.each(["missing", "unavailable"])(
+it.each(["missing", "corrupt", "unavailable"])(
   "saves interleaved text and handles a saved ACP session that is %s on Continue and Send",
   async (loadFailure) => {
     const directory = await mkdtemp(join(tmpdir(), "vibestar-acp-runner-"));
@@ -482,7 +482,9 @@ it.each(["missing", "unavailable"])(
           if (rejectLoad === "true") {
             emit({ id, error: loadFailure === "missing"
               ? { code: -32002, message: "Resource not found", data: { sessionId } }
-              : { code: -32603, message: "Session storage unavailable" },
+              : loadFailure === "corrupt"
+                ? { code: -32603, message: "Failed to read session: invalid JSON" }
+                : { code: -32603, message: "Session storage unavailable" },
             });
           } else {
             emit({ id, result: {} });
@@ -591,13 +593,13 @@ it.each(["missing", "unavailable"])(
         .poll(() => {
           const runId = requests.at(-1)?.runId;
           return runId !== threadId
-            ? engine.db.all<{ conversation_id: string | null }>(
-                "SELECT conversation_id FROM utility_runs WHERE id=?",
+            ? engine.db.all<{ dispatched: number }>(
+                "SELECT json_extract(execution,'$.promptDispatched') AS dispatched FROM utility_runs WHERE id=?",
                 runId,
-              )[0]?.conversation_id
+              )[0]?.dispatched
             : null;
         })
-        .toBe(threadId);
+        .toBe(1);
 
       await rpc.call("viber.session.cancel", scope);
       await settled("cancelled");
@@ -625,12 +627,25 @@ it.each(["missing", "unavailable"])(
         acknowledge_uncertain: true,
       });
 
-      if (loadFailure === "missing") {
+      await settled("failed");
+      expect(requests).toHaveLength(3);
+
+      expect(requests[2]).toMatchObject({
+        conversation: { threadId, confirmResume: true },
+        prompt: "Continue where you left off.",
+      });
+
+      expect(
+        engine.db.all("SELECT conversation_id FROM utility_runs WHERE id=?", requests[2].runId),
+      ).toEqual([{ conversation_id: null }]);
+
+      if (loadFailure !== "unavailable") {
+        expect(thread()).toBeNull();
+        await send("Start a fresh ACP conversation", { acknowledge_uncertain: true });
         await settled("completed");
         expect(requests).toHaveLength(4);
-        expect(requests[2].conversation).toMatchObject({ threadId, confirmResume: true });
         expect(requests[3].conversation).toEqual({ protocol: "acp" });
-        expect(requests[3].prompt).toContain("Original request to resume");
+        expect(requests[3].prompt).toContain("Start a fresh ACP conversation");
         expect(thread()?.thread_id).toBe(requests[3].runId);
         expect(await log()).toContain('"text":"First"');
 
@@ -645,19 +660,19 @@ it.each(["missing", "unavailable"])(
         await send("Ordinary follow-up");
         await settled("completed");
         expect(requests).toHaveLength(6);
-        expect(requests[4].conversation).toEqual({ threadId: missingThread, protocol: "acp" });
+
+        expect(requests[4].conversation).toEqual({
+          threadId: missingThread,
+          confirmResume: true,
+          protocol: "acp",
+        });
+
         expect(requests[5].conversation).toEqual({ protocol: "acp" });
         expect(requests[5].prompt).toContain("Original request to resume");
         expect(requests[5].prompt).toContain("Ordinary follow-up");
         expect(thread()?.thread_id).toBe(requests[5].runId);
       } else {
-        await settled("failed");
-        expect(requests).toHaveLength(3);
         expect(thread()?.thread_id).toBe(threadId);
-
-        expect(
-          engine.db.all("SELECT conversation_id FROM utility_runs WHERE id=?", requests[2].runId),
-        ).toEqual([{ conversation_id: null }]);
 
         await send("Ordinary follow-up", { acknowledge_uncertain: true });
         await settled("failed");

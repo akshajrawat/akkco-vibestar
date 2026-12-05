@@ -15,16 +15,41 @@ import { execute } from "../../apps/core/execution/runtime/process";
 import { openCodeAcpConversation } from "../../apps/core/execution/providers/opencode/opencode-acp";
 import { viberSnapshotKeyPath } from "../../apps/core/storage/viber-snapshots";
 import { openNativeTools } from "../../apps/core/tools/transport";
-import { createLayout } from "../../apps/core/workspace/paths";
+import { claudeProjectsPath, createLayout } from "../../apps/core/workspace/paths";
+import {
+  claudeAuthPath,
+  claudeConfig,
+  claudeKeyPath,
+  claudeNativePath,
+} from "../../apps/core/execution/providers/claude";
 import type { WorkspaceAssignment } from "../../apps/core/domain";
 import { createFixtureEngine, fixtureRepository, prepareFixtureTask } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";
 
-const fixture = vi.hoisted(() => ({ home: "" }));
+const fixture = vi.hoisted(() => ({ home: "", worker: "" }));
 
 vi.mock("node:os", async (original) => {
   const module = await original<typeof import("node:os")>();
   return { ...module, homedir: () => fixture.home || module.homedir() };
+});
+
+vi.mock("node:fs/promises", async (original) => {
+  const module = await original<typeof import("node:fs/promises")>();
+  return {
+    ...module,
+    realpath: (...args: Parameters<typeof module.realpath>) => {
+      const [path] = args;
+      if (
+        fixture.worker &&
+        typeof path === "string" &&
+        path.endsWith("/execution/runtime/sandbox.ts")
+      ) {
+        return module.realpath(fixture.worker);
+      }
+
+      return module.realpath(...args);
+    },
+  };
 });
 
 it("mounts only the selected provider state and toolchain from a home outside /home, hiding host files and Unix sockets", async () => {
@@ -836,6 +861,138 @@ it("stops OpenCode probe preparation at the detection deadline", async () => {
     expect(Date.now() - started).toBeLessThan(5000);
   } finally {
     vi.unstubAllEnvs();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("blocks Claude native login and private auth files from execution sandboxes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-claude-sandbox-"));
+  fixture.home = join(dir, "home");
+  await mkdir(join(fixture.home, ".config", "akkco-vibestar"), { recursive: true });
+  await mkdir(claudeNativePath(fixture.home), { recursive: true });
+  await writeFile(join(claudeNativePath(fixture.home), ".credentials.json"), "NATIVE_SUB_SECRET");
+  await writeFile(claudeKeyPath(fixture.home), "sk-ant-api03-fixture-secret", { mode: 0o600 });
+
+  await writeFile(claudeAuthPath(fixture.home), JSON.stringify({ mode: "api_key" }), {
+    mode: 0o600,
+  });
+
+  const bin = join(fixture.home, ".local", "bin");
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+
+  const engine = await createFixtureEngine(join(dir, "data"));
+  try {
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    const { repo } = await fixtureRepository(engine, dir);
+    const task = await prepareFixtureTask(engine, repo, randomUUID());
+
+    for (const privatePath of [
+      claudeNativePath(fixture.home),
+      claudeKeyPath(fixture.home),
+      claudeAuthPath(fixture.home),
+    ]) {
+      await expect(
+        sandboxInvocation(engine.root, engine.db, task, { program: privatePath, args: [] }, true),
+      ).rejects.toMatchObject({ kind: "isolation" });
+    }
+
+    const runtime = join(dir, "runtime");
+    fixture.worker = join(runtime, "core.cjs");
+    await mkdir(join(runtime, "node_modules"), { recursive: true });
+
+    await writeFile(
+      fixture.worker,
+      `
+      const fs = require("node:fs");
+      if (!process.env.VIBESTAR_CLAUDE_EXECUTABLE) process.exit(1);
+      if (!fs.statSync(${JSON.stringify(claudeConfig)}).isDirectory()) process.exit(2);
+      if (fs.existsSync(${JSON.stringify(join(claudeConfig, ".credentials.json"))})) process.exit(3);
+      if (fs.existsSync(${JSON.stringify(claudeKeyPath(fixture.home))})) process.exit(4);
+      if (fs.existsSync(${JSON.stringify(claudeAuthPath(fixture.home))})) process.exit(5);
+    `,
+    );
+
+    const invocation = await sandboxInvocation(
+      engine.root,
+      engine.db,
+      task,
+      { program: process.execPath, args: [fixture.worker], claudeCli: true },
+      true,
+      undefined,
+      "claude",
+    );
+
+    expect(invocation.args).not.toContain(claudeNativePath(fixture.home));
+    const output = await execute({ ...invocation, cwd: task.worktree_path });
+    expect(output.code, output.stderr).toBe(0);
+
+    // Subscription turns share the native CLI login, like Codex, with sessions still per workspace.
+    const subscriptionRuntime = join(dir, "subscription-runtime");
+    await mkdir(join(subscriptionRuntime, "node_modules"), { recursive: true });
+    const subscriptionWorker = join(subscriptionRuntime, "core.cjs");
+
+    await writeFile(
+      subscriptionWorker,
+      `
+      const fs = require("node:fs");
+      if (fs.readFileSync(${JSON.stringify(join(claudeConfig, ".credentials.json"))}, "utf8") !== "NATIVE_SUB_SECRET") process.exit(1);
+      if (fs.existsSync(${JSON.stringify(claudeKeyPath(fixture.home))})) process.exit(2);
+    `,
+    );
+
+    fixture.worker = subscriptionWorker;
+
+    const subscription = await sandboxInvocation(
+      engine.root,
+      engine.db,
+      task,
+      {
+        program: process.execPath,
+        args: [subscriptionWorker],
+        claudeCli: true,
+        claudeSubscription: true,
+      },
+      true,
+      undefined,
+      "claude",
+    );
+
+    const subscriptionOutput = await execute({ ...subscription, cwd: task.worktree_path });
+    expect(subscriptionOutput.code, subscriptionOutput.stderr).toBe(0);
+    fixture.worker = join(runtime, "core.cjs");
+
+    // A turn in another session's checkout mounts only its own Claude sessions.
+    const projectsSource = (args: string[]) =>
+      args[args.indexOf(join(claudeConfig, "projects")) - 1];
+
+    const owner = randomUUID();
+
+    const delegated = await sandboxInvocation(
+      engine.root,
+      engine.db,
+      task,
+      { program: process.execPath, args: [fixture.worker], claudeCli: true },
+      true,
+      undefined,
+      "claude",
+      undefined,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      false,
+      owner,
+    );
+
+    expect(projectsSource(invocation.args)).toBe(await claudeProjectsPath(engine.root, task.id));
+    expect(projectsSource(delegated.args)).toBe(await claudeProjectsPath(engine.root, owner));
+    expect(delegated.args).not.toContain(await claudeProjectsPath(engine.root, task.id));
+  } finally {
+    vi.unstubAllEnvs();
+    await engine.close();
+    fixture.home = "";
+    fixture.worker = "";
     await rm(dir, { recursive: true, force: true });
   }
 });
