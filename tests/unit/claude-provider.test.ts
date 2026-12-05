@@ -1124,3 +1124,50 @@ it("maps a Fable Console balance failure written to stderr into chat", async () 
     { model: "claude-fable-5-2" },
   );
 });
+
+it("reports the last top-level model call's context occupancy against the model's window", () => {
+  const frames: Record<string, unknown>[] = [];
+  const observe = claudeEvents((value) => frames.push(value as Record<string, unknown>), "prompt");
+  const provider = new ClaudeProvider();
+  const session_id = "session";
+
+  const input = (message: Record<string, unknown>) =>
+    observe({ session_id, ...message } as Parameters<typeof observe>[0]);
+
+  const call = (id: string, input_tokens: number) =>
+    input({
+      type: "assistant",
+      message: {
+        id,
+        model: "claude-sonnet",
+        content: [{ type: "text", text: id }],
+        usage: { input_tokens, cache_read_input_tokens: 1000, output_tokens: 50 },
+      },
+    });
+
+  call("first", 10);
+  call("second", 400);
+
+  input({
+    type: "result",
+    subtype: "success",
+    result: "second",
+    usage: { input_tokens: 410, cache_read_input_tokens: 2000, output_tokens: 100 },
+    modelUsage: {
+      "claude-haiku": { contextWindow: 200000 },
+      "claude-sonnet": { contextWindow: 1000000 },
+    },
+  });
+
+  expect(frames.flatMap((frame) => provider.contextTelemetry(frame) ?? [])).toEqual([
+    { kind: "reading", threadId: session_id, usedTokens: 1450, contextWindow: 1000000 },
+  ]);
+
+  frames.length = 0;
+  input({ type: "system", subtype: "compact_boundary" });
+  input({ type: "result", subtype: "success", result: "", modelUsage: {} });
+
+  expect(frames.flatMap((frame) => provider.contextTelemetry(frame) ?? [])).toEqual([
+    { kind: "reset", threadId: session_id },
+  ]);
+});

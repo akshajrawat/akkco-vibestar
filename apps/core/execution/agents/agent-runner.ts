@@ -754,6 +754,32 @@ export class AgentRunner {
             recordConversation(conversationId);
           }
 
+          const viberSession = options.viberSession;
+
+          const telemetry =
+            stream === "stdout" && viberSession && nativeThreadId
+              ? provider.contextTelemetry?.(raw)
+              : null;
+
+          if (viberSession && nativeThreadId && telemetry) {
+            if ((telemetry.threadId ?? nativeThreadId) === nativeThreadId) {
+              new ViberSessionStore(this.db).recordContext(
+                viberSession.sessionId,
+                viberSession.messageId,
+                id,
+                nativeThreadId,
+                telemetry.kind === "reading"
+                  ? {
+                      model: selectedConfig.model,
+                      used_tokens: telemetry.usedTokens,
+                      context_window: telemetry.contextWindow,
+                      observed_at: now(),
+                    }
+                  : null,
+              );
+            }
+          }
+
           const result = stream === "stdout" ? provider.result(raw, conversation) : undefined;
 
           if (result !== undefined) {

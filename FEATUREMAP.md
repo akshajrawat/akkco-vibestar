@@ -234,7 +234,7 @@ flowchart LR
     ModelSwitches --> Picker
     Picker --> SelectionCheck{"Saved provider or model disabled?"}
     SelectionCheck -->|No| Send["Send with the saved model"]
-    SelectionCheck -->|Yes| Choose["Keep chat and native session · Ask for a new selection before sending"]
+    SelectionCheck -->|Yes| Choose["Keep chat and native session · On send or Continue, an info note in the chat asks for a new selection"]
     Choose -->|Re-enable or pick another model| Send
     Open -->|Create Viber| Create["Create Viber dialog · Live avatar preview and name"]
     Create --> Random["Random button below the Viber name · Refreshes the live avatar"]
@@ -316,6 +316,20 @@ flowchart LR
     Panel --> Models["Model picker per member · used from the next reply"]
     Panel --> Schedules["Schedules dropdown · every member's schedules with owner"]
     Team --> Colors["Sender names and mentions in avatar colors · face added when colors match"]
+```
+
+```mermaid
+flowchart LR
+    Provider["Native session telemetry · Codex token usage · ACP usage_update · Claude Code last call usage"] --> Reading["Used tokens / effective window"]
+    Provider -- "compaction or missing window" --> Cleared["Reading cleared until the provider reports again"]
+    Reading -- "running turn · bound native session" --> Saved[("Latest reading per Viber, provider session and model")]
+    Late["Late or other-session telemetry"] -. "ignored" .-> Saved
+    Saved --> Ring["Title bar ring beside Computer · fills as context is used · green, amber at 60%, red at 85%"]
+    Ring -- "click" --> Details["Details · percent used · used, left and window tokens · model · last updated"]
+    Picker["Provider and model picker"] --> Ring
+    Ring -- "other provider · other model · no reading" --> Empty["Empty grey ring · details say no reading yet"]
+    Clear["/clear"] --> Fresh["Fresh sessions start without a reading"]
+    Fresh --> Empty
 ```
 
 ```mermaid

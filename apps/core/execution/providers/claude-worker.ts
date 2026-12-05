@@ -228,6 +228,18 @@ type ClaudeStreamEvent =
   | { type: "content_block_delta"; delta: { type: string; text: string }; index?: number }
   | { type: "message_stop" };
 
+type ClaudeUsage = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+};
+
+const promptTokens = (usage: ClaudeUsage) =>
+  usage.input_tokens +
+  (usage.cache_read_input_tokens ?? 0) +
+  (usage.cache_creation_input_tokens ?? 0);
+
 type ClaudeMessage = {
   session_id: string;
   uuid?: string;
@@ -242,7 +254,11 @@ type ClaudeMessage = {
       transcript_session_ids?: string[];
     }
   | { type: "stream_event"; event: ClaudeStreamEvent }
-  | { type: "assistant"; error?: string; message: { id: string; content: ClaudeContent[] } }
+  | {
+      type: "assistant";
+      error?: string;
+      message: { id: string; model?: string; content: ClaudeContent[]; usage?: ClaudeUsage };
+    }
   | { type: "user"; message: { role?: string; content: string | ClaudeContent[] } }
   | {
       type: "result";
@@ -252,12 +268,8 @@ type ClaudeMessage = {
       result?: string;
       errors?: string[];
       structured_output?: unknown;
-      usage?: {
-        input_tokens: number;
-        output_tokens: number;
-        cache_read_input_tokens?: number;
-        cache_creation_input_tokens?: number;
-      };
+      usage?: ClaudeUsage;
+      modelUsage?: Record<string, { contextWindow?: number }>;
     }
 );
 
@@ -283,6 +295,7 @@ export const claudeEvents = (
   let assistantCreditError = false;
   const structuredCalls = new Set<string>();
   let redactor = new StreamRedactor();
+  let lastCall: { model?: string; usage: ClaudeUsage } | undefined;
 
   const emitText = (text: string) => {
     if (text) {
@@ -298,6 +311,11 @@ export const claudeEvents = (
   const observe = (message: ClaudeMessage) => {
     if (message.type === "system" && message.subtype === "init") {
       emit({ type: "session", session_id: message.session_id, model: message.model });
+    }
+
+    if (message.type === "system" && message.subtype === "compact_boundary") {
+      lastCall = undefined;
+      emit({ type: "context_reset", session_id: message.session_id });
     }
 
     if (
@@ -338,6 +356,10 @@ export const claudeEvents = (
       }
 
       finish();
+      if (message.message.usage) {
+        lastCall = { model: message.message.model, usage: message.message.usage };
+      }
+
       const useFullText = !streamed || answerId !== message.message.id;
       answerId = message.message.id;
       for (const block of message.message.content) {
@@ -370,10 +392,22 @@ export const claudeEvents = (
       finish();
       const { usage } = message;
       const cached = usage?.cache_read_input_tokens ?? 0;
+      const input = usage ? promptTokens(usage) : 0;
 
-      const input = usage
-        ? usage.input_tokens + cached + (usage.cache_creation_input_tokens ?? 0)
-        : 0;
+      // The final model call's prompt and reply are what the session carries into the next turn.
+      const models = Object.entries(message.modelUsage ?? {});
+
+      const contextWindow = (models.find(([model]) => model === lastCall?.model) ??
+        (models.length === 1 ? models[0] : undefined))?.[1].contextWindow;
+
+      if (lastCall && contextWindow) {
+        emit({
+          type: "context",
+          session_id: message.session_id,
+          used_tokens: promptTokens(lastCall.usage) + lastCall.usage.output_tokens,
+          context_window: contextWindow,
+        });
+      }
 
       const tokens = usage && {
         input_tokens: input,

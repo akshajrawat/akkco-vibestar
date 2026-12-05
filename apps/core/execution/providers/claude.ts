@@ -8,6 +8,8 @@ import { AdeError, type NormalizedEvent } from "../../domain";
 import { claudeProbeInvocation } from "../runtime/sandbox";
 import { checked, execute } from "../runtime/process";
 import {
+  contextReading,
+  contextReset,
   object,
   withSystemInstructions,
   type AgentProvider,
@@ -856,6 +858,13 @@ export class ClaudeProvider implements AgentProvider {
           }
         : raw.structured_output
       : undefined;
+
+  contextTelemetry = (raw: Record<string, unknown>) =>
+    raw.type === "context"
+      ? contextReading(raw.session_id, raw.used_tokens, raw.context_window)
+      : raw.type === "context_reset"
+        ? contextReset(raw.session_id)
+        : null;
 
   conversationId = (raw: Record<string, unknown>) =>
     raw.type === "accepted" && typeof raw.session_id === "string" ? raw.session_id : null;

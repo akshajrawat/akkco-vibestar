@@ -13,6 +13,7 @@ export const TitleBar = ({
   activity,
   computerOpen = false,
   onToggleComputer,
+  slotRef,
 }: {
   profile?: AgentProfile;
   team?: Pick<TeamSummary, "name" | "logo" | "participants">;
@@ -20,6 +21,8 @@ export const TitleBar = ({
   activity?: string;
   computerOpen?: boolean;
   onToggleComputer?: () => void;
+  /** Receives the element chats render title bar controls into. */
+  slotRef?: (element: HTMLDivElement | null) => void;
 } = {}) => {
   const [maximized, setMaximized] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -143,10 +146,12 @@ export const TitleBar = ({
         </span>
       )}
 
+      <div ref={slotRef} className="titlebar-slot flex h-full shrink-0" />
+
       {onToggleComputer && (
         <button
           type="button"
-          className={`titlebar-computer w-12 h-full grid place-items-center shrink-0 ml-auto p-0 [border:0] [border-radius:0] cursor-pointer ${computerOpen ? "bg-surface-hover text-foreground" : "bg-transparent text-ink-secondary"}`}
+          className={`titlebar-computer w-12 h-full grid place-items-center shrink-0 p-0 [border:0] [border-radius:0] cursor-pointer ${computerOpen ? "bg-surface-hover text-foreground" : "bg-transparent text-ink-secondary"}`}
           aria-label={team ? "Team members" : "Computer"}
           aria-expanded={computerOpen}
           aria-controls={
@@ -159,10 +164,7 @@ export const TitleBar = ({
         </button>
       )}
 
-      <div
-        className={`window-controls shrink-0 flex ${onToggleComputer ? "" : "ml-auto"}`}
-        aria-label="Window controls"
-      >
+      <div className="window-controls shrink-0 flex" aria-label="Window controls">
         <button
           aria-label="Minimize window"
           onClick={() => control(window.electronWindow.minimize)}
