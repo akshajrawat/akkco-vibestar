@@ -397,10 +397,8 @@
   @apply mr-auto rounded-bl-md bg-[#1c1c1f];
 }
 
-/* A turn's reply, activity and error are sibling surfaces kept apart by the turn itself. */
 .viber-chat-page .agent-turn {
-  @apply m-0 flex flex-col;
-  gap: var(--turn-surface-gap);
+  @apply m-0 flex flex-col gap-2.5;
 }
 
 .viber-chat-page .work-log {

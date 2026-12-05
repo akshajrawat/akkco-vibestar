@@ -38,7 +38,6 @@
   --accent: var(--text-primary);
   --font-mono: "Geist Mono", "JetBrains Mono", Consolas, monospace;
   --titlebar-height: 60px;
-  --turn-surface-gap: 10px;
   --motion-fast: 140ms;
   --motion-enter: 180ms;
   font-family:

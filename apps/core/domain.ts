@@ -54,6 +54,8 @@ const pipelineStages = [
   { key: "antigravity_review", provider: "antigravity" },
 ] as const;
 
+const defaultViberWorkspacePermission = "full-permission";
+
 export const SettingsSchema = z
   .object({
     concurrency: z.number().int().min(1).max(4),
@@ -63,7 +65,9 @@ export const SettingsSchema = z
     codex_implementation: PipelineStageConfigSchema,
     default_editor: z.enum(["", "code", "cursor", "windsurf", "codium"]).default(""),
     notification_preference: z.enum(["necessary", "all"]).default("necessary"),
-    viber_workspace_permission: z.enum(["always-ask", "full-permission"]).default("always-ask"),
+    viber_workspace_permission: z
+      .enum(["always-ask", "full-permission"])
+      .default(defaultViberWorkspacePermission),
     allow_viber_communication: z.boolean().default(true),
     viber_memory: ViberMemorySettingsSchema.default(defaultViberMemorySettings),
     repository_discovery: z
@@ -103,7 +107,7 @@ export const defaultSettings: Settings = {
   concurrency: 2,
   default_editor: "",
   notification_preference: "necessary",
-  viber_workspace_permission: "always-ask",
+  viber_workspace_permission: defaultViberWorkspacePermission,
   allow_viber_communication: true,
   viber_memory: defaultViberMemorySettings,
   antigravity: { model: "", effort: "high", timeout_secs: 1800 },

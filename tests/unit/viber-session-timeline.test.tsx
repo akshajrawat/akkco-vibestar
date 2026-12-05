@@ -86,32 +86,89 @@ it("shows one standalone error with its diagnostic visible inline", () => {
   expect(screen.queryByText(/preparation failed|This stage/)).toBeNull();
 });
 
-it("hides empty message events between tools and shows text when a stream has content", () => {
-  const placeholder: AgentEvent = {
-    ...event,
-    id: 2,
-    kind: "message",
-    data: JSON.stringify({ call_id: "reply", text: " " }),
-  };
+it("keeps the newest OpenCode text above Working until a newer text or the final reply replaces it", () => {
+  const openCodeRun = { ...run, provider: "opencode" };
 
-  const view = render(<AgentTimeline runs={[run]} events={[placeholder, event]} />);
+  const chunk = (id: number, call_id: string, text_delta: string): AgentEvent => ({
+    ...event,
+    id,
+    kind: "message",
+    data: JSON.stringify({ call_id, text_delta }),
+    raw: JSON.stringify({
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk" } },
+    }),
+  });
+
+  const placeholder = chunk(2, "progress", " ");
+
+  const view = render(<AgentTimeline typing runs={[openCodeRun]} events={[placeholder, event]} />);
 
   expect(screen.getByText("Running command")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("Working…");
   expect(view.container.querySelector(".message-event")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Show activity" }));
+  const working = screen.getByRole("status").closest(".typing-bubble");
+
+  const events = [event, placeholder, chunk(3, "progress", "Now let me inspect the desktop.")];
+  view.rerender(<AgentTimeline typing runs={[openCodeRun]} events={events} />);
+
+  const progress = screen.getByText("Now let me inspect the desktop.");
+  expect(progress.closest(".message-event")).toBeTruthy();
+  expect(progress.closest(".typing-bubble")).toBeNull();
+
+  const tool = {
+    ...event,
+    id: 4,
+    data: JSON.stringify({ command: "ls", call_id: "inspect" }),
+    raw: JSON.stringify({
+      method: "session/update",
+      params: { update: { sessionUpdate: "tool_call" } },
+    }),
+  };
+
+  const completedEvents = [
+    ...events,
+    tool,
+    chunk(5, "answer", "One todo"),
+    chunk(6, "answer", " app."),
+  ];
+
+  view.rerender(<AgentTimeline typing runs={[openCodeRun]} events={[...events, tool]} />);
+  expect(screen.getByText("Now let me inspect the desktop.")).toBe(progress);
+  expect(screen.getAllByText("ls")[0].closest(".typing-bubble")).toBe(working);
+
+  view.rerender(
+    <AgentTimeline typing runs={[openCodeRun]} events={completedEvents.slice(0, -1)} />,
+  );
+
+  expect(screen.getByText("One todo").closest(".typing-bubble")).toBeNull();
+  view.rerender(<AgentTimeline typing runs={[openCodeRun]} events={completedEvents} />);
+  const answer = screen.getByText("One todo app.");
+  expect(answer.closest(".typing-bubble")).toBeNull();
+
+  expect(screen.getByText("Now let me inspect the desktop.").closest(".typing-bubble")).toBe(
+    working,
+  );
 
   view.rerender(
     <AgentTimeline
-      runs={[run]}
-      events={[
-        event,
-        placeholder,
-        { ...placeholder, id: 3, data: JSON.stringify({ call_id: "reply", text_delta: "Reply" }) },
+      typing
+      runs={[
+        {
+          ...openCodeRun,
+          status: "completed",
+          output: JSON.stringify({ summary: " Now let me inspect the desktop.\n\nOne todo app." }),
+        },
       ]}
+      events={completedEvents}
     />,
   );
 
-  expect(screen.getByText("Reply")).toBeTruthy();
-  expect(view.container.querySelectorAll(".message-event")).toHaveLength(1);
+  expect(screen.getByText("One todo app.")).toBe(answer);
+  expect(screen.queryByText("Now let me inspect the desktop.")).toBeNull();
+  expect(screen.queryByRole("button", { name: /activity/ })).toBeNull();
 });
 
 it("keeps the streamed reply outside a collapsed Work Log when an empty thought arrives", () => {
@@ -190,30 +247,76 @@ it("keeps partial reply text visible when a typing turn stops during a tool call
   expect(screen.queryByText("npm test")).toBeNull();
 });
 
-it("keeps a streaming reply and the open activity as separate turn surfaces until the run ends", () => {
-  const reply = {
+it("dismisses open activity on the first final answer text and keeps the reply visible", () => {
+  const codexRun = { ...run, provider: "codex" };
+
+  const commentary = {
     ...event,
     id: 2,
     kind: "message",
-    data: JSON.stringify({ text: "First line\n\nSecond line\n\n```\nlong code\n```" }),
+    data: JSON.stringify({ phase: "commentary", text: "I’m checking the workspace." }),
   };
 
-  const view = render(<AgentTimeline typing runs={[run]} events={[event, reply]} />);
+  const partial = {
+    ...commentary,
+    id: 3,
+    data: JSON.stringify({ phase: "partial_answer", text: "I found a project so far." }),
+  };
+
+  const finalStart = {
+    ...commentary,
+    id: 4,
+    data: JSON.stringify({ phase: "final_answer", call_id: "reply", text: "" }),
+  };
+
+  const finalDelta = {
+    ...finalStart,
+    id: 5,
+    data: JSON.stringify({ call_id: "reply", text_delta: "One todo app." }),
+  };
+
+  const lateActivity = {
+    ...event,
+    id: 6,
+    kind: "analysis.status",
+    data: JSON.stringify({ text_delta: "Checking one more detail." }),
+  };
+
+  const view = render(<AgentTimeline typing runs={[codexRun]} events={[event, commentary]} />);
   fireEvent.click(screen.getByRole("button", { name: "Show activity" }));
-  const turn = view.container.querySelector(".agent-turn")!;
-  const replySurface = screen.getByText("Second line").closest(".message-event")!;
-  const bubble = turn.querySelector(".typing-bubble")!;
+  const bubble = screen.getByRole("button", { name: "Hide activity" }).closest(".typing-bubble");
+  expect(screen.getByText("I’m checking the workspace.").closest(".typing-bubble")).toBeNull();
 
-  expect([...turn.children]).toEqual([replySurface, bubble]);
-  expect(bubble.contains(replySurface)).toBe(false);
+  const events = [event, commentary, partial, finalStart];
+  view.rerender(<AgentTimeline typing runs={[codexRun]} events={events} />);
 
-  view.rerender(
-    <AgentTimeline typing runs={[{ ...run, status: "cancelled" }]} events={[event, reply]} />,
+  expect(screen.getByRole("button", { name: "Hide activity" }).closest(".typing-bubble")).toBe(
+    bubble,
   );
 
-  expect(view.container.querySelector(".typing-bubble")).toBeNull();
-  expect(screen.getByText("Second line").closest(".message-event")).toBe(replySurface);
-  expect([...turn.children]).toEqual([replySurface]);
+  expect(screen.getByText("I found a project so far.").closest(".typing-bubble")).toBeNull();
+  expect(screen.getByText("I’m checking the workspace.").closest(".typing-bubble")).toBe(bubble);
+
+  view.rerender(<AgentTimeline typing runs={[codexRun]} events={[...events, finalDelta]} />);
+  const reply = screen.getByText("One todo app.");
+  expect(screen.queryByRole("button", { name: /activity/ })).toBeNull();
+  expect(screen.queryByText("I found a project so far.")).toBeNull();
+
+  const streamed = [...events, finalDelta, lateActivity];
+  view.rerender(<AgentTimeline typing runs={[codexRun]} events={streamed} />);
+  expect(screen.getByText("One todo app.")).toBe(reply);
+  expect(screen.queryByRole("button", { name: /activity/ })).toBeNull();
+
+  view.rerender(
+    <AgentTimeline
+      typing
+      runs={[{ ...codexRun, status: "completed", output: "One todo app." }]}
+      events={streamed}
+    />,
+  );
+
+  expect(screen.getAllByText("One todo app.")).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: /activity/ })).toBeNull();
 });
 
 it("labels a message another Viber sent above its bubble, and only that message", () => {

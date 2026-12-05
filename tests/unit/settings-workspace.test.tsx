@@ -159,13 +159,13 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
   expect(screen.getByRole("heading", { name: "Viber Workspaces" })).toBeTruthy();
 
   const permission = screen.getByLabelText("Permission");
-  expect(permission.getAttribute("data-value")).toBe("always-ask");
-  selectValue(permission, "full-permission");
+  expect(permission.getAttribute("data-value")).toBe("full-permission");
+  selectValue(permission, "always-ask");
 
   await waitFor(() =>
     expect(rpc).toHaveBeenLastCalledWith(
       "settings.save",
-      expect.objectContaining({ viber_workspace_permission: "full-permission" }),
+      expect.objectContaining({ viber_workspace_permission: "always-ask" }),
     ),
   );
 
@@ -177,22 +177,22 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
   expect(rpc).toHaveBeenLastCalledWith(
     "settings.save",
     expect.objectContaining({
-      viber_workspace_permission: "full-permission",
+      viber_workspace_permission: "always-ask",
       allow_viber_communication: false,
     }),
   );
 
   const memory = screen.getByRole("switch", { name: "Enable Memory" });
   expect(screen.getAllByRole("switch")).toHaveLength(2);
-  expect(memory.getAttribute("aria-checked")).toBe("false");
+  expect(memory.getAttribute("aria-checked")).toBe("true");
   expect(screen.queryByRole("checkbox", { name: /share recalled memories/i })).toBeNull();
   await act(async () => fireEvent.click(memory));
-  expect(memory.getAttribute("aria-checked")).toBe("true");
+  expect(memory.getAttribute("aria-checked")).toBe("false");
 
   expect(rpc).toHaveBeenLastCalledWith(
     "settings.save",
     expect.objectContaining({
-      viber_memory: expect.objectContaining({ automatic_saving: true }),
+      viber_memory: expect.objectContaining({ automatic_saving: false }),
     }),
   );
 
@@ -211,12 +211,12 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
 
   fireEvent.click(screen.getByRole("button", { name: "General" }));
   await act(async () => fireEvent.click(memory));
-  expect(memory.getAttribute("aria-checked")).toBe("false");
+  expect(memory.getAttribute("aria-checked")).toBe("true");
 
   expect(rpc).toHaveBeenLastCalledWith(
     "settings.save",
     expect.objectContaining({
-      viber_memory: expect.objectContaining({ automatic_saving: false }),
+      viber_memory: expect.objectContaining({ automatic_saving: true }),
     }),
   );
 });
