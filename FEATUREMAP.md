@@ -75,6 +75,10 @@ sequenceDiagram
             Chat->>AGY: Start a fresh session and restore saved context
         end
     end
+    User->>Chat: Edit the Viber's instructions or access, then send or Continue
+    Chat->>Provider: Resume the same native session under the current access
+    Chat->>Provider: Dispatch the updated instructions with the next message
+    Note over Chat,Provider: Instructions are sent again until a turn completes<br/>Renaming or restyling the Viber sends nothing extra<br/>Only /clear or a confirmed missing session starts fresh
     User->>Chat: Choose another model or effort and send
     alt Antigravity ACP
         Chat->>AGY: Set scoped mode, model and thought_level

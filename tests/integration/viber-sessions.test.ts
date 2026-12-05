@@ -16,6 +16,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { Rpc } from "../../apps/core/rpc";
 import { testProfileIds as builtInProfiles } from "../helpers/viber-fixtures";
+import { continueLabel, type AgentProfile } from "../../apps/core/vibers/contracts";
+import { defaultAppearance } from "../../apps/core/vibers/appearance";
 import type {
   ViberMessage,
   ViberNavigation,
@@ -48,6 +50,7 @@ class SessionProvider extends CodexProvider {
     | "wait-before-prompt"
     | "open-and-wait"
     | "write-and-wait"
+    | "thread-then-failure"
     | "diagnostics" = "success";
 
   routineDiagnostic = (line: string) => line.startsWith("Resumed native session ");
@@ -74,7 +77,9 @@ class SessionProvider extends CodexProvider {
           console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'ls',aggregated_output:'answer.txt',exit_code:0,status:'completed'}}));
         }
         console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(request.conversation?.threadId || request.runId)}}));
-        if (${this.mode === "wait-before-prompt"}) {
+        if (${this.mode === "thread-then-failure"}) {
+          process.exit(2);
+        } else if (${this.mode === "wait-before-prompt"}) {
           setInterval(() => {}, 1000);
         } else if (${this.mode === "write-and-wait"}) {
           require('node:fs').appendFileSync('partial.txt', 'Partial edit\\n');
@@ -1776,6 +1781,224 @@ it("reports a disconnected provider's discovery error instead of a generic sign-
   const prompt = await settled(signedOut, "failed");
   expect(prompt.messages.at(-1)?.error).toContain("Connect codex on the Providers page");
   expect(provider.requests).toHaveLength(0);
+});
+
+const editProfile = (changes: Partial<AgentProfile>) => {
+  const profile = engine.vibers.profile(profileId);
+
+  engine.vibers.saveProfile(
+    { ...profile, ...changes, revision: profile.revision + 1 },
+    profile.revision,
+  );
+};
+
+// Viber instructions reach the native thread as structured per-turn input.
+const promptInstructions = (prompt: string | undefined) => {
+  const body = JSON.parse(prompt!.slice(prompt!.indexOf("\n\n") + 2));
+  return { instructions: body.instructions, request: body.inputs.at(-1).content };
+};
+
+// The shared fixture records every run as codex, so other provider IDs also receive missed history.
+const userRequest = (prompt: string | undefined) =>
+  prompt!.split("[Current user instruction]\n").at(-1);
+
+const expectPlainTurn = (
+  request: AgentRunRequest,
+  threadId: string | undefined,
+  content: string,
+) => {
+  expect(request.conversation).toEqual({ threadId, confirmResume: true });
+  expect(request.prompt).not.toContain('"instructions"');
+  expect(userRequest(request.prompt)).toBe(content);
+};
+
+it.each(["codex", "antigravity", "opencode"] as const)(
+  "keeps the %s native session across profile edits and applies changed instructions on the next turn",
+  async (providerName) => {
+    const session = (await rpc.call("viber.session.create", {
+      request_id: randomUUID(),
+      profile_id: profileId,
+      selection: { ...selection, provider: providerName },
+    })) as ViberSession;
+
+    await send(session, { content: "First request" });
+    const first = await settled(session);
+    const threadId = first.session.thread?.thread_id;
+
+    expect(promptInstructions(provider.requests[0].prompt)).toEqual({
+      instructions: "Work directly on the requested goal.",
+      request: "First request",
+    });
+
+    editProfile({ name: "Renamed Implementer", appearance: defaultAppearance() });
+    await send(session, { content: "After a rename" });
+    await settled(session);
+
+    expectPlainTurn(provider.requests[1], threadId, "After a rename");
+
+    editProfile({ instructions: "Answer only in haiku." });
+    await send(session, { content: "After an instruction edit" });
+    const edited = await settled(session);
+    expect(provider.requests[2].conversation).toEqual({ threadId, confirmResume: true });
+
+    const edit = promptInstructions(provider.requests[2].prompt);
+    expect(edit.instructions).toBe("Answer only in haiku.");
+    expect(userRequest(edit.request)).toBe("After an instruction edit");
+
+    expect(edited.session.thread).toMatchObject({ thread_id: threadId, provider: providerName });
+
+    await rpc.close();
+    await engine.close();
+    engine = await createFixtureEngine(join(dir, "data"), () => provider);
+    rpc = new Rpc(engine);
+    await send(session, { content: "After a restart" });
+    await settled(session);
+
+    expectPlainTurn(provider.requests[3], threadId, "After a restart");
+  },
+);
+
+it("enforces narrowed workspace access on the retained native session", async () => {
+  const session = await create();
+  await send(session);
+  const threadId = (await settled(session)).session.thread?.thread_id;
+  const profile = engine.vibers.profile(profileId);
+
+  editProfile({ execution: { ...profile.execution, access: "read-only" } });
+  await send(session, { content: "Read only from now on" });
+  await settled(session);
+
+  expect(provider.requests[1]).toMatchObject({
+    access: "read-only",
+    conversation: { threadId },
+  });
+});
+
+it("keeps sending changed instructions to a retained session until a turn completes", async () => {
+  const session = await create();
+  await send(session);
+  const threadId = (await settled(session)).session.thread?.thread_id;
+  editProfile({ instructions: "Use the updated checklist." });
+
+  provider.mode = "thread-then-failure";
+  await send(session, { content: "Interrupted by a provider error" });
+  const failed = await settled(session, "failed");
+  expect(failed.session.thread?.thread_id).toBe(threadId);
+
+  expect(promptInstructions(provider.requests[1].prompt).instructions).toBe(
+    "Use the updated checklist.",
+  );
+
+  provider.mode = "success";
+  await send(session, { content: "Try again", acknowledge_uncertain: true });
+  await settled(session);
+  expect(provider.requests[2].conversation).toEqual({ threadId, confirmResume: true });
+
+  expect(promptInstructions(provider.requests[2].prompt)).toEqual({
+    instructions: "Use the updated checklist.",
+    request: "Try again",
+  });
+
+  await send(session, { content: "Plain follow-up" });
+  await settled(session);
+  expect(provider.requests[3].prompt).toBe("Plain follow-up");
+});
+
+it("continues a stopped turn on its native session with changed instructions", async () => {
+  provider.mode = "write-and-wait";
+  const session = await create();
+  const stopped = await send(session, { content: "Long edit" });
+  await expect.poll(async () => (await detail(session)).session.thread?.thread_id).toBeTruthy();
+  const threadId = (await detail(session)).session.thread?.thread_id;
+  await rpc.call("viber.session.cancel", { session_id: session.id, profile_id: profileId });
+  await settled(session, "cancelled");
+
+  editProfile({ instructions: "Finish with a summary table." });
+  provider.mode = "success";
+
+  await send(session, {
+    content: continueLabel,
+    continue_message_id: stopped.id,
+    acknowledge_uncertain: true,
+  });
+
+  await settled(session);
+  expect(provider.requests[1].conversation).toEqual({ threadId, confirmResume: true });
+
+  expect(promptInstructions(provider.requests[1].prompt)).toEqual({
+    instructions: "Finish with a summary table.",
+    request: continueLabel,
+  });
+});
+
+it.each(["cancelled", "interrupted", "failed"] as const)(
+  "resends restored instructions after a %s turn delivered different ones",
+  async (status) => {
+    const session = await create();
+    await send(session);
+    const threadId = (await settled(session)).session.thread?.thread_id;
+    editProfile({ instructions: "Temporary instructions." });
+
+    // A failed turn may end before the provider reports its native identity.
+    provider.mode = status === "failed" ? "failure" : "write-and-wait";
+    await send(session, { content: "Stopped after delivery" });
+
+    if (status !== "failed") {
+      await expect
+        .poll(async () => (await detail(session)).runs[1])
+        .toMatchObject({ status: "running", conversation_id: threadId });
+    }
+
+    if (status === "cancelled") {
+      await rpc.call("viber.session.cancel", { session_id: session.id, profile_id: profileId });
+    } else if (status === "interrupted") {
+      await rpc.close();
+      await engine.close();
+      engine = await createFixtureEngine(join(dir, "data"), () => provider);
+      rpc = new Rpc(engine);
+    }
+
+    await settled(session, status);
+    editProfile({ instructions: "Work directly on the requested goal." });
+    provider.mode = "success";
+    await send(session, { content: "Back to the original", acknowledge_uncertain: true });
+    await settled(session);
+
+    expect(provider.requests[2].conversation).toEqual({ threadId, confirmResume: true });
+
+    expect(promptInstructions(provider.requests[2].prompt)).toEqual({
+      instructions: "Work directly on the requested goal.",
+      request: "Back to the original",
+    });
+
+    await send(session, { content: "Plain follow-up" });
+    await settled(session);
+    expect(provider.requests[3].prompt).toBe("Plain follow-up");
+  },
+);
+
+it("returns to a previous provider's native session with the current instructions", async () => {
+  const session = await create();
+  await send(session, { content: "Codex turn" });
+  const codexThread = (await settled(session)).session.threads.codex?.thread_id;
+  const antigravity = { ...selection, provider: "antigravity" };
+  await send(session, { content: "Antigravity turn", selection: antigravity });
+  await settled(session);
+
+  editProfile({ instructions: "Cite file paths in every answer." });
+  await send(session, { content: "Back on Codex", selection });
+  const returned = await settled(session);
+
+  expect(provider.requests[2].conversation).toEqual({ threadId: codexThread, confirmResume: true });
+  const { instructions, request } = promptInstructions(provider.requests[2].prompt);
+  expect(instructions).toBe("Cite file paths in every answer.");
+  expect(request).toContain("Antigravity turn");
+  expect(request).toContain("Back on Codex");
+
+  expect(returned.session.threads).toMatchObject({
+    codex: { thread_id: codexThread },
+    antigravity: { thread_id: provider.requests[1].runId },
+  });
 });
 
 it("refuses a turn on a model disabled in Settings and resumes it unchanged once re-enabled", async () => {
