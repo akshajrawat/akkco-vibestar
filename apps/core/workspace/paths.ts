@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { realpath, stat, mkdir, lstat } from "node:fs/promises";
+import { realpath, stat, mkdir, lstat, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, dirname, sep, resolve } from "node:path";
 
 import { AdeError, branchName, type WorkspaceAssignment, type Repository } from "../domain";
@@ -47,6 +47,19 @@ export const managedPath = async (root: string, path: string) => {
 
   return candidate;
 };
+
+export const claudeProjectsRoot = (root: string) => join(root, "state", "claude-sessions");
+
+export const claudeProjectsPath = (root: string, workspaceId: string) => {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workspaceId)) {
+    throw new AdeError("isolation", "Invalid Claude workspace ID.");
+  }
+
+  return managedPath(root, join(claudeProjectsRoot(root), workspaceId));
+};
+
+export const removeClaudeProjects = async (root: string, workspaceId: string) =>
+  rm(await claudeProjectsPath(root, workspaceId), { recursive: true, force: true });
 
 export const worktreePath = (
   root: string,

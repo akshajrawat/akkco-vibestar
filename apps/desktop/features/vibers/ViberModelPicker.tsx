@@ -26,7 +26,7 @@ const effortNames: Record<string, string> = {
   ultra: "Ultra",
 };
 
-const modelName = (name: string) =>
+export const modelName = (name: string) =>
   name
     .replace(/^GPT-/i, "")
     .replaceAll("-", " ")
@@ -42,6 +42,10 @@ interface ModelGroup {
 const groupModels = (provider: string, models: ProviderDetection["models"]) => {
   const groups = new Map<string, ModelGroup>();
   for (const model of models) {
+    if (model.hidden) {
+      continue;
+    }
+
     const suffix =
       provider === "antigravity"
         ? model.id.match(/-(low|medium|high|xhigh|max|ultra)$/)?.[1]
@@ -111,7 +115,14 @@ export const ViberModelPicker = ({
       ? current.model.slice(0, -effortSuffix.length)
       : current.model;
 
-  const name = selectedGroup?.label || (current.model ? modelName(fallbackModel) : "Choose model");
+  const savedAlias = selectedProvider?.models.find(
+    (model) => model.hidden && (current.model ? model.id === current.model : model.isDefault),
+  );
+
+  const name =
+    selectedGroup?.label ||
+    savedAlias?.label ||
+    (current.model ? modelName(fallbackModel) : "Choose model");
 
   const effortLabel = effortNames[current.effort] || current.effort;
 
@@ -125,10 +136,16 @@ export const ViberModelPicker = ({
     ? selectedGroups
     : groupModels(browsingProvider, browsingCatalog?.models || []);
 
-  const efforts =
-    sameProvider && (selectedGroup || current.model)
-      ? selectedGroup?.efforts || supportedEfforts(selectedProvider, current.model)
-      : [];
+  const selectedEfforts =
+    selectedGroup?.efforts || supportedEfforts(selectedProvider, current.model);
+
+  const adjustableEfforts =
+    current.provider === "claude" ||
+    (selectedEfforts.length === 1 && selectedEfforts[0] === "default")
+      ? selectedEfforts.filter((effort) => effort !== "default")
+      : selectedEfforts;
+
+  const efforts = sameProvider ? adjustableEfforts : [];
 
   const options = groups.map((group) => ({
     value: `${browsingProvider}:${group.id}`,
@@ -138,7 +155,12 @@ export const ViberModelPicker = ({
   }));
 
   const value = `${current.provider}:${selectedGroup?.id || current.model}`;
-  if (sameProvider && current.model && !options.some((option) => option.value === value)) {
+  if (
+    sameProvider &&
+    current.model &&
+    !savedAlias &&
+    !options.some((option) => option.value === value)
+  ) {
     options.push({
       value,
       label: disabledModels[current.provider]?.includes(current.model)
@@ -175,6 +197,7 @@ export const ViberModelPicker = ({
       triggerAppearance="chip"
       disabled={disabled}
       searchable
+      collapsedCount={4}
       closeOnSelect={false}
       onOpenChange={(open) => {
         if (open) {
@@ -197,7 +220,9 @@ export const ViberModelPicker = ({
       selectedLabel={
         <>
           {name}
-          {(selectedGroup || current.model) && !nameIncludesEffort && <span> {effortLabel}</span>}
+          {(selectedGroup || current.model) &&
+            (current.effort !== "default" || adjustableEfforts.includes("default")) &&
+            !nameIncludesEffort && <span> {effortLabel}</span>}
         </>
       }
       listNotice={
@@ -211,7 +236,7 @@ export const ViberModelPicker = ({
       popoverClassName="viber-model-popover"
       navigation={
         <div className="viber-model-providers" role="group" aria-label="Model providers">
-          {(["codex", "antigravity", "opencode"] as const).map((provider) => (
+          {(["codex", "antigravity", "opencode", "claude"] as const).map((provider) => (
             <button
               key={provider}
               type="button"

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { ArrowUp, AtSign, LoaderCircle, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, AtSign, LoaderCircle, Paperclip, Play, Square, X } from "lucide-react";
 
 import { useTaskView, updateTaskView } from "../../lib/taskView";
 import { containDialogFocus } from "../../lib/keyboard";
@@ -215,7 +215,9 @@ export const Composer = ({
   placeholder,
   sendLabel,
   onSend,
+  onContinue,
   stop,
+  stopping = false,
   model,
   context,
   busy,
@@ -232,7 +234,9 @@ export const Composer = ({
   placeholder: string;
   sendLabel: string;
   onSend: () => void;
+  onContinue?: { label: string; run: () => void };
   stop?: () => void;
+  stopping?: boolean;
   model?: ReactNode;
   context: ContextOption[];
   mentions?: ComposerMentionOption[];
@@ -710,23 +714,38 @@ export const Composer = ({
             type="button"
             variant="default"
             aria-label="Stop response"
-            title="Stop response"
+            aria-busy={stopping}
+            title={stopping ? "Stopping…" : "Stop response"}
+            disabled={stopping}
             onClick={stop}
           >
-            <Square size={14} />
+            {stopping ? <LoaderCircle size={16} className="spinning" /> : <Square size={14} />}
           </Button>
         )}
-        {(!stop || allowSendWithStop) && (
+        {!stop && onContinue && !content && !busy && !disabled && !attaching ? (
           <Button
-            type="submit"
+            type="button"
             variant="default"
-            aria-label={sendLabel}
-            aria-busy={busy}
-            title={busy ? "Request in progress…" : sendLabel}
-            disabled={busy || disabled || attaching || !content || tooLong}
+            className="composer-continue"
+            aria-label={onContinue.label}
+            title={onContinue.label}
+            onClick={onContinue.run}
           >
-            {busy ? <LoaderCircle size={16} className="spinning" /> : <ArrowUp size={16} />}
+            <Play size={16} />
           </Button>
+        ) : (
+          (!stop || allowSendWithStop) && (
+            <Button
+              type="submit"
+              variant="default"
+              aria-label={sendLabel}
+              aria-busy={busy}
+              title={busy ? "Request in progress…" : sendLabel}
+              disabled={busy || disabled || attaching || !content || tooLong}
+            >
+              {busy ? <LoaderCircle size={16} className="spinning" /> : <ArrowUp size={16} />}
+            </Button>
+          )
         )}
       </div>
       <small id={`composer-hint-${id}`} className="sr-only">

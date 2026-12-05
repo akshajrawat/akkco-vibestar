@@ -20,7 +20,7 @@ export class AdeError extends Error {
   }
 }
 
-export const providerIds = ["codex", "antigravity", "opencode"] as const;
+export const providerIds = ["codex", "antigravity", "opencode", "claude"] as const;
 
 export type ProviderId = (typeof providerIds)[number];
 

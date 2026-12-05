@@ -435,6 +435,11 @@ export const TeamChat = ({
           )}
 
           {failed && <RunError error={message.error || "This team response failed."} />}
+          {message.status === "completed" && message.error && (
+            <p className="subtle" role="status">
+              {message.error}
+            </p>
+          )}
 
           <div className="team-message-actions">
             <Button

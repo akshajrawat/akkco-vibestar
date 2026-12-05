@@ -374,22 +374,6 @@
   }
 }
 
-.viber-recovery-dialog {
-  @apply w-[min(760px,_calc(100vw_-_32px))] max-h-[calc(100dvh_-_32px)] p-6 overflow-auto;
-}
-
-.viber-recovery-dialog > * + * {
-  @apply mt-3.5;
-}
-
-.viber-recovery-inspection {
-  @apply overflow-auto whitespace-pre-wrap;
-}
-
-.viber-recovery-inspection pre {
-  @apply max-h-[50vh] overflow-auto wrap-anywhere whitespace-pre-wrap;
-}
-
 .viber-chat-page .user-message,
 .viber-chat-page .saved-assistant-message,
 .viber-chat-page .message-event,
@@ -442,6 +426,15 @@
 .viber-chat-page .saved-assistant-message:hover .message-actions,
 .viber-chat-page .saved-assistant-message:focus-within .message-actions {
   @apply opacity-100 pointer-events-auto;
+}
+
+/* A tab on the composer's top edge, so it reads as part of the prompt box. */
+.viber-chat-page .viber-waiting-banner {
+  @apply -mb-2 mx-4 flex items-center gap-3 px-4 py-2.5 rounded-t-[14px] bg-surface-elevated border border-b-0 border-border-default;
+}
+
+.viber-chat-page .viber-waiting-icon {
+  @apply shrink-0 text-ink-secondary motion-safe:animate-[pulse_2s_ease-in-out_infinite];
 }
 
 .viber-chat-page .chat-input {

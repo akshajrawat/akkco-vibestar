@@ -27,9 +27,11 @@ import type { MemoryTurnScope } from "../../vibers/memory";
 import { codexMemoryEvent } from "../providers/codex/codex-conversation";
 import {
   object,
+  isClaudeCreditsMessage,
   providerCapability,
   type AgentProvider,
   type AgentRunRequest,
+  isUsageLimit,
   configurationError,
   modelAvailabilityError,
   type ProviderDetection,
@@ -55,12 +57,14 @@ interface AgentRunOptions {
   schema?: z.ZodType;
   nativeTools?: NativeToolAttachment;
   systemInstructions?: string;
+  turnInstructions?: string;
   background?: boolean;
   contextPaths?: string[];
   conversation?: { threadId?: string; instructions?: string; context?: string };
   originalPrompt?: string;
   detachedSessionId?: string;
-  viberSession?: { sessionId: string; messageId: string };
+  /** `checkoutSessionId` runs the turn in another Viber session's workspace, for a message it sent. */
+  viberSession?: { sessionId: string; messageId: string; checkoutSessionId?: string };
   teamConversation?: TeamConversation;
   memory?: {
     service: ViberMemory;
@@ -72,6 +76,8 @@ interface AgentRunOptions {
 export class AgentRunner {
   private readonly detections = new Map<string, { at: number; value: ProviderDetection }>();
 
+  private detectionGeneration = 0;
+
   constructor(
     private readonly root: string,
     private readonly db: Database,
@@ -80,7 +86,10 @@ export class AgentRunner {
     private readonly providers: (stage: number, provider?: ProviderId) => AgentProvider,
   ) {}
 
-  clearProviderDetection = () => this.detections.clear();
+  clearProviderDetection = () => {
+    this.detectionGeneration += 1;
+    this.detections.clear();
+  };
 
   private detect = async (provider: AgentProvider, signal: AbortSignal) => {
     signal.throwIfAborted();
@@ -89,6 +98,7 @@ export class AgentRunner {
       return cached.value;
     }
 
+    const generation = this.detectionGeneration;
     const value = await provider.detect(this.root, signal);
     signal.throwIfAborted();
     // Cache successful official discovery briefly, never authentication failures or fixture capabilities.
@@ -96,7 +106,7 @@ export class AgentRunner {
       value.capabilities.includes(providerCapability.officialCli) &&
       value.installed &&
       value.connected &&
-      value.capabilities.length
+      generation === this.detectionGeneration
     ) {
       this.detections.set(provider.name, { at: Date.now(), value });
     }
@@ -110,102 +120,6 @@ export class AgentRunner {
     execution: AgentExecution,
     options: AgentRunOptions,
   ) => this.execute(owner, signal, execution, options);
-
-  preloadViberThread = async (
-    sessionId: string,
-    workspace: string,
-    preparation: NonNullable<ReturnType<ViberSessionStore["continuationPreparation"]>>,
-    signal: AbortSignal,
-  ) => {
-    const { execution, thread, context, instructions } = preparation;
-    const provider = this.providers(0, "codex");
-    const detection = await this.detect(provider, signal);
-
-    const invalid =
-      modelAvailabilityError(detection, execution.model, this.db.settings().disabled_models) ||
-      configurationError(detection, execution);
-
-    const model = execution.model || detection.models.find((entry) => entry.isDefault)?.id;
-    if (
-      !detection.connected ||
-      !detection.capabilities.includes(providerCapability.nativeConversations)
-    ) {
-      throw new AdeError(
-        "context",
-        "Connect Codex with native conversation support to preload history.",
-      );
-    }
-
-    if (invalid || !model) {
-      throw new AdeError("model", invalid || "Choose a Codex model before preloading history.");
-    }
-
-    if (thread && !context) {
-      return { threadId: thread.thread_id, model };
-    }
-
-    const store = new ViberSessionStore(this.db);
-    const assignment = store.workspace(sessionId);
-    const cwd = await this.git.assertOwnedTask(assignment);
-    if (cwd !== workspace) {
-      throw new AdeError("isolation", "Viber workspace does not match its saved session.");
-    }
-
-    const direct = provider.invocation({
-      runId: randomUUID(),
-      cwd,
-      stage: 0,
-      access: execution.access,
-      config: { ...execution, model },
-      prompt: "",
-      schema: {},
-      schemaPath: "",
-      workspaceType: "utility",
-      conversation: { threadId: thread?.thread_id, confirmResume: thread ? true : undefined },
-      preload: { instructions, context, only: true },
-    });
-
-    if (direct.program !== "codex" || !direct.inputProtocol) {
-      throw new AdeError("context", "Codex context-only preload is unavailable.");
-    }
-
-    const invocation = await sandboxInvocation(
-      this.root,
-      this.db,
-      assignment,
-      direct,
-      true,
-      undefined,
-      "codex",
-      workspace,
-      [],
-      sessionId,
-    );
-
-    let threadId: string | null = null;
-
-    const output = await execute({
-      ...invocation,
-      cwd,
-      signal,
-      timeoutMs: execution.timeout_secs * 1000,
-      onLine: (stream, line) => {
-        if (stream === "stdout") {
-          const id = provider.conversationId(object(JSON.parse(line)));
-          if (id) {
-            store.assertUnsharedThread(sessionId, execution.provider, id);
-            threadId = id;
-          }
-        }
-      },
-    });
-
-    if (output.code !== 0 || !threadId || (thread && threadId !== thread.thread_id)) {
-      throw new AdeError("context", "Codex did not prepare the requested thread.");
-    }
-
-    return { threadId, model };
-  };
 
   private execute = async (
     t: { id: string },
@@ -239,7 +153,10 @@ export class AgentRunner {
       );
     }
 
-    const workspaceSessionId = options.viberSession?.sessionId ?? options.detachedSessionId;
+    const workspaceSessionId = options.viberSession
+      ? (options.viberSession.checkoutSessionId ?? options.viberSession.sessionId)
+      : options.detachedSessionId;
+
     if (
       options.detachedSessionId &&
       (!options.background ||
@@ -256,6 +173,11 @@ export class AgentRunner {
     const viberWorkspace = workspaceSessionId
       ? new ViberSessionStore(this.db).workspace(workspaceSessionId)
       : null;
+
+    // A turn in another session's checkout keeps its provider sessions in its own workspace.
+    const providerWorkspaceId = options.viberSession?.checkoutSessionId
+      ? new ViberSessionStore(this.db).workspace(options.viberSession.sessionId).id
+      : undefined;
 
     if (viberWorkspace && options.workspace !== viberWorkspace.worktree_path) {
       throw new AdeError(
@@ -301,6 +223,7 @@ export class AgentRunner {
     const usage = new Usage(this.db);
     const purpose = options.purpose;
     const resumeThreadId = options.conversation?.threadId ?? null;
+    const delivery = options.viberSession ? { promptDispatched: false } : {};
 
     this.db.transaction(() => {
       usage.start(id, {
@@ -323,7 +246,12 @@ export class AgentRunner {
         purpose,
         options.viberSession?.sessionId || null,
         options.viberSession?.messageId || null,
-        JSON.stringify({ configuration: execution, output_schema: schema, resumeThreadId }),
+        JSON.stringify({
+          configuration: execution,
+          output_schema: schema,
+          resumeThreadId,
+          ...delivery,
+        }),
       );
 
       if (options.viberSession) {
@@ -428,7 +356,7 @@ export class AgentRunner {
       if (!detection.installed || !detection.capabilities.length) {
         throw new AdeError(
           "provider_unavailable",
-          detection.error || `${provider.name} CLI is unavailable`,
+          detection.error || `${provider.name} is unavailable`,
         );
       }
 
@@ -504,7 +432,7 @@ export class AgentRunner {
         );
       }
 
-      const acpConversation =
+      let acpConversation =
         acpProvider && supportsAcp && (!resumeThreadId || savedProtocol === "acp");
 
       if (acpProvider && !provider.traits.printConversations && !acpConversation) {
@@ -532,6 +460,7 @@ export class AgentRunner {
           ...(options.systemInstructions ? { native_system: 1 } : {}),
           output_schema: schema,
           resumeThreadId,
+          ...delivery,
         }),
         id,
       );
@@ -553,7 +482,7 @@ export class AgentRunner {
             conversationId,
             selectedConfig.model,
             injectedThrough,
-            conversationProtocol,
+            acpConversation ? "acp" : conversationProtocol,
           );
         }
 
@@ -570,17 +499,36 @@ export class AgentRunner {
         this.db.run(`UPDATE ${table} SET conversation_id=? WHERE id=?`, conversationId, id);
       };
 
+      const onPromptDispatch = options.viberSession
+        ? (supportsSessionResume: boolean) => {
+            this.db.run(
+              "UPDATE utility_runs SET execution=json_set(execution,'$.promptDispatched',1,'$.supportsSessionResume',?) WHERE id=?",
+              Number(supportsSessionResume),
+              id,
+            );
+          }
+        : undefined;
+
       let awaitingContext = false;
 
-      const prepareInvocation = (
+      const prepareInvocation = async (
         text: string,
         thread: AgentRunRequest["conversation"],
         preload?: AgentRunRequest["preload"],
         historyRowid?: number,
       ) => {
-        awaitingContext = !!preload?.context;
+        awaitingContext = !!preload?.context || (conversation && provider.name === "claude");
 
-        const directInvocation = provider.invocation({
+        const systemInstructions =
+          provider.traits.systemInstructionsOnce &&
+          thread?.threadId &&
+          hasSystemInstructions(thread.threadId)
+            ? undefined
+            : options.systemInstructions;
+
+        const { viberSession } = options;
+
+        const request: AgentRunRequest = {
           runId: id,
           cwd: providerCwd,
           stage: 0,
@@ -591,17 +539,15 @@ export class AgentRunner {
           schemaPath,
           schema: outputSchema,
           systemInstructions:
-            provider.traits.systemInstructionsOnce &&
-            thread?.threadId &&
-            hasSystemInstructions(thread.threadId)
-              ? undefined
-              : options.systemInstructions,
+            [systemInstructions, options.turnInstructions].filter(Boolean).join("\n\n") ||
+            undefined,
           background: options.background,
           nativeTools: options.nativeTools?.server,
           nativeToolNames: options.nativeTools?.names,
           workspaceType: "utility",
           conversation: thread,
           signal: runSignal,
+          onPromptDispatch,
           viberMemory:
             memory && provider.traits.memory
               ? {
@@ -612,8 +558,44 @@ export class AgentRunner {
                     : undefined,
                 }
               : undefined,
-          preload: preload?.context
+          onStoppedSession:
+            viberSession && provider.name === "claude"
+              ? (threadId, usable) => {
+                  if (!usable && (threadId === nativeThreadId || threadId === resumeThreadId)) {
+                    new ViberSessionStore(this.db).forgetThread(
+                      viberSession.sessionId,
+                      "claude",
+                      threadId,
+                    );
+                  }
+
+                  if (!usable || (nativeThreadId && nativeThreadId !== threadId)) {
+                    return;
+                  }
+
+                  if (!nativeThreadId) {
+                    recordConversation(threadId, historyRowid);
+                  }
+
+                  this.db.run(
+                    "UPDATE utility_runs SET execution=json_set(execution,'$.stoppedSession',?) WHERE id=?",
+                    threadId,
+                    id,
+                  );
+                }
+              : undefined,
+          onTranscriptLost:
+            viberSession && provider.name === "claude"
+              ? (threadId) =>
+                  this.db.run(
+                    "UPDATE utility_runs SET execution=json_set(execution,'$.transcriptLost',?) WHERE id=?",
+                    threadId,
+                    id,
+                  )
+              : undefined,
+          preload: awaitingContext
             ? {
+                instructions: "",
                 ...preload,
                 onInjected: (threadId) => {
                   recordConversation(threadId, historyRowid);
@@ -621,7 +603,9 @@ export class AgentRunner {
                 },
               }
             : preload,
-        });
+        };
+
+        const directInvocation = await provider.invocation(request);
 
         return sandboxInvocation(
           this.root,
@@ -637,11 +621,12 @@ export class AgentRunner {
           sharedComputer,
           options.nativeTools,
           options.background,
+          providerWorkspaceId,
         );
       };
 
       const confirmResume =
-        (options.originalPrompt !== undefined || team !== undefined) && resumeThreadId !== null;
+        (options.viberSession !== undefined || team !== undefined) && resumeThreadId !== null;
 
       const deadline = Date.now() + config.timeout_secs * 1000;
 
@@ -811,18 +796,26 @@ export class AgentRunner {
         },
       };
 
-      const run = (next: typeof invocation) => execute({ ...processOptions, ...next });
+      const run = (next: typeof invocation) =>
+        execute({
+          ...processOptions,
+          ...next,
+          beforeSpawn: () => {
+            processOptions.beforeSpawn?.();
+            if (!next.inputProtocol) {
+              onPromptDispatch?.(provider.traits.nativeConversations);
+            }
+          },
+        });
 
       let output;
       try {
         output = await run(invocation);
       } catch (error) {
-        // ACP rejects a missing session during setup, before any prompt is dispatched.
+        // Provider adapters report this error only during setup, before sending the prompt.
         if (
           resumeThreadId === null ||
-          (!confirmResume && !acpConversation) ||
           (!options.viberSession && !team) ||
-          (!team && provider.traits.acp && !acpConversation) ||
           !(error instanceof AdeError) ||
           error.kind !== "thread_resume_rejected"
         ) {
@@ -835,25 +828,35 @@ export class AgentRunner {
         }
 
         const fresh = options.viberSession
-          ? new ViberSessionStore(this.db).startFreshContinuation(
+          ? new ViberSessionStore(this.db).recoverThread(
               options.viberSession.sessionId,
               options.viberSession.messageId,
             )
-          : { prompt: team!.freshPrompt(), preload: undefined, historyRowid: undefined };
+          : team!.freshPrompt();
+
+        if (fresh === null) {
+          throw new AdeError(
+            "viber_session_reopen_failed",
+            "The provider rejected the saved session.",
+          );
+        }
 
         if (team) {
           this.db.run(
             "UPDATE utility_runs SET prompt=?,execution=json_set(execution,'$.resumeThreadId',NULL) WHERE id=?",
-            redact(fresh.prompt),
+            redact(fresh),
             id,
           );
         }
 
+        acpConversation =
+          acpConversation || Boolean(options.viberSession && acpProvider && supportsAcp);
+
+        this.emit({ event: "changed", session_id: sessionId });
+
         const freshInvocation = await prepareInvocation(
-          fresh.prompt,
+          fresh,
           acpConversation ? { protocol: "acp" } : {},
-          fresh.preload,
-          fresh.historyRowid,
         );
 
         failure = undefined;
@@ -871,12 +874,23 @@ export class AgentRunner {
       }
 
       code = output.code;
+      const failureMessage = object(failure).message;
+      if (provider.name === "claude" && isClaudeCreditsMessage(failureMessage)) {
+        throw new AdeError("provider_failed", failureMessage);
+      }
+
       if (code !== 0 || failure) {
+        const diagnostic = JSON.stringify(failure);
+        const stderrLimited = isUsageLimit(output.stderr);
+        const detail = stderrLimited || !diagnostic ? output.stderr.slice(-6000) : diagnostic;
+
         throw new AdeError(
-          "provider_failed",
+          stderrLimited || (diagnostic && isUsageLimit(diagnostic))
+            ? "usage_limit"
+            : "provider_failed",
           privateContext
             ? `${provider.name} failed to complete this turn (exit ${code}).`
-            : `${provider.name} / ${purpose} exited ${code}: ${JSON.stringify(failure) || output.stderr.slice(-6000)}. Retry after resolving the provider error.`,
+            : `${provider.name} / ${purpose} exited ${code}: ${detail}. Retry after resolving the provider error.`,
           { provider: provider.name, stage: 0, code },
         );
       }
@@ -942,16 +956,25 @@ export class AgentRunner {
     } catch (error) {
       this.detections.delete(provider.name);
 
-      const e = privateContext
-        ? new AdeError(
-            error instanceof AdeError ? error.kind : "provider_failed",
-            signal.aborted
-              ? "Run cancelled"
-              : privateStopReason
-                ? `${provider.label} stopped the turn (${privateStopReason}).`
-                : "The provider did not complete the Viber turn.",
-          )
-        : outputFailure || error;
+      const kind = error instanceof AdeError ? error.kind : "provider_failed";
+
+      const usageLimited =
+        kind === "usage_limit" ||
+        kind === "rate_limit" ||
+        (error instanceof AdeError && isClaudeCreditsMessage(error.message)) ||
+        (kind === "provider_failed" && error instanceof Error && isUsageLimit(error.message));
+
+      const e =
+        privateContext && !(error instanceof AdeError && isClaudeCreditsMessage(error.message))
+          ? new AdeError(
+              kind,
+              signal.aborted
+                ? "Run cancelled"
+                : privateStopReason
+                  ? `${provider.label} stopped the turn (${privateStopReason}).`
+                  : "The provider did not complete the Viber turn.",
+            )
+          : outputFailure || error;
 
       utilityEvent({
         kind: signal.aborted ? "run.cancelled" : "run.failed",
@@ -959,15 +982,19 @@ export class AgentRunner {
       });
 
       const status = signal.aborted ? "cancelled" : "failed";
+
       usage.finish(id, started, status, redact(e instanceof Error ? e.message : String(e)));
 
       this.db.run(
-        `UPDATE ${table} SET status=?,ended_at=?,exit_code=?,output=?,error=? WHERE id=?`,
+        `UPDATE ${table} SET status=?,ended_at=?,exit_code=?,output=?,error=?,
+          execution=CASE WHEN ? THEN json_set(execution,'$.errorKind','usage_limit') ELSE execution END
+          WHERE id=?`,
         status,
         now(),
         code,
         privateContext || final === undefined ? null : JSON.stringify(final),
         redact(String(e)),
+        Number(usageLimited && status === "failed" && !!options.viberSession),
         id,
       );
 

@@ -1,5 +1,6 @@
 import type { ProviderId } from "../../domain";
 import { AntigravityProvider } from "./antigravity/antigravity";
+import { ClaudeProvider } from "./claude";
 import { CodexProvider } from "./codex/codex";
 import { OpenCodeProvider } from "./opencode/opencode";
 import type { AgentProvider, ProviderTraits } from "./contracts";
@@ -14,6 +15,7 @@ export const providerFactories: Record<ProviderId, () => AgentProvider> = {
   codex: () => new CodexProvider(),
   antigravity: () => new AntigravityProvider(),
   opencode: () => new OpenCodeProvider(),
+  claude: () => new ClaudeProvider(),
 };
 
 export const createProvider = (provider: ProviderId = "codex"): AgentProvider =>
