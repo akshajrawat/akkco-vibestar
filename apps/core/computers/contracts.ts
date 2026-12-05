@@ -16,10 +16,14 @@ export interface DesktopSession {
   password: string;
 }
 
+export const computerSetupSteps = ["docker", "image", "desktop", "verify"] as const;
+export type ComputerSetupStep = (typeof computerSetupSteps)[number];
+
 export interface ComputerStatus {
   status: "starting" | "ready" | "stopped" | "error";
   error: string | null;
   progress?: string;
+  setup_step?: ComputerSetupStep;
   docker: { ready: boolean; detail: string } | null;
   has_data: boolean;
   reset_pending?: boolean;
@@ -33,10 +37,6 @@ export interface ComputerRpc {
   "computer.desktop.connect": {
     input: { controller_id: string };
     output: DesktopSession;
-  };
-  "computer.desktop.takeover": {
-    input: { controller_id: string; active: boolean };
-    output: null;
   };
   "computer.desktop.release": { input: { controller_id: string }; output: null };
 }

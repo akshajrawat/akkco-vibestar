@@ -6,7 +6,7 @@ import { AdeError } from "../domain";
 import { cleanEnvironment } from "../execution/runtime/process";
 import type { DesktopSession } from "./contracts";
 import type { ComputerDocker } from "./docker";
-import { humanControlFile, vncPasswordFile, websockifyPort } from "./image";
+import { vncPasswordFile, websockifyPort } from "./image";
 import { guestExec } from "./services";
 
 type Target = { socket: string; id: string; startedAt: string; bootToken: string };
@@ -19,8 +19,6 @@ interface Session extends DesktopSession {
   client?: WebSocket;
   upstream?: WebSocket;
   process?: ChildProcessByStdio<Writable, Readable, null>;
-  human: boolean;
-  control: Promise<unknown>;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -40,16 +38,10 @@ export class ComputerDesktop {
 
   private closing?: Promise<void>;
 
-  private controlDirty = false;
-
   constructor(
     private readonly docker: ComputerDocker,
     private readonly running: () => Promise<Target>,
-    private readonly onControlReleased: () => void = () => {},
   ) {}
-
-  /** Whether a person currently holds control of mouse and keyboard. */
-  takeover = () => this.controlDirty || Boolean(this.session?.human);
 
   connect = async (key: string): Promise<DesktopSession> => {
     if (this.acquiring || this.closing) {
@@ -94,10 +86,6 @@ export class ComputerDesktop {
     }
   };
 
-  takeoverSession = async (key: string, active: boolean) => {
-    await this.changeControl(this.owns(key), active);
-  };
-
   close = async (key?: string): Promise<void> => {
     const session = this.session;
     if (!session) {
@@ -128,14 +116,6 @@ export class ComputerDesktop {
     await this.closing;
   };
 
-  private owns = (key: string) => {
-    if (this.session?.key !== key) {
-      throw new AdeError("desktop_disconnected", "Reconnect to the Shared Computer desktop.");
-    }
-
-    return this.session;
-  };
-
   private password = async (target: Target) => {
     const value = await this.docker.command(
       target.socket,
@@ -152,18 +132,6 @@ export class ComputerDesktop {
 
   private create = async (key: string, target: Target): Promise<Session> => {
     const password = await this.password(target);
-
-    if (this.controlDirty) {
-      await this.docker
-        .command(target.socket, guestExec(target, ["rm", "-f", humanControlFile]), {
-          timeoutMs: 5000,
-        })
-        .then(() => {
-          this.controlDirty = false;
-        })
-        .catch(() => undefined);
-    }
-
     const token = randomBytes(32).toString("hex");
 
     const server = new WebSocketServer({
@@ -193,8 +161,6 @@ export class ComputerDesktop {
         password,
         target,
         server,
-        human: false,
-        control: Promise.resolve(),
       };
 
       server.on("connection", (client) => this.attach(session, client));
@@ -320,7 +286,6 @@ export class ComputerDesktop {
       }
 
       session.client = undefined;
-      void this.changeControl(session, false).catch(() => undefined);
       this.refresh(session, reconnectGraceMs);
     });
 
@@ -328,42 +293,6 @@ export class ComputerDesktop {
     child.on("error", fail);
 
     this.refresh(session);
-  };
-
-  private changeControl = (session: Session, active: boolean): Promise<void> => {
-    const change = session.control.then(async () => {
-      if (session.human === active && !(active === false && this.controlDirty)) {
-        return;
-      }
-
-      await this.docker.command(
-        session.target.socket,
-        guestExec(session.target, [
-          active ? "touch" : "rm",
-          ...(active ? [] : ["-f"]),
-          humanControlFile,
-        ]),
-        { timeoutMs: 5000 },
-      );
-
-      session.human = active;
-      this.controlDirty = false;
-      if (!active) {
-        try {
-          this.onControlReleased();
-        } catch {
-          // Waking the queue is best-effort; the next scheduling event also retries it.
-        }
-      }
-    });
-
-    session.control = change.catch(() => {
-      if (!active) {
-        this.controlDirty = true;
-      }
-    });
-
-    return change;
   };
 
   private refresh = (session: Session, delay?: number) => {
@@ -404,7 +333,5 @@ export class ComputerDesktop {
         resolve();
       }
     });
-
-    await this.changeControl(session, false).catch(() => undefined);
   };
 }

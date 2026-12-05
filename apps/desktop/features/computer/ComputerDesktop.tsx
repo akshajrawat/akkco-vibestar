@@ -1,12 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import {
-  Clipboard,
-  Maximize2,
-  Minimize2,
-  Monitor,
-  MousePointerClick,
-  RotateCw,
-} from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Maximize2, Minimize2, Monitor, RotateCw } from "lucide-react";
 import RFB from "@novnc/novnc";
 import type { ComputerRpc } from "../../../core/computers/contracts";
 import { Button } from "../../components/ui/button";
@@ -19,18 +12,12 @@ type Scope = ComputerRpc["computer.desktop.connect"]["input"];
 export const ComputerDesktop = () => {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [error, setError] = useState("");
-  const [takeover, setTakeover] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [clipboardOpen, setClipboardOpen] = useState(false);
-  const [clipboard, setClipboard] = useState("");
-  const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const host = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const client = useRef<RFB>(null);
   const controller = useRef<string>(undefined);
-  const controlled = useRef(false);
   const released = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
@@ -86,7 +73,6 @@ export const ComputerDesktop = () => {
         viewer.resizeSession = false;
         viewer.clipViewport = false;
         viewer.focusOnClick = true;
-        viewer.viewOnly = !controlled.current;
         client.current = viewer;
 
         viewer.addEventListener("connect", () => {
@@ -106,8 +92,6 @@ export const ComputerDesktop = () => {
           }
 
           client.current = null;
-          controlled.current = false;
-          setTakeover(false);
           setPhase("disconnected");
 
           const clean = (event as CustomEvent<{ clean?: boolean }>).detail?.clean;
@@ -129,12 +113,6 @@ export const ComputerDesktop = () => {
           fatal = true;
           setError("The desktop rejected the connection. Reconnect to retry.");
         });
-
-        viewer.addEventListener("clipboard", (event) => {
-          if (active) {
-            setClipboard((event as CustomEvent<{ text?: string }>).detail?.text ?? "");
-          }
-        });
       } catch (reason) {
         if (!active) {
           return;
@@ -153,7 +131,6 @@ export const ComputerDesktop = () => {
       clearTimeout(retry);
       client.current?.disconnect();
       client.current = null;
-      controlled.current = false;
       target?.replaceChildren();
 
       released.current = released.current
@@ -161,51 +138,6 @@ export const ComputerDesktop = () => {
         .catch(() => undefined);
     };
   }, [attempt]);
-
-  useEffect(() => {
-    const change = () => setFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener("fullscreenchange", change);
-    return () => document.removeEventListener("fullscreenchange", change);
-  }, []);
-
-  const control = async (active: boolean) => {
-    const id = controller.current;
-    const viewer = client.current;
-    if (!id || !viewer) {
-      setError("Reconnect the desktop before changing control.");
-      return;
-    }
-
-    setBusy(true);
-    try {
-      await computerRpc("computer.desktop.takeover", { controller_id: id, active });
-      controlled.current = active;
-      setTakeover(active);
-      setError("");
-
-      const current = client.current;
-      if (current) {
-        current.viewOnly = !active;
-        if (active) {
-          current.focus();
-        } else {
-          current.blur();
-        }
-      }
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const fullscreenFrame = useCallback(async () => {
-    if (document.fullscreenElement) {
-      await document.exitFullscreen();
-    } else {
-      await frame.current?.requestFullscreen();
-    }
-  }, []);
 
   const leave = (event: KeyboardEvent<HTMLDivElement>) => {
     if (
@@ -217,7 +149,7 @@ export const ComputerDesktop = () => {
     ) {
       event.preventDefault();
       event.stopPropagation();
-      void control(false);
+      client.current?.blur();
       frame.current?.focus();
     }
   };
@@ -238,90 +170,6 @@ export const ComputerDesktop = () => {
           : "flex flex-col gap-3 outline-none"
       }
     >
-      <div className="flex flex-wrap items-center gap-2">
-        {phase === "connected" ? (
-          <Button
-            variant={takeover ? "default" : "secondary"}
-            busy={busy}
-            onClick={() => void control(!takeover)}
-          >
-            <MousePointerClick size={14} />
-            {takeover ? "Release control" : "Take control"}
-          </Button>
-        ) : null}
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label={expanded ? "Exit expanded desktop" : "Expand desktop"}
-          title={expanded ? "Exit expanded desktop" : "Expand desktop"}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label={fullscreen ? "Exit fullscreen desktop" : "Fullscreen desktop"}
-          title={fullscreen ? "Exit fullscreen desktop" : "Fullscreen desktop"}
-          onClick={() => void fullscreenFrame()}
-        >
-          <Monitor size={14} />
-        </Button>
-        <Button
-          size="icon"
-          variant={clipboardOpen ? "secondary" : "ghost"}
-          aria-label="Desktop clipboard"
-          title="Desktop clipboard"
-          onClick={() => setClipboardOpen((value) => !value)}
-        >
-          <Clipboard size={14} />
-        </Button>
-        <p className="text-xs text-ink-muted">
-          {takeover
-            ? "You control the desktop. Press F6 to hand control back to Vibestar."
-            : "Viewing only."}
-        </p>
-      </div>
-
-      {clipboardOpen && (
-        <div className="flex flex-col gap-2 rounded-xl border border-border-default p-2">
-          <textarea
-            className="min-h-16 w-full resize-y rounded-lg bg-surface-hover p-2 text-xs"
-            aria-label="Shared Computer clipboard"
-            value={clipboard}
-            onChange={(event) => setClipboard(event.target.value)}
-            spellCheck={false}
-          />
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              disabled={!takeover}
-              title={takeover ? undefined : "Take control to send clipboard text"}
-              onClick={() => {
-                if (clipboard) {
-                  client.current?.clipboardPasteFrom(clipboard);
-                }
-              }}
-            >
-              Send to computer
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => {
-                if (clipboard) {
-                  void navigator.clipboard.writeText(clipboard).catch(() => undefined);
-                }
-              }}
-            >
-              Copy to Vibestar
-            </Button>
-          </div>
-          <p className="text-xs text-ink-muted">
-            The clipboard is shared only when you send or copy it.
-          </p>
-        </div>
-      )}
-
       {error && phase === "connected" ? (
         <p role="alert" className="text-xs text-accent-red">
           {error}
@@ -360,6 +208,16 @@ export const ComputerDesktop = () => {
             )}
           </div>
         ) : null}
+        <Button
+          size="icon"
+          variant="ghost"
+          className="absolute right-2 bottom-2 bg-black/60 text-white hover:bg-black/80"
+          aria-label={expanded ? "Exit expanded desktop" : "Expand desktop"}
+          title={expanded ? "Exit expanded desktop" : "Expand desktop"}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+        </Button>
       </div>
     </div>
   );

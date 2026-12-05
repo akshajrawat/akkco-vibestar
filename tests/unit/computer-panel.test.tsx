@@ -136,6 +136,46 @@ it("keeps the desktop mounted when a power action is rejected", async () => {
   expect(screen.getByRole("status", { name: "Computer: Ready" })).toBeTruthy();
 });
 
+it("shows completed setup steps and updates the live activity before the desktop opens", () => {
+  const starting: ComputerStatus = {
+    ...stopped,
+    status: "starting",
+    setup_step: "image",
+    progress: "Installing the Linux desktop and its tools…",
+  };
+
+  const { rerender } = render(<ComputerPanel supported status={starting} />);
+
+  const getProgress = () =>
+    screen.getByRole<HTMLProgressElement>("progressbar", {
+      name: "Completed desktop setup steps",
+    });
+
+  expect(getProgress().value).toBe(1);
+  expect(getProgress().max).toBe(4);
+  expect(screen.getByText("Step 2 of 4")).toBeTruthy();
+  expect(screen.getByText("Prepare the desktop image").getAttribute("aria-current")).toBe("step");
+  expect(screen.getByText(starting.progress!).getAttribute("role")).toBe("status");
+
+  rerender(
+    <ComputerPanel
+      supported
+      status={{
+        ...starting,
+        setup_step: "verify",
+        progress: "Checking the desktop connection and shared files…",
+      }}
+    />,
+  );
+
+  expect(getProgress().value).toBe(3);
+  expect(screen.getByText("Checking the desktop connection and shared files…")).toBeTruthy();
+
+  rerender(<ComputerPanel supported status={{ ...stopped, status: "ready" }} />);
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.getByText("Interactive desktop")).toBeTruthy();
+});
+
 it("does not offer power controls when Shared Computer is unsupported", () => {
   render(<ComputerPanel supported={false} control={vi.fn()} />);
 

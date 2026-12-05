@@ -165,20 +165,22 @@ flowchart TD
 flowchart LR
     Startup["App Initial Load"] --> BootToast["Merged Initial Load Toast (WSL + Computer)"]
     Startup --> AutoStart["Auto-start Shared Computer"]
-    TopBar["Top Bar · Computer Icon"] --> Panel["Computer Panel · Labeled Status"]
+    TopBar["Top Bar · Computer Icon"] --> Panel["Computer Panel · Live setup checklist and current activity"]
     AutoStart --> Docker{"Docker reachable?"}
     Docker -->|No| StartDocker["Backend starts Docker in the background and waits for the engine"]
     StartDocker -->|Ready| Image
     StartDocker -->|Failed| Unavailable
     Docker -->|Yes| Image{"Current version under the reusable image tag?"}
-    Image -->|No| Build["Building the Shared Computer image · Progress in panel and toast"]
+    Image -->|No| Build["Build desktop image · Linux base, desktop packages, image export"]
     Build --> Cleanup["Remove superseded unused Shared Computer images"]
     Image -->|Yes| Cleanup
     Cleanup --> Verify{"Healthy guest boot and shared write probe?"}
     Verify -->|Yes| Desktop["XFCE desktop · Panel, Terminal, Files, Chromium on demand"]
-    Desktop --> View["noVNC live desktop in the Computer panel · Take control or view only, F6 returns focus"]
-    View -->|Mouse, keyboard, or clipboard| Desktop
-    View -->|Release control| Agents["Vibers resume CDP, xdotool, scrot and guest commands"]
+    Desktop --> View["noVNC live desktop in the Computer panel · Shared control, F6 returns focus"]
+    View -->|Mouse and keyboard alongside Vibers| Desktop
+    View -->|Close viewer| Disconnect["Viewer connection closes · Viber runs and queue continue"]
+    Agents["Vibers · CDP, xdotool, scrot and guest commands"] --> Desktop
+    Agents -->|First browser open| Chromium["Start Chromium if needed · URL opens through browser policy"]
     Verify -->|No| Unavailable["Unavailable · startup error"]
     Panel --> Desktop
     Panel --> Pending{"Reset incomplete?"}

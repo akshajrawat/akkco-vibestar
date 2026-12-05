@@ -333,17 +333,7 @@ it.skipIf(process.env.VIBESTAR_DOCKER_TEST !== "1")(
       expect(protocol.toString("latin1")).toMatch(/^RFB 003\.\d{3}\n$/);
       desktopStream.close();
 
-      // An agent can still drive the visible browser through xdotool.
-      await docker("exec", name, "xdotool", "getactivewindow", "getwindowname");
-
-      // Human takeover suspends competing agent mouse and keyboard input.
-      await call("computer.desktop.takeover", { controller_id, active: true });
-
-      await expect(
-        docker("exec", name, "xdotool", "getactivewindow", "getwindowname"),
-      ).rejects.toThrow(/user control/);
-
-      await call("computer.desktop.takeover", { controller_id, active: false });
+      // An agent can still drive the visible browser through xdotool while a person is connected.
       await docker("exec", name, "xdotool", "getactivewindow", "getwindowname");
 
       const browserState = () =>

@@ -414,11 +414,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
               );
             }
 
-            return (
-              !this.host.computers.busy() &&
-              !this.host.computers.desktop.takeover() &&
-              !this.userActions.hasActive()
-            );
+            return !this.host.computers.busy() && !this.userActions.hasActive();
           },
           reserve: this.host.computers.reserve,
         }
@@ -468,13 +464,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           const assertNoTakeover = () => {
             if (this.userActions.active()) {
               throw new AdeError("busy", "A user is signing in on Shared Computer.");
-            }
-
-            if (this.host.computers.desktop.takeover()) {
-              throw new AdeError(
-                "user_control",
-                "The user is controlling Shared Computer. Wait until they release control.",
-              );
             }
           };
 
@@ -669,9 +658,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 signal,
                 run,
                 () =>
-                  this.host.db.settings().allow_viber_communication &&
-                  !this.host.computers.desktop.takeover() &&
-                  !this.userActions.active(),
+                  this.host.db.settings().allow_viber_communication && !this.userActions.active(),
               )
             : await run();
 

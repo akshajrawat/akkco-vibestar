@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ComputerDocker, type ContainerInspection } from "../../apps/core/computers/docker";
 import { ComputerActionSchema } from "../../apps/core/computers/contracts";
+import { ComputerDesktop } from "../../apps/core/computers/desktop";
 import {
   computerImage,
   desktopImageTag,
   desktopVersion,
-  humanControlFile,
   sharedDirectory,
   vncPasswordFile,
 } from "../../apps/core/computers/image";
@@ -63,12 +63,46 @@ it("does not auto-start the browser computer when Stop arrives during boot verif
   expect(probe).toHaveBeenCalledOnce();
 });
 
-it("blocks agent browser automation while a person controls the desktop", async () => {
-  vi.spyOn(engine.computers.desktop, "takeover").mockReturnValue(true);
+it("starts Chromium for the first browser open after a cold boot but never to close a tab", async () => {
+  const target = { ...daemon, id: "desktop", startedAt: "boot", filesIdentity: "files" };
+
+  vi.spyOn(
+    engine.computers as unknown as { running: () => Promise<unknown> },
+    "running",
+  ).mockResolvedValue({ ...target, bootToken: "verified" });
+
+  let browserRunning = false;
+  const guest: string[][] = [];
+
+  vi.spyOn(ComputerDocker.prototype, "command").mockImplementation(async (_socket, args) => {
+    const command = args.slice(args.indexOf("verified") + 1);
+    guest.push(command);
+    if (command[0] === "sh") {
+      expect(command.at(-1)).toContain("/usr/local/bin/vibestar-browser");
+      expect(command.at(-1)).not.toContain("example.org");
+      browserRunning = true;
+      return "";
+    }
+
+    if (!browserRunning) {
+      throw new Error("fetch failed: 127.0.0.1:9222");
+    }
+
+    return "page";
+  });
+
+  const signal = new AbortController().signal;
+  await engine.computers.runBrowser(["close", "tab", ""], signal, true).catch(() => undefined);
+  expect(guest.map(([command]) => command)).toEqual(["/usr/local/bin/node"]);
+  expect(browserRunning).toBe(false);
 
   await expect(
-    engine.computers.runBrowser(["open", "", "https://example.org/"], new AbortController().signal),
-  ).rejects.toThrow(/user is controlling/i);
+    engine.computers.runBrowser(["open", "", "https://example.org/"], signal),
+  ).resolves.toBe("page");
+
+  // The requested URL reaches Chromium only through the policy-checked browser script.
+  expect(guest.slice(1).map(([command]) => command)).toEqual(["sh", "/usr/local/bin/node"]);
+  expect(guest.at(-1)).toEqual(expect.arrayContaining(["open", "https://example.org/"]));
 });
 
 it("does not reserve an execution client for a tab close and wakes the queue on release", async () => {
@@ -256,6 +290,64 @@ it("serializes lifecycle operations per workspace while status stays readable", 
     proceed();
     await other.close();
   }
+});
+
+it("reports live image build activity without moving backward or marking a failed build ready", async () => {
+  vi.spyOn(ComputerDocker.prototype, "daemon").mockResolvedValue(daemon);
+  vi.spyOn(ComputerDocker.prototype, "inspect").mockResolvedValue(null);
+  const publish = vi.spyOn(engine, "publish");
+
+  vi.spyOn(ComputerDocker.prototype, "command").mockImplementation(
+    async (_socket, args, options) => {
+      expect(args[0]).toBe("build");
+
+      options?.onLine?.(
+        "stderr",
+        "#2 [internal] load metadata for docker.io/library/node:22-bookworm",
+      );
+
+      options?.onLine?.("stderr", "#5 [2/9] RUN apt-get update && apt-get install -y");
+      options?.onLine?.("stderr", "#2 [1/9] FROM docker.io/library/node:22-bookworm");
+      options?.onLine?.("stderr", "#5 94.2 Unpacking xfce4 (4.18) ...");
+      options?.onLine?.("stderr", "#5 94.9 Unpacking chromium (1.0) ...");
+
+      options?.onLine?.(
+        "stderr",
+        "#10 [4/9] COPY --chmod=755 <<'EOF_DESKTOP' /usr/local/bin/vibestar-desktop",
+      );
+
+      options?.onLine?.("stderr", "#16 exporting to image");
+
+      await expect(engine.computers.status()).resolves.toMatchObject({
+        status: "starting",
+        setup_step: "image",
+        progress: "Saving the desktop image…",
+      });
+
+      throw new Error("Image export failed");
+    },
+  );
+
+  await expect(engine.computers.control("start")).resolves.toMatchObject({
+    status: "error",
+    error: "Image export failed",
+  });
+
+  const changes = publish.mock.calls.flatMap(([event]) =>
+    event.event === "computer.changed" ? [event.data] : [],
+  );
+
+  expect(changes).toMatchObject([
+    { status: "starting", setup_step: "docker" },
+    { setup_step: "image", progress: "Checking for a reusable desktop image…" },
+    { setup_step: "image", progress: "Building the desktop image for this computer…" },
+    { setup_step: "image", progress: "Preparing the base Linux image…" },
+    { setup_step: "image", progress: "Downloading XFCE, Chromium, and desktop packages…" },
+    { setup_step: "image", progress: "Installing the Linux desktop and its tools…" },
+    { setup_step: "image", progress: "Adding desktop startup files…" },
+    { setup_step: "image", progress: "Saving the desktop image…" },
+    { status: "error", error: "Image export failed" },
+  ]);
 });
 
 it("keeps incomplete reset retryable and refuses to start with partial cleanup", async () => {
@@ -508,7 +600,7 @@ it("requires a successful guest write probe for the current boot and shared dire
   const verifyBind = probe.getMockImplementation()!;
 
   probe.mockImplementation((socket, args) =>
-    args.includes("vibestar-browser")
+    args.includes("vibestar-browser") || args.at(-1)?.endsWith("/usr/local/bin/vibestar-browser")
       ? Promise.resolve("browser opened")
       : verifyBind(socket, args),
   );
@@ -581,10 +673,9 @@ it("requires a successful guest write probe for the current boot and shared dire
   expect(turn).toHaveBeenCalledOnce();
 });
 
-it("shares one authenticated desktop stream and pauses agent input on takeover", async () => {
+it("shares one authenticated interactive desktop stream with a running Viber turn", async () => {
   const target = { ...daemon, id: "desktop", startedAt: "boot", bootToken: "verified" };
   const docker = new ComputerDocker(engine.root);
-  const released = vi.fn();
 
   const command = vi.spyOn(docker, "command").mockImplementation(async (_socket, args) => {
     if (args.includes(vncPasswordFile)) {
@@ -594,11 +685,11 @@ it("shares one authenticated desktop stream and pauses agent input on takeover",
     return "";
   });
 
-  const desktop = new (await import("../../apps/core/computers/desktop")).ComputerDesktop(
-    docker,
-    async () => target,
-    released,
-  );
+  const desktop = new ComputerDesktop(docker, async () => target);
+
+  // An admitted Viber turn holds Shared Computer while the person uses the desktop.
+  const releaseTurn = engine.computers.reserve();
+  const wake = vi.spyOn(engine, "startWaiting");
 
   const session = await desktop.connect("first");
   expect(session.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/);
@@ -607,67 +698,21 @@ it("shares one authenticated desktop stream and pauses agent input on takeover",
   await expect(desktop.connect("first")).resolves.toEqual(session);
   await expect(desktop.connect("second")).rejects.toThrow("Another window");
 
-  await desktop.takeoverSession("first", true);
-  expect(desktop.takeover()).toBe(true);
-
-  expect(
-    command.mock.calls.some(
-      ([, args]) => args.includes("touch") && args.includes(humanControlFile),
-    ),
-  ).toBe(true);
-
-  await desktop.takeoverSession("first", false);
-  expect(desktop.takeover()).toBe(false);
-  expect(released).toHaveBeenCalledOnce();
-
-  expect(
-    command.mock.calls.some(([, args]) => args.includes("rm") && args.includes(humanControlFile)),
-  ).toBe(true);
-
   await desktop.close("first");
+
+  // Closing the viewer only drops its connection; the turn and the queue are untouched.
+  expect(engine.computers.busy()).toBe(true);
+  expect(() => engine.computers.reserve()).toThrow("in use by another execution");
+  expect(wake).not.toHaveBeenCalled();
+  expect(command).toHaveBeenCalledOnce();
 
   await expect(desktop.connect("second")).resolves.toMatchObject({
     password: "A".repeat(20),
   });
 
   await desktop.close();
-});
-
-it("keeps human control until the guest releases its input lock", async () => {
-  const target = { ...daemon, id: "desktop", startedAt: "boot", bootToken: "verified" };
-  const docker = new ComputerDocker(engine.root);
-  const released = vi.fn();
-  let failRemove = true;
-
-  vi.spyOn(docker, "command").mockImplementation(async (_socket, args) => {
-    if (args.includes(vncPasswordFile)) {
-      return "A".repeat(20);
-    }
-
-    if (args.includes("rm") && args.includes(humanControlFile) && failRemove) {
-      throw new Error("exec connection lost");
-    }
-
-    return "";
-  });
-
-  const desktop = new (await import("../../apps/core/computers/desktop")).ComputerDesktop(
-    docker,
-    async () => target,
-    released,
-  );
-
-  await desktop.connect("first");
-  await desktop.takeoverSession("first", true);
-  await expect(desktop.takeoverSession("first", false)).rejects.toThrow("exec connection lost");
-  expect(desktop.takeover()).toBe(true);
-  expect(released).not.toHaveBeenCalled();
-
-  failRemove = false;
-  await desktop.takeoverSession("first", false);
-  expect(desktop.takeover()).toBe(false);
-  expect(released).toHaveBeenCalledOnce();
-  await desktop.close();
+  releaseTurn();
+  expect(engine.computers.busy()).toBe(false);
 });
 
 it("cancels a desktop connection released before it finishes", async () => {
@@ -687,10 +732,7 @@ it("cancels a desktop connection released before it finishes", async () => {
     return "";
   });
 
-  const desktop = new (await import("../../apps/core/computers/desktop")).ComputerDesktop(
-    docker,
-    async () => target,
-  );
+  const desktop = new ComputerDesktop(docker, async () => target);
 
   const connecting = desktop.connect("first");
   await desktop.close("first");

@@ -18,12 +18,38 @@ import {
 import { ComputerDesktop } from "./desktop";
 import { desktopSeccomp } from "./seccomp";
 import { guestExec, openComputerServices, verifiedBootFile } from "./services";
-import type { ComputerStatus } from "./contracts";
+import type { ComputerSetupStep, ComputerStatus } from "./contracts";
 import { browserScript } from "../tools/computer/browser";
 
 type Binding = Daemon & { reset_pending: number; workspace_root: string };
 
 type Action = "start" | "stop" | "restart" | "reset";
+
+const imageBuildUpdates = [
+  {
+    line: /^(?:#\d+ \[.*\] (?:load metadata for |FROM )|Step \d+\/\d+ : FROM )/,
+    message: "Preparing the base Linux image…",
+  },
+  {
+    line: /^(?:#\d+ \[.*\]|Step \d+\/\d+ :) RUN apt-get update/,
+    message: "Downloading XFCE, Chromium, and desktop packages…",
+  },
+  {
+    line: /^(?:#\d+ \d+(?:\.\d+)? )?(?:Unpacking |Setting up )/,
+    message: "Installing the Linux desktop and its tools…",
+  },
+  {
+    line: /^(?:#\d+ \[.*\]|Step \d+\/\d+ :) COPY /,
+    message: "Adding desktop startup files…",
+  },
+  {
+    line: /^#\d+ exporting (?:to image|layers)/,
+    message: "Saving the desktop image…",
+  },
+];
+
+const startBrowser =
+  "curl -fsS --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1 || exec /usr/local/bin/vibestar-browser";
 
 type Running = {
   socket: string;
@@ -86,7 +112,7 @@ export class Computers {
     this.network = `${this.name}-net`;
     this.filesRoot = join(engine.root, "shared-computer", "files");
 
-    this.desktop = new ComputerDesktop(this.docker, this.running, () => this.engine.startWaiting());
+    this.desktop = new ComputerDesktop(this.docker, this.running);
   }
 
   private binding = () =>
@@ -241,8 +267,11 @@ export class Computers {
     return status;
   };
 
-  private reportStartup = (progress: string) => {
-    this.starting = this.publish({ ...this.starting, progress });
+  private reportStartup = (
+    progress: string,
+    step: ComputerSetupStep | undefined = this.starting.setup_step,
+  ) => {
+    this.starting = this.publish({ ...this.starting, progress, setup_step: step });
   };
 
   status = async (): Promise<ComputerStatus> => {
@@ -316,7 +345,7 @@ export class Computers {
 
   reserve = () => {
     this.engine.assertAvailable();
-    if (this.operation || this.clients || this.reservations || this.desktop.takeover()) {
+    if (this.operation || this.clients || this.reservations) {
       throw new AdeError("busy", "Shared Computer is in use by another execution.");
     }
 
@@ -334,6 +363,7 @@ export class Computers {
   };
 
   private ensure = async (socket: string) => {
+    this.reportStartup("Checking for a reusable desktop image…", "image");
     const source = await this.checkedFiles(true);
     const identity = await this.filesIdentity();
     const signal = this.shutdown.signal;
@@ -348,17 +378,26 @@ export class Computers {
       }>(socket, "image", this.image);
 
       if (image?.Config.Labels?.["dev.vibestar.desktop"] !== desktopVersion) {
-        this.reportStartup("Building the Shared Computer image. This can take a few minutes.");
+        this.reportStartup("Building the desktop image for this computer…");
+        let lastUpdate = -1;
 
         await this.docker.command(socket, ["build", "--tag", this.image, "-"], {
           input: computerImage(process.getuid!(), process.getgid!()),
           signal,
           timeoutMs: 900000,
+          onLine: (_stream, line) => {
+            // BuildKit can report steps out of order. Only publish forward changes.
+            const update = imageBuildUpdates.findIndex((entry) => entry.line.test(line));
+            if (update > lastUpdate) {
+              lastUpdate = update;
+              this.reportStartup(imageBuildUpdates[update].message);
+            }
+          },
         });
       }
     }
 
-    this.reportStartup("Starting the Shared Computer desktop…");
+    this.reportStartup("Starting the Shared Computer desktop…", "desktop");
     if (needsReplacement) {
       if (container) {
         await this.stop(socket, container);
@@ -470,6 +509,7 @@ export class Computers {
     await this.removeUnusedImages(socket, legacy);
     signal.throwIfAborted();
 
+    this.reportStartup("Checking the desktop connection and shared files…", "verify");
     for (let attempt = 0; attempt < 40; attempt++) {
       const current = await this.inspect(socket);
       const state = current?.State;
@@ -649,7 +689,16 @@ export class Computers {
     this.revision++;
     this.verified = undefined;
     this.startError = undefined;
-    this.starting = { status: "starting", error: null, docker: null, has_data: Boolean(saved) };
+
+    this.starting = {
+      status: "starting",
+      error: null,
+      docker: null,
+      has_data: Boolean(saved),
+      ...(action === "start" || action === "restart"
+        ? { setup_step: "docker", progress: "Connecting to Docker…" }
+        : {}),
+    };
 
     this.operation = this.change(action, saved).finally(() => {
       this.operation = undefined;
@@ -773,13 +822,6 @@ export class Computers {
       if (!available()) {
         throw new AdeError("busy", "Shared Computer permission or availability changed.");
       }
-
-      if (this.desktop.takeover()) {
-        throw new AdeError(
-          "user_control",
-          "The user is controlling Shared Computer. Wait until they release control.",
-        );
-      }
     };
 
     const closing = args[0] === "close";
@@ -823,6 +865,18 @@ export class Computers {
 
       const target = await this.running();
       assertAvailable();
+      if (args[0] === "open") {
+        // Chromium is not running after a cold boot. The launcher opens only a blank
+        // page, so the requested URL still goes through the browser script's checks.
+        await this.docker.command(target.socket, guestExec(target, ["sh", "-c", startBrowser]), {
+          signal,
+          timeoutMs: 15000,
+          beforeSpawn: assertAvailable,
+        });
+
+        assertAvailable();
+      }
+
       return this.docker.command(
         target.socket,
         guestExec(target, [

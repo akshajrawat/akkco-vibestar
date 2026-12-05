@@ -1,12 +1,11 @@
 import { DesktopSize } from "./contracts";
 
 export const sharedDirectory = "/home/viber/workspace";
-export const desktopVersion = "9";
+export const desktopVersion = "10";
 export const guestServiceCommand = "vibestar-service";
 export const guestCommandTimeoutMs = 120_000;
 export const desktopImageLabel = "dev.vibestar.desktop-image";
 export const vncPasswordFile = "/home/viber/.vnc/password";
-export const humanControlFile = "/tmp/vibestar-human-control";
 export const vncPort = 5900;
 export const websockifyPort = 6080;
 
@@ -142,15 +141,6 @@ done
 cat /tmp/vibestar-browser.log >&2
 exit 1
 EOF_BROWSER
-COPY --chmod=755 <<'EOF_XDOTOOL' /usr/local/bin/xdotool
-#!/bin/sh
-# Agents share the desktop with a person. Input pauses while a person takes control.
-if [ -e "${humanControlFile}" ]; then
-  echo "Shared Computer is under user control." >&2
-  exit 75
-fi
-exec /usr/bin/xdotool "$@"
-EOF_XDOTOOL
 COPY --chmod=755 <<'EOF_SERVICE' /usr/local/bin/${guestServiceCommand}
 #!/usr/bin/env node
 const { spawn } = require("node:child_process");

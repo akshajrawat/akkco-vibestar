@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Play, RotateCw, Square } from "lucide-react";
+import { Check, Circle, LoaderCircle, Play, RotateCw, Square } from "lucide-react";
 import { Button } from "../../components/ui/button";
-import type { ComputerStatus } from "../../../core/computers/contracts";
+import { computerSetupSteps, type ComputerStatus } from "../../../core/computers/contracts";
 import { errorMessage } from "../../lib/api";
 import { ComputerDesktop } from "./ComputerDesktop";
 import { ViberSchedules } from "./ViberSchedules";
@@ -18,6 +18,13 @@ const statusColors: Record<ComputerStatus["status"], string> = {
   starting: "bg-accent-amber",
   stopped: "bg-ink-muted",
   error: "bg-accent-red",
+};
+
+const setupLabels = {
+  docker: "Connect to Docker",
+  image: "Prepare the desktop image",
+  desktop: "Start the Linux desktop",
+  verify: "Verify the desktop and shared files",
 };
 
 export const ComputerPanel = ({
@@ -40,6 +47,7 @@ export const ComputerPanel = ({
   const [actionError, setActionError] = useState("");
   const state = supported ? (status?.status ?? "starting") : "error";
   const label = labels[state];
+  const setupStep = status?.setup_step ? computerSetupSteps.indexOf(status.setup_step) : -1;
 
   const change = async (action: "start" | "stop" | "restart") => {
     if (!control || changing) {
@@ -140,6 +148,52 @@ export const ComputerPanel = ({
             </div>
           ) : (
             <Button onClick={() => setConfirming(true)}>Retry Reset</Button>
+          )}
+        </div>
+      ) : state === "starting" && setupStep >= 0 ? (
+        <div className="rounded-xl border border-border-default bg-surface-hover p-4 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="m-0 font-medium">Setting up your desktop</h3>
+            <span className="shrink-0 text-xs text-ink-secondary">
+              Step {setupStep + 1} of {computerSetupSteps.length}
+            </span>
+          </div>
+          <progress
+            aria-label="Completed desktop setup steps"
+            className="mt-2 block h-1 w-full overflow-hidden rounded-full"
+            max={computerSetupSteps.length}
+            value={setupStep}
+          />
+          <ol className="mt-3 grid gap-2">
+            {computerSetupSteps.map((step, index) => {
+              const complete = index < setupStep;
+              const current = index === setupStep;
+              const Icon = complete ? Check : current ? LoaderCircle : Circle;
+
+              return (
+                <li
+                  key={step}
+                  aria-current={current ? "step" : undefined}
+                  className={`flex items-center gap-2 ${current ? "font-medium" : "text-ink-secondary"}`}
+                >
+                  <Icon
+                    aria-hidden="true"
+                    size={14}
+                    className={`shrink-0 ${complete ? "text-accent-green" : current ? "motion-safe:animate-spin" : ""}`}
+                  />
+                  {complete && <span className="sr-only">Completed: </span>}
+                  {setupLabels[step]}
+                </li>
+              );
+            })}
+          </ol>
+          <p role="status" className="mt-3 text-xs leading-relaxed text-ink-secondary">
+            {status?.progress}
+          </p>
+          {status?.setup_step === "image" && (
+            <p className="mt-1 text-xs text-ink-secondary">
+              Building the image can take several minutes.
+            </p>
           )}
         </div>
       ) : status?.progress || status?.error ? (
