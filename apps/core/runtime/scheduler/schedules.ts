@@ -19,11 +19,13 @@ import {
 import { scheduleTiming, type TriggerInput } from "../../tools/scheduling/inputs";
 import { nextScheduleRun } from "../../vibers/schedule-time";
 import { browserOrigin } from "../../tools/computer/urls";
+import { TeamStore } from "../../teams/store";
 
 interface ScheduleRow extends Omit<ViberSchedule, "task" | "cadence"> {
   task: string;
   cadence: string;
   profile_id: string;
+  team_id: string | null;
   revision: number;
   cursor: string | null;
   claim: string | null;
@@ -44,7 +46,7 @@ type ClaimedSchedule = ScheduleRow & { session_id: string; prior_last_run_at: nu
 
 type Targets = Exclude<TriggerInput, { action: "create" }>["targets"];
 
-type Scope = { profileId: string; sessionId: string };
+export type ScheduleScope = { profileId: string; sessionId: string; teamId?: string };
 
 const minDelay = minimumScheduleMinutes * 60000;
 
@@ -118,6 +120,7 @@ export class ViberSchedules {
       schedule: ViberSchedule,
       baseline: string | null,
       signal: AbortSignal,
+      teamId?: string,
     ) => Promise<ScheduledOutput>,
   ) {}
 
@@ -225,19 +228,30 @@ export class ViberSchedules {
     this.timer.unref();
   };
 
-  list = (profileId: string) =>
+  list = (profileId: string, teamId?: string | null) =>
     this.db
       .all<ScheduleRow>(
         `SELECT * FROM viber_schedules WHERE profile_id=?
+       AND (? OR team_id IS ?)
        AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles WHERE profile_id=?)
        ORDER BY status IN ('completed','cancelled'), name COLLATE NOCASE, rowid`,
         profileId,
+        Number(teamId === undefined),
+        teamId ?? null,
         profileId,
       )
       .map(unpack);
 
   activeSignalForProfile = (profileId: string) =>
     this.inFlight?.profileId === profileId ? this.inFlight.controller.signal : undefined;
+
+  teamRunning = (teamId: string, profileId?: string) =>
+    this.db.all(
+      "SELECT 1 FROM viber_schedules WHERE team_id=? AND claim IS NOT NULL AND (? IS NULL OR profile_id=?)",
+      teamId,
+      profileId ?? null,
+      profileId ?? null,
+    ).length > 0;
 
   abortForProfile = async (profileId: string) => {
     const active = this.inFlight;
@@ -277,8 +291,8 @@ export class ViberSchedules {
     }
   };
 
-  private select = (profileId: string, targets: Targets) => {
-    const schedules = this.list(profileId);
+  private select = (profileId: string, targets: Targets, teamId?: string | null) => {
+    const schedules = this.list(profileId, teamId);
     if (targets === "all") {
       return schedules;
     }
@@ -296,36 +310,38 @@ export class ViberSchedules {
     });
   };
 
-  info = (profileId: string, action: "list" | "inspect" | "history", targets: Targets = "all") => {
+  info = (
+    profileId: string,
+    action: "list" | "inspect" | "history",
+    targets: Targets = "all",
+    teamId: string | null = null,
+  ) => {
     if (action === "history") {
-      if (targets !== "all") {
-        this.select(profileId, targets);
-      }
+      const selected = this.select(profileId, targets, teamId);
 
       return {
         runs: this.db.all(
           `SELECT id,schedule_id,started_at,finished_at,status,result FROM viber_schedule_runs
-         WHERE profile_id=? AND (?='all' OR schedule_id IN (SELECT value FROM json_each(?)))
+         WHERE profile_id=? AND schedule_id IN (SELECT value FROM json_each(?))
          ORDER BY started_at DESC,rowid DESC LIMIT 100`,
           profileId,
-          targets === "all" ? "all" : "selected",
-          JSON.stringify(targets),
+          JSON.stringify(selected.map(({ id }) => id)),
         ),
       };
     }
 
-    return { schedules: this.select(profileId, targets) };
+    return { schedules: this.select(profileId, targets, teamId) };
   };
 
-  trigger = (scope: Scope, input: TriggerInput) => {
+  trigger = (scope: ScheduleScope, input: TriggerInput) => {
     const time = Date.now();
     const invalidated: string[] = [];
 
     const schedules = this.db.transaction(() => {
       const affected =
         input.action === "create"
-          ? [this.create(scope.profileId, input, time)]
-          : this.select(scope.profileId, input.targets)
+          ? [this.create(scope, input, time)]
+          : this.select(scope.profileId, input.targets, scope.teamId ?? null)
               .filter(
                 ({ status }) =>
                   input.action !== "run_now" || input.targets !== "all" || !terminal(status),
@@ -334,7 +350,7 @@ export class ViberSchedules {
 
       if (affected.length) {
         this.post(
-          scope.sessionId,
+          scope,
           affected
             .map(
               ({ name, id }) =>
@@ -351,18 +367,15 @@ export class ViberSchedules {
     return { schedules };
   };
 
-  remove = (scope: Scope, targets: Targets) => {
+  remove = (scope: ScheduleScope, targets: Targets) => {
     const deleted = this.db.transaction(() => {
-      const schedules = this.select(scope.profileId, targets);
+      const schedules = this.select(scope.profileId, targets, scope.teamId ?? null);
       for (const { id } of schedules) {
         this.db.run("DELETE FROM viber_schedules WHERE id=? AND profile_id=?", id, scope.profileId);
       }
 
       if (schedules.length) {
-        this.post(
-          scope.sessionId,
-          `**Schedules deleted** · ${schedules.map(({ name }) => name).join(", ")}`,
-        );
+        this.post(scope, `**Schedules deleted** · ${schedules.map(({ name }) => name).join(", ")}`);
       }
 
       return schedules.map(({ id, name }) => ({ id, name }));
@@ -422,7 +435,7 @@ export class ViberSchedules {
   };
 
   private create = (
-    profileId: string,
+    { profileId, teamId }: ScheduleScope,
     input: Extract<TriggerInput, { action: "create" }>,
     time: number,
   ) => {
@@ -430,7 +443,7 @@ export class ViberSchedules {
     const task = this.task(input, cadence);
     const instructions = redact(input.instructions);
 
-    const duplicate = this.list(profileId).find(
+    const duplicate = this.list(profileId, teamId ?? null).find(
       (schedule) =>
         !terminal(schedule.status) &&
         schedule.timezone === timezone &&
@@ -447,10 +460,11 @@ export class ViberSchedules {
     const cursor = this.initialCursor(task, input.initial_result);
 
     this.db.run(
-      `INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,timezone,next_run_at,status,cursor,error)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO viber_schedules(id,profile_id,team_id,name,instructions,task,cadence,timezone,next_run_at,status,cursor,error)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
       id,
       profileId,
+      teamId ?? null,
       redact(input.name),
       instructions,
       JSON.stringify(task),
@@ -673,6 +687,28 @@ export class ViberSchedules {
 
     this.changed();
     this.wake();
+  };
+
+  resolveTeamAuthentication = (teamId: string, scheduleId: string, dismiss: boolean) => {
+    const [owner] = this.db.all<{ profile_id: string; session_id: string }>(
+      `SELECT s.profile_id,v.id AS session_id FROM viber_schedules s
+       JOIN viber_sessions v ON v.profile_id=s.profile_id WHERE s.id=? AND s.team_id=?`,
+      scheduleId,
+      teamId,
+    );
+
+    if (!owner) {
+      throw new AdeError("schedule_missing", "This schedule no longer belongs to this team.");
+    }
+
+    if (dismiss) {
+      this.trigger(
+        { teamId, profileId: owner.profile_id, sessionId: owner.session_id },
+        { action: "pause", targets: [scheduleId] },
+      );
+    } else {
+      this.resumeAfterAuthentication(owner.profile_id, scheduleId);
+    }
   };
 
   approveBrowser = (profileId: string, id: string, revision: number) => {
@@ -930,6 +966,7 @@ export class ViberSchedules {
         schedule,
         changesOnly ? row.cursor : null,
         signal,
+        row.team_id ?? undefined,
       );
 
       if (result.outcome === "observed") {
@@ -1058,13 +1095,21 @@ export class ViberSchedules {
     }
 
     if (result.message) {
-      this.post(row.session_id, result.message);
+      this.post(
+        { sessionId: row.session_id, profileId: row.profile_id, teamId: row.team_id ?? undefined },
+        result.message,
+      );
     }
 
     return true;
   };
 
-  private post = (sessionId: string, content: string) => {
+  private post = ({ sessionId, profileId, teamId }: ScheduleScope, content: string) => {
+    if (teamId) {
+      new TeamStore(this.db).postSchedule(teamId, profileId, content);
+      return;
+    }
+
     this.db.run(
       `INSERT INTO viber_messages(id,session_id,role,content,status,created_at,effects,timeline_kind)
        VALUES(?,?,'assistant',?,'completed',?,'none','schedule_notification')`,

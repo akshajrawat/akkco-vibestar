@@ -20,6 +20,7 @@ export interface ResolvedTeamMember {
   profile_id: string;
   name: string;
   profile?: AgentProfile;
+  model?: TeamSummary["participants"][number]["model"];
 }
 
 export const resolveTeamMembers = (
@@ -33,6 +34,7 @@ export const resolveTeamMembers = (
       profile_id: participant.profile_id,
       name: profile?.name || participant.name,
       profile,
+      model: participant.model,
     };
   });
 

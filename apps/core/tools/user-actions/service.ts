@@ -4,18 +4,14 @@ import type { Database } from "../../storage/database";
 import { AdeError, now } from "../../domain";
 import type { NativeTool } from "../transport";
 import type { BrowserLease } from "../computer/browser";
-
-export interface UserAction {
-  id: string;
-  hostname: string;
-  created_at: string;
-  initiating_hostname?: string;
-}
+import type { UserAction } from "../../computers/contracts";
 
 interface ScheduleApproval {
   revision: number;
   task: string;
 }
+
+type ActionScope = string | { teamId: string };
 
 export class UserActions {
   private readonly waiting = new Map<string, (dismiss: boolean) => void>();
@@ -26,6 +22,8 @@ export class UserActions {
   >();
 
   private readonly resumed = new Map<string, { browser: BrowserLease; revision: number }>();
+
+  private readonly teamActions = new Map<string, { teamId: string; action: UserAction }>();
 
   private readonly discard = new Set<string>();
 
@@ -57,7 +55,9 @@ export class UserActions {
     this.reconcile();
     return this.db
       .all<UserAction>(
-        "SELECT id,hostname,created_at FROM viber_user_actions WHERE session_id=? AND ready=1 AND resolved=0 ORDER BY rowid",
+        `SELECT a.id,a.hostname,a.created_at FROM viber_user_actions a
+         LEFT JOIN viber_schedules s ON a.schedule_id=s.id
+         WHERE a.session_id=? AND a.ready=1 AND a.resolved=0 AND s.team_id IS NULL ORDER BY a.rowid`,
         sessionId,
       )
       .flatMap((action) => {
@@ -65,6 +65,23 @@ export class UserActions {
         return lease ? [{ ...action, initiating_hostname: lease.initiatingHostname }] : [];
       });
   };
+
+  listTeam = (teamId: string) => [
+    ...[...this.teamActions.values()]
+      .filter(({ teamId: owner, action }) => owner === teamId && this.waiting.has(action.id))
+      .map(({ action }) => action),
+    ...this.db
+      .all<UserAction>(
+        `SELECT a.id,a.hostname,a.created_at FROM viber_user_actions a
+       JOIN viber_schedules s ON a.schedule_id=s.id
+       WHERE s.team_id=? AND a.ready=1 AND a.resolved=0 ORDER BY a.rowid`,
+        teamId,
+      )
+      .flatMap((action) => {
+        const lease = this.leases.get(action.id)?.browser;
+        return lease ? [{ ...action, initiating_hostname: lease.initiatingHostname }] : [];
+      }),
+  ];
 
   reconcile = () => {
     for (const id of this.discard) {
@@ -283,7 +300,7 @@ export class UserActions {
   };
 
   browserAction = (
-    sessionId: string,
+    scope: ActionScope,
     browser: { takeover: () => BrowserLease },
     scheduleId?: string,
     suspend?: (id: string) => void,
@@ -307,15 +324,27 @@ export class UserActions {
       try {
         this.rememberTab(lease.tab);
 
-        this.db.run(
-          "INSERT INTO viber_user_actions(id,session_id,schedule_id,hostname,created_at,ready) VALUES(?,?,?,?,?,?)",
-          id,
-          sessionId,
-          scheduleId ?? null,
-          lease.hostname,
-          now(),
-          scheduleId ? 0 : 1,
-        );
+        if (typeof scope === "string") {
+          this.db.run(
+            "INSERT INTO viber_user_actions(id,session_id,schedule_id,hostname,created_at,ready) VALUES(?,?,?,?,?,?)",
+            id,
+            scope,
+            scheduleId ?? null,
+            lease.hostname,
+            now(),
+            scheduleId ? 0 : 1,
+          );
+        } else {
+          this.teamActions.set(id, {
+            teamId: scope.teamId,
+            action: {
+              id,
+              hostname: lease.hostname,
+              initiating_hostname: lease.initiatingHostname,
+              created_at: now(),
+            },
+          });
+        }
 
         if (scheduleId) {
           suspend?.(id);
@@ -364,20 +393,37 @@ export class UserActions {
             this.release(id, lease);
           }
 
-          this.discard.add(id);
+          if (typeof scope === "string") {
+            this.discard.add(id);
+          } else {
+            this.teamActions.delete(id);
+          }
+
           this.reconcile();
+          this.wakeQueue();
           this.changed();
         }
       }
     },
   });
 
-  private pending = (sessionId: string, id: string) => {
-    const [action] = this.db.all<{ schedule_id: string | null }>(
-      "SELECT schedule_id FROM viber_user_actions WHERE id=? AND session_id=? AND ready=1 AND resolved=0",
-      id,
-      sessionId,
-    );
+  private pending = (scope: ActionScope, id: string) => {
+    const action =
+      typeof scope === "string"
+        ? this.db.all<{ schedule_id: string | null }>(
+            `SELECT a.schedule_id FROM viber_user_actions a LEFT JOIN viber_schedules s ON a.schedule_id=s.id
+             WHERE a.id=? AND a.session_id=? AND a.ready=1 AND a.resolved=0 AND s.team_id IS NULL`,
+            id,
+            scope,
+          )[0]
+        : this.teamActions.get(id)?.teamId === scope.teamId && this.waiting.has(id)
+          ? { schedule_id: null }
+          : this.db.all<{ schedule_id: string }>(
+              `SELECT a.schedule_id FROM viber_user_actions a JOIN viber_schedules s ON a.schedule_id=s.id
+               WHERE a.id=? AND s.team_id=? AND a.ready=1 AND a.resolved=0`,
+              id,
+              scope.teamId,
+            )[0];
 
     const lease = this.leases.get(id);
     if (!action || !lease || action.schedule_id !== (lease.scheduleId ?? null)) {
@@ -387,12 +433,12 @@ export class UserActions {
     return action;
   };
 
-  takeControl = async (sessionId: string, id: string) => {
+  takeControl = async (scope: ActionScope, id: string) => {
     if (this.active(id)) {
       throw new AdeError("busy", "Another sign-in request is using Shared Computer.");
     }
 
-    this.pending(sessionId, id);
+    this.pending(scope, id);
     this.assertCanProceed(id);
     if (this.activation?.id === id) {
       throw new AdeError("busy", "Wait for Shared Computer to open the sign-in page.");
@@ -420,12 +466,12 @@ export class UserActions {
   };
 
   resolve = (
-    sessionId: string,
+    scope: ActionScope,
     id: string,
     dismiss: boolean,
-    finish: (scheduleId: string) => void,
+    finish?: (scheduleId: string) => void,
   ) => {
-    const action = this.pending(sessionId, id);
+    const action = this.pending(scope, id);
     if (!dismiss && this.activation?.id === id) {
       throw new AdeError("busy", "Wait for Shared Computer to open the sign-in page.");
     }
@@ -433,6 +479,10 @@ export class UserActions {
     this.assertCanProceed(id, !dismiss);
 
     if (action.schedule_id) {
+      if (!finish) {
+        throw new AdeError("user_action", "The schedule sign-in request needs a session.");
+      }
+
       const lease = this.leases.get(id)!;
       const { browser } = lease;
       this.leases.delete(id);

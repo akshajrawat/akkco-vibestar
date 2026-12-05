@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { defaultSettings } from "../../apps/core/domain";
 import { continueLabel } from "../../apps/core/vibers/contracts";
@@ -80,6 +80,45 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
   localStorage.clear();
+});
+
+it("closes browser sign-in when the turn resumes even if reloading the chat fails", async () => {
+  let resumed = false;
+  const action = { id: crypto.randomUUID(), hostname: "github.com" };
+
+  rpc.mockImplementation(async (method: string) => {
+    switch (method) {
+      case "viber.session.detail":
+        if (resumed) {
+          throw new Error("Could not refresh the conversation.");
+        }
+
+        return { ...stored, user_actions: [action] };
+      case "viber.userAction.resolve":
+        resumed = true;
+        return null;
+      default:
+        return null;
+    }
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  const signIn = await screen.findByRole("dialog", { name: "Sign in to github.com" });
+
+  fireEvent.click(within(signIn).getByRole("button", { name: "Continue" }));
+
+  expect(await screen.findByText("Could not refresh the conversation.")).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "Sign in to github.com" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+
+  expect(rpc).toHaveBeenCalledWith("viber.userAction.resolve", {
+    session_id: sessionId,
+    profile_id: viberProfile.id,
+    action_id: action.id,
+    dismiss: false,
+  });
 });
 
 it("allows a local context reset when the saved provider model is unavailable", async () => {
@@ -209,7 +248,21 @@ it("restores the saved model and retries a send with the picker selection and no
 
   expect(picker.getAttribute("aria-expanded")).toBe("false");
   expect(draft.value).toBe("Follow up");
-  expect(rpc.mock.calls.map(([method]) => method)).toEqual(["viber.session.detail"]);
+
+  // Picking a model saves it so team members following this chat switch too.
+  expect(rpc).toHaveBeenLastCalledWith("viber.session.select", {
+    session_id: expect.any(String),
+    profile_id: viberProfile.id,
+    selection: {
+      provider: "antigravity",
+      model: expect.stringContaining("gemini"),
+      effort: "high",
+    },
+  });
+
+  expect(
+    rpc.mock.calls.map(([method]) => method).filter((method) => method !== "viber.session.select"),
+  ).toEqual(["viber.session.detail"]);
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Retry this send");
@@ -259,7 +312,10 @@ it("keeps the draft when model validation blocks a send", async () => {
 
   expect((await screen.findByRole("status")).textContent).toMatch(/does not support 'high' effort/);
 
-  expect(rpc.mock.calls.map(([method]) => method)).toEqual(["viber.session.detail"]);
+  expect(
+    rpc.mock.calls.map(([method]) => method).filter((method) => method !== "viber.session.select"),
+  ).toEqual(["viber.session.detail"]);
+
   expect(draft.value).toBe("Keep this until the model is corrected");
 });
 
@@ -722,7 +778,12 @@ it.each([true, false])(
     expect(status.textContent).toContain("Context handoff pending");
     expect(status.textContent).toContain("Gemini 3.8 Flash (High)");
     expect(status.textContent).toContain("Persisted Model");
-    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["viber.session.detail"]);
+
+    expect(
+      rpc.mock.calls
+        .map(([method]) => method)
+        .filter((method) => method !== "viber.session.select"),
+    ).toEqual(["viber.session.detail"]);
 
     if (!unsent) {
       expect(screen.queryByRole("button", { name: "Continue where you left off." })).toBeNull();
@@ -1431,6 +1492,10 @@ it("shows the selected native session's context reading as a title bar ring", as
 
   choose("Codex", "Persisted Model", "Low");
   expect(screen.getByRole("button", { name: /^Context usage: 20%/ })).toBeTruthy();
-  expect(rpc.mock.calls.map(([method]) => method)).toEqual(["viber.session.detail"]);
+
+  expect(
+    rpc.mock.calls.map(([method]) => method).filter((method) => method !== "viber.session.select"),
+  ).toEqual(["viber.session.detail"]);
+
   slot.remove();
 });

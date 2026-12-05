@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS viber_team_participants(
   team_id TEXT NOT NULL REFERENCES viber_teams(id) ON DELETE CASCADE,
   profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
   workspace TEXT NOT NULL CHECK(json_valid(workspace)),
+  selection TEXT CHECK(selection IS NULL OR json_valid(selection)),
   PRIMARY KEY(team_id,profile_id)
 );
 

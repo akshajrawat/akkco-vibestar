@@ -32,6 +32,7 @@ import {
   type AgentProvider,
   type AgentRunRequest,
   isUsageLimit,
+  usageLimitMessage,
   configurationError,
   modelAvailabilityError,
   providerDisabledError,
@@ -64,6 +65,7 @@ interface AgentRunOptions {
   conversation?: { threadId?: string; instructions?: string; context?: string };
   originalPrompt?: string;
   detachedSessionId?: string;
+  detachedTeamWorkspace?: WorkspaceAssignment;
   /** `checkoutSessionId` runs the turn in another Viber session's workspace, for a message it sent. */
   viberSession?: { sessionId: string; messageId: string; checkoutSessionId?: string };
   teamConversation?: TeamConversation;
@@ -174,7 +176,7 @@ export class AgentRunner {
       : options.detachedSessionId;
 
     if (
-      options.detachedSessionId &&
+      (options.detachedSessionId || options.detachedTeamWorkspace) &&
       (!options.background ||
         !conversation ||
         execution.access !== "read-only" ||
@@ -183,6 +185,22 @@ export class AgentRunner {
       throw new AdeError(
         "isolation",
         "Background Viber instructions require read-only isolated execution.",
+      );
+    }
+
+    const detachedTeamWorkspace = options.detachedTeamWorkspace;
+    if (
+      detachedTeamWorkspace &&
+      (options.detachedSessionId ||
+        options.viberSession ||
+        options.teamConversation ||
+        t.id !== detachedTeamWorkspace.id ||
+        detachedTeamWorkspace.workspace_kind !== "managed" ||
+        detachedTeamWorkspace.repo_id !== null)
+    ) {
+      throw new AdeError(
+        "isolation",
+        "Scheduled team instructions require an owned team workspace.",
       );
     }
 
@@ -216,7 +234,7 @@ export class AgentRunner {
     }
 
     const sessionId = options.viberSession?.sessionId ?? team?.id;
-    const assignment = viberWorkspace ?? team?.workspace;
+    const assignment = viberWorkspace ?? team?.workspace ?? detachedTeamWorkspace;
     if (!assignment && !options?.workspace) {
       throw new AdeError("invalid_state", "No workspace path specified for execution");
     }
@@ -1008,17 +1026,26 @@ export class AgentRunner {
         (error instanceof AdeError && isClaudeCreditsMessage(error.message)) ||
         (kind === "provider_failed" && error instanceof Error && isUsageLimit(error.message));
 
+      const credits = error instanceof AdeError && isClaudeCreditsMessage(error.message);
+      const reported = object(object(failure).error).message ?? object(failure).message;
+      const limitDetail = !privateContext && typeof reported === "string" ? `\n\n${reported}` : "";
+
       const e =
-        privateContext && !(error instanceof AdeError && isClaudeCreditsMessage(error.message))
+        usageLimited && !credits && !signal.aborted
           ? new AdeError(
-              kind,
-              signal.aborted
-                ? "Run cancelled"
-                : privateStopReason
-                  ? `${provider.label} stopped the turn (${privateStopReason}).`
-                  : "The provider did not complete the Viber turn.",
+              "usage_limit",
+              `${usageLimitMessage(provider.label, execution.model)}${limitDetail}`,
             )
-          : outputFailure || error;
+          : privateContext && !credits
+            ? new AdeError(
+                kind,
+                signal.aborted
+                  ? "Run cancelled"
+                  : privateStopReason
+                    ? `${provider.label} stopped the turn (${privateStopReason}).`
+                    : "The provider did not complete the Viber turn.",
+              )
+            : outputFailure || error;
 
       utilityEvent({
         kind: signal.aborted ? "run.cancelled" : "run.failed",

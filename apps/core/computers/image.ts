@@ -1,10 +1,14 @@
 import { DesktopSize } from "./contracts";
 
 export const sharedDirectory = "/home/viber/workspace";
-export const desktopVersion = "7";
+export const desktopVersion = "12";
+export const desktopBootGraceSeconds = 40;
 export const guestServiceCommand = "vibestar-service";
 export const guestCommandTimeoutMs = 120_000;
 export const desktopImageLabel = "dev.vibestar.desktop-image";
+export const vncPasswordFile = "/home/viber/.vnc/password";
+export const vncPort = 5900;
+export const websockifyPort = 6080;
 
 export const desktopImageTag = (uid: number, gid: number) =>
   `vibestar-shared:desktop-${uid}-${gid}`;
@@ -13,8 +17,9 @@ export const desktopImageTag = (uid: number, gid: number) =>
 export const computerImage = (uid: number, gid: number) => `
 FROM node:22-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \\
-    bash ca-certificates chromium curl fonts-liberation gh git openbox thunar xterm python3 python3-venv \\
-    scrot socat tini xauth xdotool x11-utils x11-xserver-utils xvfb \\
+    bash ca-certificates chromium curl dbus-x11 fonts-liberation gh git \\
+    python3 python3-venv scrot socat thunar tini websockify x11-utils x11-xserver-utils \\
+    x11vnc xauth xdotool xfce4 xfce4-session xfce4-terminal xfwm4 xvfb \\
     && rm -rf /var/lib/apt/lists/*
 RUN if ! getent group ${gid} >/dev/null; then groupadd --gid ${gid} viber; fi \\
     && if ! getent passwd ${uid} >/dev/null; then useradd --uid ${uid} --gid ${gid} --home-dir /home/viber viber; fi \\
@@ -22,12 +27,23 @@ RUN if ! getent group ${gid} >/dev/null; then groupadd --gid ${gid} viber; fi \\
 COPY --chmod=755 <<'EOF_DESKTOP' /usr/local/bin/vibestar-desktop
 #!/bin/bash
 set -eu
+export DISPLAY=:0
+export XDG_RUNTIME_DIR=/tmp/vibestar-runtime
+install -d -m 700 "$XDG_RUNTIME_DIR"
 # A replaced container can leave a Chromium lock for its old hostname.
 # Clear it before this desktop starts any browser using the saved profile.
 lock="$HOME/chromium/SingletonLock"
 if [ -L "$lock" ]; then
   rm -- "$lock"
 fi
+install -d -m 700 "$HOME/.vnc"
+# The password only protects the loopback VNC endpoint. A new one is generated on every boot.
+password="$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)"
+printf '%s' "$password" > "${vncPasswordFile}"
+chmod 600 "${vncPasswordFile}"
+x11vnc -storepasswd "$password" "$HOME/.vnc/passwd" >/dev/null 2>&1
+chmod 600 "$HOME/.vnc/passwd"
+
 Xvfb :0 -screen 0 ${DesktopSize.width}x${DesktopSize.height}x24 -s 0 -noreset -nolisten tcp &
 display=$!
 for attempt in {1..80}; do
@@ -37,22 +53,62 @@ for attempt in {1..80}; do
 done
 xdpyinfo >/dev/null
 xsetroot -solid '#26364b'
-openbox &
-wm=$!
-vibestar-browser --foreground &
-browser=$!
-trap 'kill -TERM "$browser" "$wm" 2>/dev/null || true; wait "$browser" "$wm" || true; kill -TERM "$display" 2>/dev/null || true' TERM INT EXIT
-for attempt in {1..80}; do
-  kill -0 "$browser" "$wm"
-  if xdotool search --onlyvisible --class chromium >/dev/null 2>&1 &&
-     curl -fsS --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1; then
-    touch /tmp/vibestar-desktop-ready
-    break
+xset s off -dpms >/dev/null 2>&1 || true
+
+eval "$(dbus-launch --sh-syntax)"
+xfce4-session &
+session=$!
+
+# noVNC already sends keysyms with the viewer's lock state applied.
+x11vnc -display :0 -localhost -forever -shared -repeat -rfbauth "$HOME/.vnc/passwd" \\
+  -rfbport ${vncPort} -noipv6 -xkb -skip_lockkeys -clip sync -desktop Vibestar >/tmp/vibestar-x11vnc.log 2>&1 &
+vnc=$!
+websockify 127.0.0.1:${websockifyPort} 127.0.0.1:${vncPort} >/tmp/vibestar-websockify.log 2>&1 &
+proxy=$!
+
+cleanup() {
+  kill -TERM "$proxy" "$vnc" "$session" "$display" 2>/dev/null || true
+  wait "$proxy" "$vnc" "$session" "$display" 2>/dev/null || true
+}
+trap cleanup TERM INT EXIT
+
+# Keep the shared desktop visually clean for every window and workspace.
+prepare_desktop() {
+  for workspace in 0 1 2 3; do
+    backdrop="/backdrop/screen0/monitorscreen/workspace$workspace"
+    xfconf-query -c xfce4-desktop -p "$backdrop/last-image" -s "" >/dev/null 2>&1 || true
+    xfconf-query -c xfce4-desktop -p "$backdrop/color-style" -s 0 >/dev/null 2>&1 || true
+    xfconf-query -c xfce4-desktop -p "$backdrop/rgba1" -n -t double -t double -t double -t double \\
+      -s 0.15 -s 0.21 -s 0.29 -s 1 >/dev/null 2>&1 || true
+  done
+  xfconf-query -c xfce4-desktop -p /desktop-icons/style -n -t int -s 0 >/dev/null 2>&1 || true
+  pkill -x xfdesktop >/dev/null 2>&1 || true
+  sleep .2
+  xfdesktop --disable-wm-check >/tmp/vibestar-xfdesktop.log 2>&1 &
+}
+
+prepared=0
+# Desktop and streaming are ready only when the whole chain is accepting connections.
+for attempt in {1..120}; do
+  if pgrep -x xfwm4 >/dev/null 2>&1 && pgrep -x xfdesktop >/dev/null 2>&1; then
+    if [ "$prepared" -eq 0 ]; then
+      # Let the session finish writing its first-run defaults before overriding them.
+      sleep .5
+      prepare_desktop
+      prepared=1
+    fi
+
+    if pgrep -x xfdesktop >/dev/null 2>&1 && kill -0 "$vnc" "$proxy" 2>/dev/null &&
+       (exec 3<>/dev/tcp/127.0.0.1/${vncPort}) &&
+       (exec 3<>/dev/tcp/127.0.0.1/${websockifyPort}); then
+      touch /tmp/vibestar-desktop-ready
+      break
+    fi
   fi
-  sleep .1
+  sleep .25
 done
 test -f /tmp/vibestar-desktop-ready
-wait "$display"
+wait -n "$display" "$session" "$vnc" "$proxy"
 EOF_DESKTOP
 COPY --chmod=755 <<'EOF_BROWSER' /usr/local/bin/vibestar-browser
 #!/bin/sh
@@ -66,7 +122,7 @@ if [ "$#" -eq 0 ]; then
   set -- about:blank
 fi
 set -- chromium --disable-dev-shm-usage --no-first-run --no-default-browser-check \\
-  --disable-sync --user-data-dir=/home/viber/chromium --start-maximized \\
+  --disable-sync --user-data-dir=/home/viber/chromium \\
   --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 "$@"
 
 browser_ready() {
@@ -168,16 +224,6 @@ child.on("error", (error) => {
   finish(126);
 });
 EOF_EXEC
-COPY <<'EOF_MENU' /etc/xdg/openbox/menu.xml
-<?xml version="1.0" encoding="UTF-8"?>
-<openbox_menu xmlns="http://openbox.org/3.4/menu">
-  <menu id="root-menu" label="Shared Computer">
-    <item label="Chromium"><action name="Execute"><command>vibestar-browser</command></action></item>
-    <item label="Terminal"><action name="Execute"><command>sh -c 'cd ${sharedDirectory} &amp;&amp; exec xterm'</command></action></item>
-    <item label="Files"><action name="Execute"><command>thunar ${sharedDirectory}</command></action></item>
-  </menu>
-</openbox_menu>
-EOF_MENU
 USER ${uid}:${gid}
 ENV HOME=/home/viber DISPLAY=:0 BROWSER=/usr/local/bin/vibestar-browser LC_ALL=C.UTF-8
 WORKDIR ${sharedDirectory}

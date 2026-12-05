@@ -11,6 +11,9 @@ export interface ExecutionResource {
   reserve?: () => () => void;
 }
 
+/** Select an optional resource when a slot opens, not when work first queues. */
+type SelectResource = () => ExecutionResource | undefined;
+
 /** Owns shared execution slots and maintenance leases; every writer observes the same state. */
 export class EngineScheduling {
   private readonly waiting = new Map<string, { start: () => void; cancel: () => void }>();
@@ -178,8 +181,8 @@ export class EngineScheduling {
     key: string,
     purpose: string,
     signal: AbortSignal,
-    run: (signal: AbortSignal) => Promise<T>,
-    resource?: ExecutionResource,
+    run: (signal: AbortSignal, hasResource: boolean) => Promise<T>,
+    resource?: ExecutionResource | SelectResource,
   ) => {
     this.assertAvailable();
     signal.throwIfAborted();
@@ -272,12 +275,17 @@ export class EngineScheduling {
     key: string,
     purpose: string,
     signal: AbortSignal,
-    run: (signal: AbortSignal) => Promise<T>,
-    resource?: ExecutionResource,
+    run: (signal: AbortSignal, hasResource: boolean) => Promise<T>,
+    request?: ExecutionResource | SelectResource,
   ) => {
     this.assertAvailable();
     signal.throwIfAborted();
-    if (!this.available(key) || !this.resourceReady(resource)) {
+    if (!this.available(key)) {
+      return undefined;
+    }
+
+    const resource = typeof request === "function" ? request() : request;
+    if (!this.resourceReady(resource)) {
       return undefined;
     }
 
@@ -301,12 +309,15 @@ export class EngineScheduling {
     key: string,
     purpose: string,
     signal: AbortSignal,
-    run: (signal: AbortSignal) => Promise<T>,
+    run: (signal: AbortSignal, hasResource: boolean) => Promise<T>,
     resource?: ExecutionResource,
     release?: () => void,
   ) => {
     const controller = new AbortController();
-    const result = Promise.resolve().then(() => run(AbortSignal.any([signal, controller.signal])));
+
+    const result = Promise.resolve().then(() =>
+      run(AbortSignal.any([signal, controller.signal]), Boolean(resource)),
+    );
 
     const promise = result
       .then(

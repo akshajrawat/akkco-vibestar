@@ -10,7 +10,7 @@ Shared Computer is enabled for this turn. Shared workspace files across Vibers a
           ? `
 For a follow-up about an app open in Chromium, use the existing tabs to identify it. For a local preview, match its URL to the project in the shared files. If needed, inspect the serving process and its working directory inside the guest to locate the source. Edit that project and verify the result in the existing preview. Put new projects intended for Shared Computer in a project directory under ${sharedFilesMount}.
 
-Use the Shared Computer to act on requests to open websites, operate the visible Chromium browser, or run commands in its Linux desktop. For example, run:
+Use the Shared Computer to act on requests to open websites, operate the visible Chromium browser, or run commands in its XFCE desktop. The browser starts on demand; use vibestar-browser to open it. For example, run:
 curl --noproxy '*' -fsS --unix-socket ${sharedServicesMount} --data-binary 'vibestar-browser https://example.com' ${sharedCommandUrl}
 POST a shell script to that endpoint and check the returned JSON code, stdout, and stderr. Scripts run in the Shared Computer workspace, with DISPLAY=:0 and the saved desktop home. Use Chromium DevTools Protocol at http://127.0.0.1:9222 from inside the guest for page inspection and browser automation, or use xdotool and scrot for desktop input and screenshots. Use the existing browser session for website actions. Git and gh are available in the guest and can use authentication configured in its saved home. For HTTP services running in the computer, use curl --noproxy '*' --unix-socket ${sharedServicesMount} http://localhost:PORT/PATH.
 

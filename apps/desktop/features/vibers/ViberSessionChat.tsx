@@ -26,6 +26,8 @@ import { WaitingBanner } from "./WaitingBanner";
 import { ViberProfileAvatar } from "./ViberAvatar";
 import { viberMessageStyle } from "./messageColor";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
+import { ComputerSignIn } from "../computer/ComputerSignIn";
+import type { UserAction } from "../../../core/computers/contracts";
 import { useProviders } from "../../hooks/useWorkspace";
 import {
   providerDisabledError,
@@ -36,7 +38,7 @@ import {
 type SessionDetail = ViberSessionDetail & {
   runs: (Run & { context_recovery?: number | null })[];
   events: AgentEvent[];
-  user_actions?: { id: string; hostname: string; initiating_hostname?: string }[];
+  user_actions?: UserAction[];
 };
 
 export const ViberSessionChat = (props: {
@@ -46,7 +48,7 @@ export const ViberSessionChat = (props: {
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
-  openComputer?: () => void;
+  closeComputerPanel?: () => void;
 }) => <SessionChat key={props.sessionId} {...props} />;
 
 const SessionChat = ({
@@ -56,7 +58,7 @@ const SessionChat = ({
   revision,
   computerSupported = false,
   settings,
-  openComputer,
+  closeComputerPanel,
 }: {
   sessionId: string;
   profile: AgentProfile;
@@ -64,7 +66,7 @@ const SessionChat = ({
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
-  openComputer?: () => void;
+  closeComputerPanel?: () => void;
 }) => {
   const id = `viber-session:${sessionId}`;
   const view = useTaskView(id);
@@ -406,6 +408,13 @@ const SessionChat = ({
       followupModel: model,
       followupEffort: effort,
     });
+
+    // Team members that follow this chat switch to the new model too.
+    void rpc("viber.session.select", {
+      session_id: sessionId,
+      profile_id: profile.id,
+      selection: { provider, model, effort },
+    }).catch((reason) => setError({ message: errorMessage(reason) }));
   };
 
   /** Messages from other Vibers show their avatars and the first sender's color. */
@@ -460,39 +469,20 @@ const SessionChat = ({
           <>
             {data && <ViberGreeting name={profile.name} />}
             {renderTimeline()}
-            {data?.user_actions?.map(({ id: actionId, hostname, initiating_hostname }) => {
-              const scope = { session_id: sessionId, profile_id: profile.id, action_id: actionId };
-
-              const settle = (dismiss: boolean) =>
-                void rpc("viber.userAction.resolve", { ...scope, dismiss })
-                  .then(refresh)
-                  .catch((reason) => setError({ message: errorMessage(reason) }));
+            {data?.user_actions?.map((action) => {
+              const scope = { session_id: sessionId, profile_id: profile.id, action_id: action.id };
 
               return (
-                <div key={actionId} className="my-3 rounded-lg bg-surface-hover p-3 text-sm">
-                  <p>Sign in to {hostname} on Shared Computer to continue.</p>
-                  {initiating_hostname && initiating_hostname !== hostname && (
-                    <p>Shared Computer will reopen {initiating_hostname} to start sign-in.</p>
-                  )}
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        void rpc("viber.userAction.takeControl", scope)
-                          .then(() => openComputer?.())
-                          .catch((reason) => setError({ message: errorMessage(reason) }));
-                      }}
-                    >
-                      Take control
-                    </Button>
-                    <Button size="sm" variant="secondary" onClick={() => settle(false)}>
-                      Continue after sign-in
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => settle(true)}>
-                      Dismiss
-                    </Button>
-                  </div>
-                </div>
+                <ComputerSignIn
+                  key={action.id}
+                  action={action}
+                  closeComputerPanel={closeComputerPanel}
+                  activate={() => rpc("viber.userAction.takeControl", scope)}
+                  resolve={(dismiss) => rpc("viber.userAction.resolve", { ...scope, dismiss })}
+                  refresh={() =>
+                    void refresh().catch((reason) => setError({ message: errorMessage(reason) }))
+                  }
+                />
               );
             })}
             {visibleError && <RunError error={visibleError} />}

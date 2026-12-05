@@ -81,16 +81,23 @@ type OwnedSchedule = ViberSchedule & { profile_id: string };
 export const ViberSchedules = ({
   profileIds,
   ownerNames,
+  teamId,
   emptyLabel = "Ask this Viber in chat to set a reminder, recurring check, or scheduled task.",
   revision,
 }: {
   profileIds: string[];
   /** Names the Viber behind each schedule when the list combines several. */
   ownerNames?: Map<string, string>;
+  teamId?: string;
   emptyLabel?: string;
   revision: number;
 }) => {
-  const [loaded, setLoaded] = useState<{ profileKey: string; schedules: OwnedSchedule[] }>();
+  const [loaded, setLoaded] = useState<{
+    profileKey: string;
+    teamId?: string;
+    schedules: OwnedSchedule[];
+  }>();
+
   const [error, setError] = useState("");
   const [approvalError, setApprovalError] = useState<{ id: string; message: string }>();
   const [expanded, setExpanded] = useState(false);
@@ -98,14 +105,20 @@ export const ViberSchedules = ({
   const sectionId = useId();
   const [open, setOpen] = useState(true);
   const profileKey = profileIds.join(",");
-  const schedules = loaded?.profileKey === profileKey ? loaded.schedules : undefined;
+
+  const schedules =
+    loaded?.profileKey === profileKey && loaded.teamId === teamId ? loaded.schedules : undefined;
 
   useEffect(() => {
     let alive = true;
 
     void Promise.all(
       profileKey.split(",").map(async (profile_id) => {
-        const rows = await rpc<ViberSchedule[]>("viber.schedule.list", { profile_id });
+        const rows = await rpc<ViberSchedule[]>("viber.schedule.list", {
+          profile_id,
+          ...(teamId ? { team_id: teamId } : {}),
+        });
+
         return rows.map((row) => ({ ...row, profile_id }));
       }),
     )
@@ -113,6 +126,7 @@ export const ViberSchedules = ({
         if (alive) {
           setLoaded({
             profileKey,
+            teamId,
             schedules: rows.flat().sort((left, right) => finished(left) - finished(right)),
           });
 
@@ -128,7 +142,7 @@ export const ViberSchedules = ({
     return () => {
       alive = false;
     };
-  }, [profileKey, revision]);
+  }, [profileKey, teamId, revision]);
 
   const activeCount = schedules?.filter(({ status }) => isActiveStatus(status)).length ?? 0;
 

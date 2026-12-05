@@ -8,7 +8,7 @@ export class TeamTestProvider extends CodexProvider {
 
   readonly requests: AgentRunRequest[] = [];
 
-  mode: "success" | "wait" | "fail" = "success";
+  mode: "success" | "wait" | "fail" | "limit" = "success";
 
   aborted = false;
 
@@ -40,13 +40,18 @@ export class TeamTestProvider extends CodexProvider {
         process.on('SIGTERM',()=>process.exit(0));
         setInterval(()=>{},1000);
       `
-          : this.mode === "fail"
+          : this.mode === "limit"
             ? `
+        console.log(JSON.stringify({type:'thread.started',thread_id:${thread}}));
+        console.log(JSON.stringify({type:'turn.failed',error:{message:"You've hit your usage limit. Try again at 4:09 PM.",codexErrorInfo:'usageLimitExceeded'}}));
+      `
+            : this.mode === "fail"
+              ? `
         console.log(JSON.stringify({type:'thread.started',thread_id:${thread}}));
         console.log(JSON.stringify({type:'turn.failed',error:{message:'Provider rejected the turn.'}}));
         process.exitCode = 1;
       `
-            : `
+              : `
         console.log(JSON.stringify({type:'thread.started',thread_id:${thread}}));
         console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${text}}}));
         console.log(JSON.stringify({type:'turn.completed'}));

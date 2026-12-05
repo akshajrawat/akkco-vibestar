@@ -53,3 +53,7 @@
     @apply w-[calc(100vw_-_16px)] h-[calc(100dvh_-_16px)] max-h-[calc(100dvh_-_16px)];
   }
 }
+
+.workspace-overlay.workspace-sign-in {
+  @apply w-[min(880px,_calc(100vw_-_32px))] h-fit max-h-[calc(100dvh_-_32px)] overflow-auto p-4;
+}

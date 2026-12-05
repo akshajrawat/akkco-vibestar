@@ -315,6 +315,16 @@ export class ViberSessionStore {
     });
   };
 
+  /** Keeps the model picked in a chat so a team member following that chat uses it too. */
+  select = (
+    sessionId: string,
+    profileId: string,
+    selection: z.infer<typeof ConversationSelectionSchema>,
+  ) => {
+    this.writableSession(sessionId, profileId);
+    this.saveSelection(sessionId, selection);
+  };
+
   private saveSelection = (
     sessionId: string,
     selection: z.infer<typeof ConversationSelectionSchema>,

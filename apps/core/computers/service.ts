@@ -10,20 +10,52 @@ import { redact } from "../execution/runtime/process";
 import { ComputerDocker, type ContainerInspection, type Daemon } from "./docker";
 import {
   computerImage,
+  desktopBootGraceSeconds,
   desktopImageLabel,
   desktopImageTag,
   desktopVersion,
   sharedDirectory,
+  vncPort,
+  websockifyPort,
 } from "./image";
 import { ComputerDesktop } from "./desktop";
 import { desktopSeccomp } from "./seccomp";
 import { guestExec, openComputerServices, verifiedBootFile } from "./services";
-import type { ComputerStatus } from "./contracts";
+import type { ComputerSetupStep, ComputerStatus } from "./contracts";
 import { browserScript } from "../tools/computer/browser";
 
 type Binding = Daemon & { reset_pending: number; workspace_root: string };
 
 type Action = "start" | "stop" | "restart" | "reset";
+
+const imageBuildUpdates = [
+  {
+    line: /^(?:#\d+ \[.*\] (?:load metadata for |FROM )|Step \d+\/\d+ : FROM )/,
+    message: "Preparing the base Linux image…",
+  },
+  {
+    line: /^(?:#\d+ \[.*\]|Step \d+\/\d+ :) RUN apt-get update/,
+    message: "Downloading XFCE, Chromium, and desktop packages…",
+  },
+  {
+    line: /^(?:#\d+ \d+(?:\.\d+)? )?(?:Unpacking |Setting up )/,
+    message: "Installing the Linux desktop and its tools…",
+  },
+  {
+    line: /^(?:#\d+ \[.*\]|Step \d+\/\d+ :) COPY /,
+    message: "Adding desktop startup files…",
+  },
+  {
+    line: /^#\d+ exporting (?:to image|layers)/,
+    message: "Saving the desktop image…",
+  },
+];
+
+const browserIsAbsent =
+  "if pgrep -x chromium >/dev/null; then printf running; else case $? in 1) printf absent ;; *) exit 1 ;; esac; fi";
+
+const startBrowser =
+  "curl -fsS --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1 || exec /usr/local/bin/vibestar-browser";
 
 type Running = {
   socket: string;
@@ -85,6 +117,7 @@ export class Computers {
     this.home = `${this.name}-home`;
     this.network = `${this.name}-net`;
     this.filesRoot = join(engine.root, "shared-computer", "files");
+
     this.desktop = new ComputerDesktop(this.docker, this.running);
   }
 
@@ -240,8 +273,11 @@ export class Computers {
     return status;
   };
 
-  private reportStartup = (progress: string) => {
-    this.starting = this.publish({ ...this.starting, progress });
+  private reportStartup = (
+    progress: string,
+    step: ComputerSetupStep | undefined = this.starting.setup_step,
+  ) => {
+    this.starting = this.publish({ ...this.starting, progress, setup_step: step });
   };
 
   status = async (): Promise<ComputerStatus> => {
@@ -313,6 +349,9 @@ export class Computers {
 
   busy = () => Boolean(this.operation) || this.clients > 0 || this.reservations > 0;
 
+  /** Whether a verified desktop is running for turns to share. */
+  available = () => Boolean(this.verified) && !this.operation;
+
   reserve = () => {
     this.engine.assertAvailable();
     if (this.operation || this.clients || this.reservations) {
@@ -333,6 +372,7 @@ export class Computers {
   };
 
   private ensure = async (socket: string) => {
+    this.reportStartup("Checking for a reusable desktop image…", "image");
     const source = await this.checkedFiles(true);
     const identity = await this.filesIdentity();
     const signal = this.shutdown.signal;
@@ -347,17 +387,26 @@ export class Computers {
       }>(socket, "image", this.image);
 
       if (image?.Config.Labels?.["dev.vibestar.desktop"] !== desktopVersion) {
-        this.reportStartup("Building the Shared Computer image. This can take a few minutes.");
+        this.reportStartup("Building the desktop image for this computer…");
+        let lastUpdate = -1;
 
         await this.docker.command(socket, ["build", "--tag", this.image, "-"], {
           input: computerImage(process.getuid!(), process.getgid!()),
           signal,
           timeoutMs: 900000,
+          onLine: (_stream, line) => {
+            // BuildKit can report steps out of order. Only publish forward changes.
+            const update = imageBuildUpdates.findIndex((entry) => entry.line.test(line));
+            if (update > lastUpdate) {
+              lastUpdate = update;
+              this.reportStartup(imageBuildUpdates[update].message);
+            }
+          },
         });
       }
     }
 
-    this.reportStartup("Starting the Shared Computer desktop…");
+    this.reportStartup("Starting the Shared Computer desktop…", "desktop");
     if (needsReplacement) {
       if (container) {
         await this.stop(socket, container);
@@ -425,7 +474,9 @@ export class Computers {
             "--mount",
             `type=bind,source=${source},target=${sharedDirectory},bind-recursive=disabled`,
             "--health-cmd",
-            "test -f /tmp/vibestar-desktop-ready && xdpyinfo >/dev/null && pgrep -x openbox >/dev/null",
+            `test -f /tmp/vibestar-desktop-ready && test -s /home/viber/.vnc/password && xdpyinfo >/dev/null && pgrep -x xfwm4 >/dev/null && pgrep -x xfdesktop >/dev/null && pgrep -x x11vnc >/dev/null && pgrep -f '[w]ebsockify' >/dev/null && bash -c 'exec 3<>/dev/tcp/127.0.0.1/${vncPort} && exec 4<>/dev/tcp/127.0.0.1/${websockifyPort}'`,
+            "--health-start-period",
+            `${desktopBootGraceSeconds}s`,
             "--health-interval",
             "1s",
             "--health-timeout",
@@ -461,7 +512,7 @@ export class Computers {
         .catch((error: unknown) => {
           throw new AdeError(
             "desktop_unavailable",
-            `Docker could not start Shared Computer with Chromium's sandbox. Check that this Linux or WSL engine permits unprivileged user namespaces. ${error instanceof Error ? error.message : String(error)}`,
+            `Docker could not start Shared Computer. Check that this Linux or WSL engine permits unprivileged user namespaces. ${error instanceof Error ? error.message : String(error)}`,
           );
         });
     }
@@ -469,7 +520,9 @@ export class Computers {
     await this.removeUnusedImages(socket, legacy);
     signal.throwIfAborted();
 
-    for (let attempt = 0; attempt < 40; attempt++) {
+    this.reportStartup("Checking the desktop connection and shared files…", "verify");
+    const desktopDeadline = performance.now() + (desktopBootGraceSeconds + 10) * 1000;
+    while (performance.now() < desktopDeadline) {
       const current = await this.inspect(socket);
       const state = current?.State;
       if (current?.Id !== container.Id || !state?.Running || state.Health?.Status === "unhealthy") {
@@ -533,7 +586,7 @@ export class Computers {
 
     throw new AdeError(
       "desktop_unavailable",
-      "The Linux desktop could not get Chromium ready. Retry Shared Computer from the sidebar.",
+      "The Linux desktop could not start. Retry Shared Computer from the sidebar.",
     );
   };
 
@@ -648,7 +701,16 @@ export class Computers {
     this.revision++;
     this.verified = undefined;
     this.startError = undefined;
-    this.starting = { status: "starting", error: null, docker: null, has_data: Boolean(saved) };
+
+    this.starting = {
+      status: "starting",
+      error: null,
+      docker: null,
+      has_data: Boolean(saved),
+      ...(action === "start" || action === "restart"
+        ? { setup_step: "docker", progress: "Connecting to Docker…" }
+        : {}),
+    };
 
     this.operation = this.change(action, saved).finally(() => {
       this.operation = undefined;
@@ -815,6 +877,29 @@ export class Computers {
 
       const target = await this.running();
       assertAvailable();
+      if (args[0] === "open") {
+        // Chromium is not running after a cold boot. The launcher opens only a blank
+        // page, so the requested URL still goes through the browser script's checks.
+        await this.docker.command(target.socket, guestExec(target, ["sh", "-c", startBrowser]), {
+          signal,
+          timeoutMs: 15000,
+          beforeSpawn: assertAvailable,
+        });
+
+        assertAvailable();
+      } else if (closing) {
+        const browser = await this.docker.command(
+          target.socket,
+          guestExec(target, ["sh", "-c", browserIsAbsent]),
+          { signal, timeoutMs: 5000, beforeSpawn: assertAvailable },
+        );
+
+        assertAvailable();
+        if (browser === "absent") {
+          return "";
+        }
+      }
+
       return this.docker.command(
         target.socket,
         guestExec(target, [

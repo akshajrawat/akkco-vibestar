@@ -133,6 +133,12 @@ The helper contains the built core and its locked Linux native dependencies. Bui
 hash/capability checks prevent unsupported mutations against a stale helper. Windows
 keeps its small desktop configuration/profile locally; execution state remains in WSL.
 
+The native Windows Shared Computer viewer needs Windows to reach the helper's WSL
+loopback listener. On WSL2's default NAT networking, keep `localhostForwarding=true`
+under `[wsl2]` in `%UserProfile%\.wslconfig`. If you change it, save your work and
+restart WSL before reconnecting the viewer. Do not expose the desktop stream on a
+public interface.
+
 Startup progress appears at the bottom-right. Essential installation progress and failures appear even
 with Necessary only notifications. Retry rechecks the runtime and installs only when needed. Settings
 → Execution → Runtime troubleshooting → Repair Runtime remains available for an explicit reinstall.

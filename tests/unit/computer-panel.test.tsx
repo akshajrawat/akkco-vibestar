@@ -119,6 +119,82 @@ it("labels the computer status outside the interactive desktop", () => {
   expect(screen.getByRole("status", { name: "Computer: Unavailable" })).toBeTruthy();
 });
 
+it("shows completed setup steps and updates the live activity before the desktop opens", () => {
+  const starting: ComputerStatus = {
+    ...stopped,
+    status: "starting",
+    setup_step: "image",
+    progress: "Installing the Linux desktop and its tools…",
+  };
+
+  const { rerender } = render(<ComputerPanel supported status={starting} />);
+
+  const getProgress = () =>
+    screen.getByRole<HTMLProgressElement>("progressbar", {
+      name: "Completed desktop setup steps",
+    });
+
+  expect(getProgress().value).toBe(1);
+  expect(getProgress().max).toBe(4);
+  expect(screen.getByText("Step 2 of 4")).toBeTruthy();
+  expect(screen.getByText("Prepare the desktop image").getAttribute("aria-current")).toBe("step");
+  expect(screen.getByText(starting.progress!).getAttribute("role")).toBe("status");
+
+  rerender(
+    <ComputerPanel
+      supported
+      status={{
+        ...starting,
+        setup_step: "verify",
+        progress: "Checking the desktop connection and shared files…",
+      }}
+    />,
+  );
+
+  expect(getProgress().value).toBe(3);
+  expect(screen.getByText("Checking the desktop connection and shared files…")).toBeTruthy();
+
+  rerender(<ComputerPanel supported status={{ ...stopped, status: "ready" }} />);
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.getByText("Interactive desktop")).toBeTruthy();
+});
+
+it("does not offer power controls when Shared Computer is unsupported", () => {
+  render(<ComputerPanel supported={false} control={vi.fn()} />);
+
+  expect(screen.queryByRole("button", { name: /Start/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Restart/ })).toBeNull();
+});
+
+it("offers Start and Restart but not Stop Computer", async () => {
+  const control = vi.fn(async () => {});
+
+  const view = render(
+    <ComputerPanel supported control={control} status={{ ...stopped, status: "ready" }} />,
+  );
+
+  expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
+  expect(screen.getByText("Interactive desktop")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Restart/ }));
+  await waitFor(() => expect(control).toHaveBeenLastCalledWith("restart"));
+
+  view.rerender(<ComputerPanel supported control={control} status={stopped} />);
+  fireEvent.click(screen.getByRole("button", { name: /Start/ }));
+  await waitFor(() => expect(control).toHaveBeenLastCalledWith("start"));
+
+  view.rerender(
+    <ComputerPanel
+      supported
+      control={control}
+      status={{ ...stopped, status: "error", error: "Desktop unavailable" }}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /Restart/ }));
+  await waitFor(() => expect(control).toHaveBeenLastCalledWith("restart"));
+});
+
 it("places the Computer icon button beside Minimize in TitleBar and omits it from NavigationSidebar", async () => {
   const toggleComputer = vi.fn();
 
@@ -529,4 +605,144 @@ it("renders schedules, collapses the section and refreshes results when the runt
   );
 
   await waitFor(() => expect(screen.queryByText("Monitor my PRs")).toBeNull());
+});
+
+it("reconciles computer.status and shows the action error when Restart fails", async () => {
+  let statusCalls = 0;
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "computer.status") {
+      statusCalls++;
+      return statusCalls === 1 ? { ...stopped, status: "ready" } : stopped;
+    }
+
+    if (method === "computer.control") {
+      throw new Error("Restart failed.");
+    }
+
+    return {};
+  });
+
+  const PanelHarness = () => {
+    const computer = useComputer(true, true);
+    return <ComputerPanel supported status={computer.status} control={computer.power} />;
+  };
+
+  render(<PanelHarness />);
+  await screen.findByRole("status", { name: "Computer: Ready" });
+
+  fireEvent.click(screen.getByRole("button", { name: /Restart/ }));
+
+  expect((await screen.findByRole("alert")).textContent).toBe("Restart failed.");
+  await screen.findByRole("status", { name: "Computer: Stopped" });
+  expect(rpc.mock.calls.filter(([method]) => method === "computer.status")).toHaveLength(2);
+});
+
+it("does not clobber newer computer.changed updates while reconciling a failed Restart", async () => {
+  let statusCalls = 0;
+  let resolveReconcile!: (status: ComputerStatus) => void;
+
+  rpc.mockImplementation((method: string) => {
+    if (method === "computer.status") {
+      statusCalls++;
+      if (statusCalls === 1) {
+        return Promise.resolve({ ...stopped, status: "ready" });
+      }
+
+      return new Promise<ComputerStatus>((resolve) => {
+        resolveReconcile = resolve;
+      });
+    }
+
+    if (method === "computer.control") {
+      return Promise.reject(new Error("Restart timed out."));
+    }
+
+    return Promise.resolve({});
+  });
+
+  const PanelHarness = () => {
+    const computer = useComputer(true, true);
+    return <ComputerPanel supported status={computer.status} control={computer.power} />;
+  };
+
+  render(<PanelHarness />);
+  await screen.findByRole("status", { name: "Computer: Ready" });
+
+  fireEvent.click(screen.getByRole("button", { name: /Restart/ }));
+
+  await waitFor(() =>
+    expect(rpc.mock.calls.filter(([method]) => method === "computer.status")).toHaveLength(2),
+  );
+
+  await act(async () => {
+    receive({
+      event: "computer.changed",
+      data: {
+        ...stopped,
+        status: "starting",
+        setup_step: "desktop",
+        progress: "Starting the Linux desktop…",
+      },
+    });
+  });
+
+  await act(async () => {
+    resolveReconcile(stopped);
+  });
+
+  expect(screen.getByRole("status", { name: "Computer: Starting" })).toBeTruthy();
+  expect(screen.getByText("Starting the Linux desktop…")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toBe("Restart timed out.");
+});
+
+it("does not overwrite a newer status read when failed Restart reconciliation finishes", async () => {
+  let statusCalls = 0;
+  let resolveReconcile!: (status: ComputerStatus) => void;
+  const ready: ComputerStatus = { ...stopped, status: "ready" };
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "computer.control") {
+      throw new Error("Restart timed out.");
+    }
+
+    if (method === "computer.status") {
+      statusCalls++;
+      if (statusCalls === 1) {
+        return ready;
+      }
+
+      if (statusCalls === 2) {
+        return new Promise<ComputerStatus>((resolve) => {
+          resolveReconcile = resolve;
+        });
+      }
+
+      return stopped;
+    }
+
+    return {};
+  });
+
+  const PanelHarness = () => {
+    const computer = useComputer(true, true);
+    return (
+      <>
+        <ComputerPanel supported status={computer.status} control={computer.power} />
+        <button onClick={() => void computer.refreshStatus()}>Read latest status</button>
+      </>
+    );
+  };
+
+  render(<PanelHarness />);
+  await screen.findByRole("status", { name: "Computer: Ready" });
+  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  await waitFor(() => expect(resolveReconcile).toBeTypeOf("function"));
+
+  fireEvent.click(screen.getByRole("button", { name: "Read latest status" }));
+  await screen.findByRole("status", { name: "Computer: Stopped" });
+
+  await act(async () => resolveReconcile(ready));
+  expect(screen.getByRole("status", { name: "Computer: Stopped" })).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toBe("Restart timed out.");
 });

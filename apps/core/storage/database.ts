@@ -298,6 +298,12 @@ export class Database {
       this.run("ALTER TABLE viber_schedules ADD COLUMN claim TEXT");
     }
 
+    if (!columns.has("team_id")) {
+      this.run(
+        "ALTER TABLE viber_schedules ADD COLUMN team_id TEXT REFERENCES viber_teams(id) ON DELETE CASCADE",
+      );
+    }
+
     if (
       !this.all<{ name: string }>("PRAGMA table_info(viber_messages)").some(
         ({ name }) => name === "timeline_kind",
@@ -458,6 +464,18 @@ export class Database {
             .get()
         ) {
           this.connection.exec("ALTER TABLE viber_teams ADD COLUMN chief_id TEXT");
+        }
+
+        if (
+          !this.connection
+            .prepare(
+              "SELECT 1 FROM pragma_table_info('viber_team_participants') WHERE name='selection'",
+            )
+            .get()
+        ) {
+          this.connection.exec(
+            "ALTER TABLE viber_team_participants ADD COLUMN selection TEXT CHECK(selection IS NULL OR json_valid(selection))",
+          );
         }
 
         if (

@@ -118,7 +118,116 @@ afterEach(() => {
 const renderChat = () =>
   render(<TeamChat team={summary} profiles={[implementer, reviewer]} revision={0} />);
 
+it("opens the Shared Computer browser from the team's sign-in card and resumes the turn", async () => {
+  const action = {
+    id: "sign-in",
+    hostname: "github.com",
+    created_at: "2026-01-02T10:01:00.000Z",
+  };
+
+  let pending = true;
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.team.get") {
+      return pending ? { ...detail, user_actions: [action] } : detail;
+    }
+
+    if (method === "viber.team.userAction.resolve") {
+      pending = false;
+    }
+
+    return null;
+  });
+
+  renderChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+
+  const signIn = await screen.findByRole("dialog", { name: "Sign in to github.com" });
+
+  expect(
+    within(signIn).getByRole("application", { name: "Live Shared Computer desktop" }),
+  ).toBeTruthy();
+
+  expect(within(signIn).queryByRole("textbox")).toBeNull();
+
+  expect(rpc).toHaveBeenCalledWith("viber.team.userAction.takeControl", {
+    team_id: teamId,
+    action_id: action.id,
+  });
+
+  fireEvent.click(within(signIn).getByRole("button", { name: "Continue" }));
+
+  expect(rpc).toHaveBeenCalledWith("viber.team.userAction.resolve", {
+    team_id: teamId,
+    action_id: action.id,
+    dismiss: false,
+  });
+
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Sign in to github.com" })).toBeNull(),
+  );
+});
+
+it("keeps sign-in open when resolution fails, but closes when only the chat refresh fails", async () => {
+  const action = {
+    id: "sign-in",
+    hostname: "github.com",
+    created_at: "2026-01-02T10:01:00.000Z",
+  };
+
+  let resolutionAttempts = 0;
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.team.get") {
+      if (resolutionAttempts === 2) {
+        throw new Error("Could not refresh the team chat.");
+      }
+
+      return { ...detail, user_actions: [action] };
+    }
+
+    if (method === "viber.team.userAction.resolve" && ++resolutionAttempts === 1) {
+      throw new Error("Could not continue sign-in.");
+    }
+
+    return null;
+  });
+
+  renderChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  const signIn = await screen.findByRole("dialog", { name: "Sign in to github.com" });
+
+  fireEvent.click(within(signIn).getByRole("button", { name: "Continue" }));
+  expect(await within(signIn).findByText("Could not continue sign-in.")).toBeTruthy();
+
+  fireEvent.click(within(signIn).getByRole("button", { name: "Continue" }));
+  expect(await screen.findByText("Could not refresh the team chat.")).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "Sign in to github.com" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
+
+it("hides the reply quote when the reply sits directly under its message", async () => {
+  renderChat();
+
+  const agent = await screen.findByLabelText("Implementer message");
+  expect(within(agent).queryByRole("button", { name: "Reply to You" })).toBeNull();
+});
+
 it("renders stable-ID mentions and scrolls to the referenced message from a reply preview", async () => {
+  const between: TeamMessage = {
+    ...agentMessage,
+    id: "00000000-0000-4000-8000-0000000000aa",
+    profile_id: reviewer.id,
+    sender_name: reviewer.name,
+    content: "Looking too.",
+  };
+
+  rpc.mockImplementation((method: string) =>
+    method === "viber.team.get"
+      ? Promise.resolve({ ...detail, messages: [userMessage, between, agentMessage] })
+      : Promise.reject(new Error(`Unexpected RPC ${method}`)),
+  );
+
   renderChat();
 
   const user = await screen.findByLabelText("You message");
@@ -502,19 +611,20 @@ it("marks the Chief of Staff and saves a member's model from the panel", async (
   within(chief).getByRole("button", { name: "Open Reviewer computer, Chief of Staff" });
   screen.getByRole("button", { name: "Open Implementer computer" });
 
-  const model = within(screen.getByRole("group", { name: "Implementer model" }));
+  const group = screen.getByRole("group", { name: "Implementer model" });
+  expect(group.textContent).toContain("Follows Implementer's chat");
+  const model = within(group);
   fireEvent.click(model.getByRole("combobox", { name: /Model/ }));
   fireEvent.click(await screen.findByRole("option", { name: /Team/ }));
   fireEvent.pointerDown(document.body);
 
   await waitFor(() =>
-    expect(rpc).toHaveBeenCalledWith("profile.save", {
-      expected_revision: implementer.revision,
-      profile: {
-        ...implementer,
-        revision: implementer.revision + 1,
-        execution: expect.objectContaining({ provider: "codex", model: "gpt-team" }),
-      },
+    expect(rpc).toHaveBeenCalledWith("viber.team.model", {
+      team_id: summary.id,
+      profile_id: implementer.id,
+      selection: expect.objectContaining({ provider: "codex", model: "gpt-team" }),
     }),
   );
+
+  expect(rpc.mock.calls.some(([method]) => method === "profile.save")).toBe(false);
 });

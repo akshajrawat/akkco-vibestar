@@ -2,6 +2,7 @@ export const viberSchedulesSchema = `
 CREATE TABLE IF NOT EXISTS viber_schedules(
   id TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
+  team_id TEXT REFERENCES viber_teams(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   instructions TEXT NOT NULL,
   task TEXT NOT NULL CHECK(json_valid(task)),
