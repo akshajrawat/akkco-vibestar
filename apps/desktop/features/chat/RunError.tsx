@@ -14,6 +14,10 @@ const conversationError = (error: string) => {
     return "Choose a model before sending a message.";
   }
 
+  if (/is disabled\. Enable it in Settings → AI Providers/.test(error)) {
+    return "Choose an enabled provider before sending.";
+  }
+
   if (/model '.*' is disabled\.|models are disabled\./.test(error)) {
     return "Choose an enabled model before sending.";
   }

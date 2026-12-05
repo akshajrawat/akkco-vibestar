@@ -7,6 +7,7 @@ import { AgentResponse } from "../../apps/desktop/features/chat/AgentResponse";
 import { ChatSurface } from "../../apps/desktop/features/chat/ChatSurface";
 import { UserMessageBody } from "../../apps/desktop/features/chat/UserMessageBody";
 import { RunError } from "../../apps/desktop/features/chat/RunError";
+import { providerDisabledError } from "../../apps/core/execution/providers/contracts";
 import { agentEntries, toolState } from "../../apps/desktop/features/chat/output/activity";
 import { streamingSummary } from "../../apps/desktop/features/chat/output/response";
 import type { AgentEvent, Run } from "../../apps/desktop/lib/types";
@@ -449,4 +450,12 @@ it("keeps streamed reasoning together across usage updates and splits it around 
 
   expect(thoughts[0].nextElementSibling?.classList.contains("tool-event")).toBe(true);
   expect(thoughts[0].open).toBe(false);
+});
+
+it("explains a disabled provider as a selection problem instead of a failed response", () => {
+  render(<RunError error={providerDisabledError("codex", ["codex"])!} />);
+
+  expect(screen.getByText("Choose an enabled provider before sending.")).toBeTruthy();
+  expect(screen.queryByText("The response couldn't finish.")).toBeNull();
+  expect(screen.getByText(/Codex is disabled\. Enable it in Settings/)).toBeTruthy();
 });
