@@ -12,13 +12,15 @@ import { Composer, composerContent } from "../chat/Composer";
 import { AgentTimeline } from "../chat/AgentTimeline";
 import { ChatSurface } from "../chat/ChatSurface";
 import { ViberModelPicker } from "./ViberModelPicker";
+import { ContextMeter, contextModelLabel } from "./ContextMeter";
+import { SelectionNotice } from "../chat/SelectionNotice";
 import { ViberGreeting } from "./ViberGreeting";
 import { ViberSessionChat } from "./ViberSessionChat";
 import { viberMessageStyle } from "./messageColor";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { RunError } from "../chat/RunError";
 import { useProviders } from "../../hooks/useWorkspace";
-import { configurationError } from "../../../core/execution/providers/contracts";
+import { providerDisabledError, selectionError } from "../../../core/execution/providers/contracts";
 import { Button } from "../../components/ui/button";
 
 export const ViberChat = ({
@@ -43,6 +45,7 @@ export const ViberChat = ({
   const [error, setError] = useState("");
   const [submitted, setSubmitted] = useState<ViberMessage>();
   const [busy, setBusy] = useState(false);
+  const [selectionAttempted, setSelectionAttempted] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [sharePrompt, setSharePrompt] = useState<{ content: string }>();
   const request = useRef({ signature: "", id: "", session: null as ViberSession | null });
@@ -60,11 +63,13 @@ export const ViberChat = ({
 
   const provider = providers.find((provider) => provider.provider === selection.provider);
 
-  const invalid = provider
-    ? !selection.model && !provider.models.some((model) => model.isDefault)
-      ? "Choose a model before sending a message."
-      : configurationError(provider, { ...profile.execution, ...selection })
-    : null;
+  const providerDisabled = providerDisabledError(selection.provider, settings?.disabled_providers);
+
+  const invalid =
+    providerDisabled ||
+    (provider
+      ? selectionError(provider, { ...profile.execution, ...selection }, settings?.disabled_models)
+      : null);
 
   useEffect(() => {
     let active = true;
@@ -91,11 +96,12 @@ export const ViberChat = ({
 
   const start = async (content = composerContent(getTaskView(draftId)), shareChoice?: boolean) => {
     const local = handlesLocally(content);
-    if (starting.current || (invalid && !local)) {
+    if (starting.current || !content.trim() || content.length > 32000) {
       return;
     }
 
-    if (!content.trim() || content.length > 32000) {
+    setSelectionAttempted(Boolean(invalid && !local));
+    if (invalid && !local) {
       return;
     }
 
@@ -252,6 +258,7 @@ export const ViberChat = ({
     <ViberModelPicker
       execution={{ ...profile.execution, ...selection }}
       disabled={busy}
+      providerPreferences={settings}
       change={(execution) => {
         updateTaskView(draftId, {
           followupProvider: execution.provider,
@@ -284,8 +291,16 @@ export const ViberChat = ({
           </Button>
         </div>
       )}
-      {(error || (sessionId === null && composerInvalid)) && (
-        <RunError error={error || composerInvalid!} />
+      {error && <RunError error={error} />}
+      {sessionId === null && (
+        <ContextMeter
+          usage={null}
+          model={contextModelLabel(
+            provider,
+            selection.provider,
+            selection.model || provider?.models.find((model) => model.isDefault)?.id || "",
+          )}
+        />
       )}
       {sessionId ? (
         <ViberSessionChat
@@ -314,6 +329,9 @@ export const ViberChat = ({
                   pendingLabel="Working…"
                 />
               )}
+              {selectionAttempted && composerInvalid && (
+                <SelectionNotice message={composerInvalid} />
+              )}
             </>
           }
           composer={
@@ -333,7 +351,6 @@ export const ViberChat = ({
               ]}
               busy={busy || stopping}
               draftLocked={busy}
-              disabled={!!composerInvalid}
               stop={submitted ? () => void stop() : undefined}
               model={modelControl}
               hint="Each Viber uses its own workspace."

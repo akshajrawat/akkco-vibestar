@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { NormalizedEvent, ProviderId, StageConfig } from "../../domain";
+import type { DisabledModels, NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
@@ -118,6 +118,77 @@ export const supportedEfforts = (d: ProviderDetection | undefined, model: string
   (!model ? d?.efforts : []) ||
   [];
 
+export const providerNames: Record<ProviderId, string> = {
+  codex: "Codex",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  claude: "Claude Code",
+};
+
+export const providerDisabledError = (
+  provider: ProviderId,
+  disabled: readonly ProviderId[] = [],
+) =>
+  disabled.includes(provider)
+    ? `${providerNames[provider]} is disabled. Enable it in Settings → AI Providers, or choose another provider.`
+    : null;
+
+const disabledFor = (d: ProviderDetection, disabled: DisabledModels) =>
+  disabled[d.provider as ProviderId] ?? [];
+
+/** The reported catalog without the models the user disabled in Settings. */
+export const enabledCatalog = (
+  d: ProviderDetection,
+  disabled: DisabledModels = {},
+): ProviderDetection => {
+  const off = disabledFor(d, disabled);
+  return off.length ? { ...d, models: d.models.filter((m) => !off.includes(m.id)) } : d;
+};
+
+/** Refuses a selection that resolves to a disabled model instead of substituting another one. */
+export const modelAvailabilityError = (
+  d: ProviderDetection,
+  model: string,
+  disabled: DisabledModels = {},
+) => {
+  const off = disabledFor(d, disabled);
+  if (!off.length) {
+    return null;
+  }
+
+  const name = providerNames[d.provider as ProviderId] ?? d.provider;
+  const visible = d.models.filter((m) => !m.hidden);
+  if (visible.length && visible.every((m) => off.includes(m.id))) {
+    return `All ${name} models are disabled. Enable one in Settings → AI Providers, or choose another provider.`;
+  }
+
+  const resolved = model || d.models.find((m) => m.isDefault)?.id;
+  if (resolved && off.includes(resolved)) {
+    return `${name} model '${resolved}' is disabled. Choose another model, or enable it in Settings → AI Providers.`;
+  }
+
+  return null;
+};
+
+/** Why a chat cannot send with this selection, checked in the order the user can fix it. */
+export const selectionError = (
+  d: ProviderDetection,
+  config: StageConfig,
+  disabled: DisabledModels = {},
+) => {
+  if (!d.connected) {
+    const name = providerNames[d.provider as ProviderId] ?? d.provider;
+    return d.error || `Connect ${name} in Settings → AI Providers to send messages.`;
+  }
+
+  return (
+    modelAvailabilityError(d, config.model, disabled) ||
+    (!config.model && !d.models.some((m) => m.isDefault)
+      ? "Choose a model before sending a message."
+      : configurationError(d, config))
+  );
+};
+
 export const configurationError = (d: ProviderDetection, config: StageConfig) => {
   if (config.model && !d.models.some((m) => m.id === config.model)) {
     return `${d.provider} model '${config.model}' is not available from the official CLI. Refresh model discovery.`;
@@ -165,6 +236,39 @@ export interface AgentRunRequest {
   };
 }
 
+/**
+ * Provider-reported occupancy of a native session's context window. A reset means the provider
+ * compacted the session or reported telemetry without a usable occupancy and effective window.
+ */
+export type ContextTelemetry =
+  | { kind: "reading"; threadId?: string; usedTokens: number; contextWindow: number }
+  | { kind: "reset"; threadId?: string };
+
+const telemetryThread = (threadId: unknown) =>
+  typeof threadId === "string" && threadId ? { threadId } : {};
+
+export const contextReset = (threadId: unknown): ContextTelemetry => ({
+  kind: "reset",
+  ...telemetryThread(threadId),
+});
+
+export const contextReading = (
+  threadId: unknown,
+  usedTokens: unknown,
+  contextWindow: unknown,
+): ContextTelemetry =>
+  Number.isSafeInteger(usedTokens) &&
+  Number.isSafeInteger(contextWindow) &&
+  (usedTokens as number) >= 0 &&
+  (contextWindow as number) > 0
+    ? {
+        kind: "reading",
+        ...telemetryThread(threadId),
+        usedTokens: usedTokens as number,
+        contextWindow: contextWindow as number,
+      }
+    : contextReset(threadId);
+
 export const withSystemInstructions = (prompt: string, instructions?: string) =>
   instructions ? `${instructions}\n\n${prompt}` : prompt;
 
@@ -185,6 +289,7 @@ interface ProviderInvocation {
   inputProtocol?: ProcessInputProtocol;
   isolateProviderConfig?: boolean;
   claudeCli?: true;
+  claudeSubscription?: true;
 }
 
 export interface AgentProvider {
@@ -194,9 +299,13 @@ export interface AgentProvider {
   detect: (cwd: string, signal?: AbortSignal) => Promise<ProviderDetection>;
   invocation: (r: AgentRunRequest) => ProviderInvocation | Promise<ProviderInvocation>;
   normalize: (raw: Record<string, unknown>) => NormalizedEvent[];
+  /** Routine startup or resume stderr that belongs in logs, not in the user's activity. */
+  routineDiagnostic?: (stderrLine: string) => boolean;
   shouldObserveStdout?: (raw: Record<string, unknown>) => boolean;
   result: (raw: Record<string, unknown>, conversation?: boolean) => unknown;
   conversationId: (raw: Record<string, unknown>) => string | null;
+  /** Context-window telemetry for native conversations; absent when the provider reports none. */
+  contextTelemetry?: (raw: Record<string, unknown>) => ContextTelemetry | null;
   outputSchema?: (schema: Record<string, unknown>) => Record<string, unknown>;
   parseStructuredOutput?: (schema: Record<string, unknown>, value: unknown) => unknown;
 }

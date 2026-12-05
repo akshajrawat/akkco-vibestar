@@ -33,6 +33,8 @@ import {
   type AgentRunRequest,
   isUsageLimit,
   configurationError,
+  modelAvailabilityError,
+  providerDisabledError,
   type ProviderDetection,
   type NativeToolAttachment,
 } from "../providers/contracts";
@@ -92,6 +94,11 @@ export class AgentRunner {
 
   private detect = async (provider: AgentProvider, signal: AbortSignal) => {
     signal.throwIfAborted();
+    const disabled = providerDisabledError(provider.name, this.db.settings().disabled_providers);
+    if (disabled) {
+      throw new AdeError("provider_unavailable", disabled);
+    }
+
     const cached = this.detections.get(provider.name);
     if (cached && Date.now() - cached.at < 30000) {
       return cached.value;
@@ -100,6 +107,16 @@ export class AgentRunner {
     const generation = this.detectionGeneration;
     const value = await provider.detect(this.root, signal);
     signal.throwIfAborted();
+
+    const disabledDuringDiscovery = providerDisabledError(
+      provider.name,
+      this.db.settings().disabled_providers,
+    );
+
+    if (disabledDuringDiscovery) {
+      throw new AdeError("provider_unavailable", disabledDuringDiscovery);
+    }
+
     // Cache successful official discovery briefly, never authentication failures or fixture capabilities.
     if (
       value.capabilities.includes(providerCapability.officialCli) &&
@@ -377,7 +394,10 @@ export class AgentRunner {
         );
       }
 
-      const invalid = configurationError(detection, config);
+      const invalid =
+        modelAvailabilityError(detection, config.model, this.db.settings().disabled_models) ||
+        configurationError(detection, config);
+
       if (invalid) {
         throw new AdeError("model", invalid);
       }
@@ -734,6 +754,32 @@ export class AgentRunner {
             recordConversation(conversationId);
           }
 
+          const viberSession = options.viberSession;
+
+          const telemetry =
+            stream === "stdout" && viberSession && nativeThreadId
+              ? provider.contextTelemetry?.(raw)
+              : null;
+
+          if (viberSession && nativeThreadId && telemetry) {
+            if ((telemetry.threadId ?? nativeThreadId) === nativeThreadId) {
+              new ViberSessionStore(this.db).recordContext(
+                viberSession.sessionId,
+                viberSession.messageId,
+                id,
+                nativeThreadId,
+                telemetry.kind === "reading"
+                  ? {
+                      model: selectedConfig.model,
+                      used_tokens: telemetry.usedTokens,
+                      context_window: telemetry.contextWindow,
+                      observed_at: now(),
+                    }
+                  : null,
+              );
+            }
+          }
+
           const result = stream === "stdout" ? provider.result(raw, conversation) : undefined;
 
           if (result !== undefined) {
@@ -741,7 +787,9 @@ export class AgentRunner {
           }
 
           for (const event of stream === "stderr"
-            ? [{ kind: "command.output" as const, data: { stderr: line } }]
+            ? provider.routineDiagnostic?.(line)
+              ? []
+              : [{ kind: "command.output" as const, data: { stderr: line } }]
             : provider.normalize(raw)) {
             if (conversation && event.kind === "message") {
               const data = object(event.data);

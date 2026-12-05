@@ -7,12 +7,12 @@ const model = z
   .regex(/^(?:[\w][\w.-]*(?:\/[\w][\w.-]*)?(?::[\w][\w.-]*)?)?$/);
 
 export const defaultViberMemorySettings = {
-  automatic_saving: false,
+  automatic_saving: true,
   suggestion_model: "qwen2.5:1.5b",
 };
 
 export const ViberMemorySettingsSchema = z.strictObject({
-  automatic_saving: z.boolean().default(false),
+  automatic_saving: z.boolean().default(defaultViberMemorySettings.automatic_saving),
   suggestion_model: model.default(defaultViberMemorySettings.suggestion_model),
 });
 

@@ -15,7 +15,8 @@ sequenceDiagram
     Note over Chat: Tool activity shows only messages with text
     Note over Chat: Reasoning stays in one disclosure across invisible usage updates<br/>Visible tool activity starts a new reasoning group
     Note over Chat: A live turn shows three bouncing dots<br/>Click to expand its activity, click again or outside to close
-    Note over Chat: A streamed reply stays outside the typing bubble when an empty thought arrives
+    Note over Chat: The newest progress text shows above the typing dots and is replaced by each newer one<br/>The final reply replaces it and the dots close; older progress opens from the dots
+    Note over Chat: Routine provider startup output goes to logs, live and on reload<br/>Tool activity and provider errors stay visible
     Note over Chat: A finished turn keeps only the permanent reply
     User->>Chat: Select an Antigravity model
     Chat-->>User: Context handoff pending · Codex model → Antigravity model
@@ -74,6 +75,10 @@ sequenceDiagram
             Chat->>AGY: Start a fresh session and restore saved context
         end
     end
+    User->>Chat: Edit the Viber's instructions or access, then send or Continue
+    Chat->>Provider: Resume the same native session under the current access
+    Chat->>Provider: Dispatch the updated instructions with the next message
+    Note over Chat,Provider: Instructions are sent again until a turn completes<br/>Renaming or restyling the Viber sends nothing extra<br/>Only /clear or a confirmed missing session starts fresh
     User->>Chat: Choose another model or effort and send
     alt Antigravity ACP
         Chat->>AGY: Set scoped mode, model and thought_level
@@ -179,11 +184,11 @@ flowchart LR
     Panel --> Pending{"Reset incomplete?"}
     Pending -->|Yes| Retry["Retry Reset · confirm cleanup"]
     Settings["General → Viber Workspaces"] --> AllowTalk["Allow Vibers to talk with each other · On by default"]
-    Settings --> Permission["Permission · Always ask by default"]
-    Settings --> Memory["Enable Memory"]
+    Settings --> Permission["Permission · Full permission by default"]
+    Settings --> Memory["Enable Memory · On by default"]
     AllowTalk --> Gate{"Sharing enabled?"}
     Gate -- "Off" --> Isolated["Private Viber Workspace Only"]
-    Gate -- "On + Always ask" --> Prompt["Per-turn Confirmation Dialog"]
+    Gate -- "On + Always ask" --> Prompt["Compact per-turn confirmation"]
     Gate -- "On + Full permission" --> Shared["Shared Computer Access"]
     Prompt -- "Allow for this turn" --> Shared
     Prompt -- "Keep isolated" --> Isolated
@@ -219,6 +224,19 @@ flowchart LR
     Open -->|Settings| SettingsOverlay["Settings overlay"]
     Rail -->|Settings| SettingsOverlay
     SettingsOverlay -->|Click outside| CloseSettings["Save pending changes and close"]
+    SettingsOverlay --> Connections["Connections"]
+    Connections --> SourceControl["Source Control · GitHub sign-in"]
+    Connections --> Repositories["Repositories"]
+    Connections --> AIProviders["AI Providers"]
+    AIProviders --> ProviderSwitches["Provider sidebar · Connect and switch providers on or off"]
+    ProviderSwitches -->|Configure Claude Code| ClaudeAuth["Claude authentication dialog"]
+    ProviderSwitches -->|Select provider| ModelSwitches["Models pane · Search and toggle individual models or the whole list"]
+    ProviderSwitches --> Picker["Viber model picker · Enabled models from enabled providers"]
+    ModelSwitches --> Picker
+    Picker --> SelectionCheck{"Saved provider or model disabled?"}
+    SelectionCheck -->|No| Send["Send with the saved model"]
+    SelectionCheck -->|Yes| Choose["Keep chat and native session · On send or Continue, an info note in the chat asks for a new selection"]
+    Choose -->|Re-enable or pick another model| Send
     Open -->|Create Viber| Create["Create Viber dialog · Live avatar preview and name"]
     Create --> Random["Random button below the Viber name · Refreshes the live avatar"]
     Create --> Avatar["Appearance tabs"]
@@ -303,10 +321,24 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Providers["Providers"] --> Probe["Detect Claude Code version in sandbox"]
+    Provider["Native session telemetry · Codex token usage · ACP usage_update · Claude Code last call usage"] --> Reading["Used tokens / effective window"]
+    Provider -- "compaction or missing window" --> Cleared["Reading cleared until the provider reports again"]
+    Reading -- "running turn · bound native session" --> Saved[("Latest reading per Viber, provider session and model")]
+    Late["Late or other-session telemetry"] -. "ignored" .-> Saved
+    Saved --> Ring["Title bar ring beside Computer · fills as context is used · green, amber at 60%, red at 85%"]
+    Ring -- "click" --> Details["Details · percent used · used, left and window tokens · model · last updated"]
+    Picker["Provider and model picker"] --> Ring
+    Ring -- "other provider · other model · no reading" --> Empty["Empty grey ring · details say no reading yet"]
+    Clear["/clear"] --> Fresh["Fresh sessions start without a reading"]
+    Fresh --> Empty
+```
+
+```mermaid
+flowchart LR
+    Providers["AI Providers → Configure Claude Code"] --> Probe["Detect Claude Code version in sandbox"]
     Probe --> API["Claude API key"]
-    Probe --> Subscription["Claude Code subscription · native browser sign-in and status"]
-    Subscription --> Gate["Vibestar dispatch requires Anthropic approval"]
+    Probe --> Subscription["Claude Code subscription · shares the claude CLI login"]
+    Subscription --> Picker
     API --> Picker["Choose a Claude model · top four first, Show more for the rest"]
     Picker --> CLI["Stream Viber turns through the installed CLI"]
     CLI --> Transcript

@@ -2,6 +2,7 @@ import { AdeError, type NormalizedEvent } from "../../../domain";
 import type { AgentProvider, AgentRunRequest, ProviderDetection } from "../contracts";
 import { detectOpenCode } from "./opencode-models";
 import { openCodeAcpConversation } from "./opencode-acp";
+import { acpContextTelemetry } from "../antigravity/antigravity-acp";
 
 export class OpenCodeProvider implements AgentProvider {
   readonly name = "opencode";
@@ -42,7 +43,13 @@ export class OpenCodeProvider implements AgentProvider {
   normalize = (raw: Record<string, unknown>): NormalizedEvent[] =>
     this.activeAcp?.normalize(raw) ?? [];
 
+  /** `opencode session import` reports each restored native session ID on stderr. */
+  routineDiagnostic = (stderrLine: string) =>
+    /^Imported session: ses_[\w-]+$/.test(stderrLine.trim());
+
   result = () => undefined;
+
+  contextTelemetry = acpContextTelemetry;
 
   conversationId = (raw: Record<string, unknown>) => this.activeAcp?.conversationId(raw) ?? null;
 }

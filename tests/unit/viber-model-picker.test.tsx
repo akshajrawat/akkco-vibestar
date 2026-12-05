@@ -7,12 +7,14 @@ import { Select } from "../../apps/desktop/components/ui/Select";
 import { ViberModelPicker } from "../../apps/desktop/features/vibers/ViberModelPicker";
 import { useProviders } from "../../apps/desktop/hooks/useWorkspace";
 import { viberProfile } from "../helpers/viber-fixtures";
+import type { DisabledModels, ProviderId } from "../../apps/core/domain";
 
 vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
   useProviders: vi.fn(() => ({
     providers: [
       {
         provider: "codex",
+        connected: true,
         models: [
           { id: "gpt-6.1-sol", label: "GPT-6.1-Sol", supportedEfforts: ["low", "xhigh"] },
           { id: "gpt-6-luna", label: "GPT-6-Luna", supportedEfforts: ["low", "high"] },
@@ -21,6 +23,7 @@ vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
       },
       {
         provider: "antigravity",
+        connected: true,
         models: [
           {
             id: "gemini-3.8-flash-high",
@@ -45,6 +48,7 @@ vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
       },
       {
         provider: "opencode",
+        connected: true,
         models: [
           {
             id: "opencode-go/step-5",
@@ -71,6 +75,8 @@ afterEach(() => {
 
 const Harness = ({
   change,
+  disabledModels = {},
+  disabledProviders = [],
   initial = {
     ...viberProfile.execution,
     provider: "codex",
@@ -79,12 +85,18 @@ const Harness = ({
   },
 }: {
   change: (execution: typeof viberProfile.execution) => void;
+  disabledModels?: DisabledModels;
+  disabledProviders?: ProviderId[];
   initial?: typeof viberProfile.execution;
 }) => {
   const [execution, setExecution] = useState(initial);
   return (
     <ViberModelPicker
       execution={execution}
+      providerPreferences={{
+        disabled_models: disabledModels,
+        disabled_providers: disabledProviders,
+      }}
       change={(next) => {
         change(next);
         setExecution(next);
@@ -388,6 +400,124 @@ it("selects an exact OpenCode Go model and reasoning effort", () => {
       effort: "high",
     }),
   );
+});
+
+it("offers only enabled models and restores a re-enabled model without changing the selection", () => {
+  const change = vi.fn();
+
+  const { rerender } = render(
+    <Harness change={change} disabledModels={{ codex: ["gpt-6-luna"] }} />,
+  );
+
+  const trigger = screen.getByRole("combobox", { name: "Model" });
+  fireEvent.click(trigger);
+  expect(screen.getByRole("option", { name: "6.1 Sol" })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: "6 Luna" })).toBeNull();
+  fireEvent.click(trigger);
+
+  rerender(<Harness change={change} disabledModels={{}} />);
+  fireEvent.click(trigger);
+  expect(screen.getByRole("option", { name: "6 Luna" })).toBeTruthy();
+  fireEvent.click(trigger);
+
+  expect(change).not.toHaveBeenCalled();
+  expect(trigger.textContent).toBe("6.1 Sol Extra High");
+});
+
+it("hides a disabled provider and opens on another provider while keeping the saved model", () => {
+  const change = vi.fn();
+  const { rerender } = render(<Harness change={change} disabledProviders={["codex"]} />);
+  const trigger = screen.getByRole("combobox", { name: "Model" });
+  expect(trigger.textContent).toBe("6.1 Sol Extra High");
+  fireEvent.click(trigger);
+
+  expect(screen.queryByRole("button", { name: "Codex" })).toBeNull();
+
+  expect(screen.getByRole("button", { name: "Antigravity" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+
+  expect(screen.getByRole("status").textContent).toMatch(/Codex is disabled/);
+  expect(screen.queryByRole("option", { name: "6 Luna" })).toBeNull();
+  expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
+  fireEvent.click(trigger);
+
+  rerender(<Harness change={change} />);
+  fireEvent.click(trigger);
+
+  expect(screen.getByRole("option", { name: "6.1 Sol" }).getAttribute("aria-disabled")).not.toBe(
+    "true",
+  );
+
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("keeps a disabled current model selected and asks for a new choice instead of substituting", () => {
+  const change = vi.fn();
+  render(<Harness change={change} disabledModels={{ codex: ["gpt-6.1-sol"] }} />);
+
+  const trigger = screen.getByRole("combobox", { name: "Model" });
+  expect(trigger.textContent).toBe("6.1 Sol Extra High");
+  fireEvent.click(trigger);
+
+  expect(screen.getByRole("status").textContent).toMatch(
+    /Codex model 'gpt-6.1-sol' is disabled\. Choose another model/,
+  );
+
+  expect(
+    screen.getByRole("option", { name: "6.1 Sol (disabled)" }).getAttribute("aria-disabled"),
+  ).toBe("true");
+
+  fireEvent.click(trigger);
+  expect(change).not.toHaveBeenCalled();
+
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("option", { name: "6 Luna" }));
+  fireEvent.click(trigger);
+
+  expect(change).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ provider: "codex", model: "gpt-6-luna" }),
+  );
+});
+
+it("distinguishes a provider with every model disabled from a disconnected provider", () => {
+  vi.mocked(useProviders).mockReturnValue({
+    providers: [
+      {
+        provider: "codex",
+        installed: true,
+        connected: true,
+        version: "fixture",
+        models: [{ id: "gpt-6.1-sol", supportedEfforts: ["xhigh"] }],
+        efforts: ["xhigh"],
+        capabilities: [],
+        error: null,
+      },
+      {
+        provider: "opencode",
+        installed: true,
+        connected: false,
+        version: "fixture",
+        models: [],
+        efforts: [],
+        capabilities: [],
+        error: null,
+      },
+    ],
+    loading: false,
+    error: "",
+    refresh: vi.fn(),
+  });
+
+  render(<Harness change={vi.fn()} disabledModels={{ codex: ["gpt-6.1-sol"] }} />);
+  fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+  expect(screen.getByRole("status").textContent).toMatch(/All Codex models are disabled/);
+
+  fireEvent.click(screen.getByRole("button", { name: "OpenCode" }));
+
+  expect(
+    screen.getByText("Connect OpenCode in Settings → AI Providers to load models."),
+  ).toBeTruthy();
 });
 
 it("shows the first four models until the list is expanded or searched", () => {

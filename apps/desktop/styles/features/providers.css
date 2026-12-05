@@ -57,3 +57,133 @@
 .library-tabs button.selected {
   @apply text-ink-primary bg-surface-selected rounded-[6px];
 }
+
+.provider-group + .provider-group {
+  @apply mt-7;
+}
+
+.provider-group > h2 {
+  @apply mb-3 text-[12px] font-semibold uppercase tracking-[0.6px] text-ink-muted;
+}
+
+.provider-preferences-page {
+  @apply flex flex-col [container-type:inline-size];
+}
+
+.provider-preferences {
+  @apply grid flex-1 min-h-0 grid-cols-[clamp(160px,34%,240px)_minmax(0,1fr)] overflow-hidden rounded-panel border border-border-default bg-surface-app;
+}
+
+.provider-sidebar {
+  @apply overflow-auto overscroll-contain border-r border-border-subtle bg-surface-sidebar;
+}
+
+.provider-choice {
+  @apply grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 p-3;
+}
+
+.provider-choice + .provider-choice {
+  @apply border-t border-t-white/8;
+}
+
+.provider-choice:has(.provider-choice-select[aria-pressed="true"]) {
+  @apply bg-surface-selected;
+}
+
+.provider-choice-select {
+  @apply flex min-w-0 items-start gap-2.5 bg-transparent p-1 text-left;
+}
+
+.provider-choice-select small {
+  @apply block text-ink-secondary wrap-anywhere;
+}
+
+.provider-model-heading {
+  @apply flex items-center justify-between gap-2;
+}
+
+.provider-model-heading button {
+  @apply px-2 py-1 text-[12px];
+}
+
+.provider-choice-error {
+  @apply col-span-full px-1 text-[11px] wrap-anywhere;
+}
+
+.provider-model-pane {
+  @apply flex min-h-0 min-w-0 flex-col;
+}
+
+.provider-model-toolbar {
+  @apply shrink-0 px-4 pt-4;
+}
+
+.provider-model-search {
+  @apply m-0 mb-2 flex flex-row items-center gap-2 rounded-control bg-surface-input px-3 text-ink-secondary;
+}
+
+.provider-model-search:has(input:focus-visible) > svg {
+  @apply text-ink-primary;
+}
+
+.provider-model-actions {
+  @apply flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-2 text-[12px] text-ink-secondary;
+}
+
+.provider-model-actions > div {
+  @apply flex items-center gap-1;
+}
+
+.provider-model-actions button {
+  @apply px-2 py-1;
+}
+
+.provider-models {
+  @apply min-h-0 overflow-auto overscroll-contain border-t border-border-subtle px-4;
+}
+
+.provider-models li {
+  @apply flex items-center justify-between gap-3 border-b border-border-subtle py-2 text-[13px];
+}
+
+.provider-models li > span {
+  @apply min-w-0 wrap-anywhere;
+}
+
+.provider-models code {
+  @apply ml-2 text-[11px] text-ink-muted;
+}
+
+.provider-model-empty {
+  @apply px-4 py-3 text-ink-muted;
+}
+
+.provider-switch {
+  @apply relative h-5 w-9 shrink-0 rounded-full bg-neutral-700 aria-checked:bg-ink-primary;
+}
+
+.provider-switch span {
+  @apply absolute top-0.5 left-0.5 size-4 rounded-full bg-neutral-400 transition-transform motion-reduce:transition-none;
+}
+
+.provider-switch[aria-checked="true"] span {
+  @apply translate-x-4 bg-neutral-900;
+}
+
+.workspace-overlay.provider-auth-settings {
+  @apply w-[min(640px,calc(100vw-32px))];
+}
+
+.provider-auth-settings .provider-row {
+  @apply flex-wrap border-0;
+}
+
+@container (max-width: 410px) {
+  .provider-preferences {
+    @apply flex-none grid-cols-1;
+  }
+
+  .provider-sidebar {
+    @apply border-r-0;
+  }
+}

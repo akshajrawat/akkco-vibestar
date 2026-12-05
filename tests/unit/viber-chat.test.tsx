@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 
 import { defaultSettings } from "../../apps/core/domain";
 import { ViberChat } from "../../apps/desktop/features/vibers/ViberChat";
+import { TitleBarSlot } from "../../apps/desktop/components/ui/TitleBarSlot";
 import { updateTaskView } from "../../apps/desktop/lib/taskView";
 import { mockDialog } from "../helpers/dialog";
 import { viberProfile } from "../helpers/viber-fixtures";
@@ -12,7 +13,8 @@ vi.mock("../../apps/desktop/features/vibers/ViberSessionChat", () => ({
   ViberSessionChat: () => <p>Existing conversation view</p>,
 }));
 
-vi.mock("../../apps/desktop/features/vibers/ViberModelPicker", () => ({
+vi.mock("../../apps/desktop/features/vibers/ViberModelPicker", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../apps/desktop/features/vibers/ViberModelPicker")>()),
   ViberModelPicker: ({
     execution,
     change,
@@ -281,11 +283,7 @@ it("omits the Computer toggle from the composer and applies Viber Workspace shar
       profile={autoProfile}
       revision={0}
       computerSupported
-      settings={{
-        ...defaultSettings,
-        allow_viber_communication: true,
-        viber_workspace_permission: "full-permission",
-      }}
+      settings={defaultSettings}
     />,
   );
 
@@ -294,6 +292,7 @@ it("omits the Computer toggle from the composer and applies Viber Workspace shar
   });
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  expect(screen.queryByRole("dialog", { name: "Shared workspace permission" })).toBeNull();
   await screen.findByText("Existing conversation view");
 
   expect(rpc).toHaveBeenCalledWith(
@@ -303,4 +302,34 @@ it("omits the Computer toggle from the composer and applies Viber Workspace shar
       shared_computer: true,
     }),
   );
+});
+
+it("shows an empty context ring and explains a disabled provider only after a send attempt", async () => {
+  rpc.mockImplementation(async (method: string) => (method === "viber.session.list" ? [] : {}));
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  const slot = document.createElement("div");
+  document.body.append(slot);
+
+  render(
+    <TitleBarSlot.Provider value={slot}>
+      <ViberChat
+        profile={viberProfile}
+        revision={0}
+        settings={{ ...defaultSettings, disabled_providers: ["codex"] }}
+      />
+    </TitleBarSlot.Provider>,
+  );
+
+  const draft = await screen.findByRole("textbox", { name: `Message ${viberProfile.name}` });
+  expect(slot.querySelector(".context-meter-empty")).toBeTruthy();
+  expect(screen.queryByText(/Codex is disabled/)).toBeNull();
+  expect(screen.queryByText("The response couldn't finish.")).toBeNull();
+
+  fireEvent.change(draft, { target: { value: "Hello" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+  expect((await screen.findByRole("status")).textContent).toMatch(/Codex is disabled/);
+  expect(screen.queryByText("The response couldn't finish.")).toBeNull();
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual(["viber.session.list"]);
+  slot.remove();
 });

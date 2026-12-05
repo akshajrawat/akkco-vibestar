@@ -27,8 +27,8 @@ import {
   claudeAuthPath,
   claudeConfig,
   claudeKeyPath,
-  claudeLoginDirectory,
-  claudeLoginPath,
+  claudeNativeDirectory,
+  claudeNativePath,
 } from "../providers/claude";
 import { nativeToolSocketMount, type NativeToolAttachment } from "../providers/contracts";
 
@@ -282,7 +282,7 @@ export const claudeProbeInvocation = async (
   if (probe === "auth-status") {
     args.push(
       "--ro-bind",
-      await claudeLoginDirectory(),
+      await claudeNativeDirectory(),
       claudeConfig,
       "--setenv",
       "CLAUDE_CONFIG_DIR",
@@ -313,6 +313,7 @@ export const sandboxInvocation = async (
     inputProtocol?: ProcessInputProtocol;
     isolateProviderConfig?: boolean;
     claudeCli?: true;
+    claudeSubscription?: true;
     verificationEnvironment?: string;
   },
   readOnly: boolean,
@@ -430,6 +431,7 @@ export const sandboxInvocation = async (
   }
 
   let claudeProjects: string | undefined;
+  let claudeNative: string | undefined;
   if (invocation.claudeCli) {
     if (cwd === claudeConfig || inside(cwd, claudeConfig) || inside(claudeConfig, cwd)) {
       throw new AdeError(
@@ -441,7 +443,15 @@ export const sandboxInvocation = async (
     await mountClaudeWorker(args, invocation.args[0]);
     const claudeExecutable = await mountExecutable("claude");
 
-    args.push("--tmpfs", claudeConfig, "--setenv", "VIBESTAR_CLAUDE_EXECUTABLE", claudeExecutable);
+    // Like Codex, subscription turns use the native CLI login so it can refresh its own tokens.
+    claudeNative = invocation.claudeSubscription ? await claudeNativeDirectory() : undefined;
+
+    args.push(
+      ...(claudeNative ? ["--bind", claudeNative, claudeConfig] : ["--tmpfs", claudeConfig]),
+      "--setenv",
+      "VIBESTAR_CLAUDE_EXECUTABLE",
+      claudeExecutable,
+    );
 
     if (claudeWorkspaceId && !background) {
       const projects = await claudeProjectsPath(root, claudeWorkspaceId);
@@ -792,7 +802,11 @@ export const sandboxInvocation = async (
   const keyPath = claudeKeyPath(home);
   const authPath = claudeAuthPath(home);
   const claudeSessions = claudeProjectsRoot(root);
-  const claudeLoginPathname = claudeLoginPath(home);
+
+  const claudeNativePathname = await realpath(claudeNativePath(home)).catch(() =>
+    claudeNativePath(home),
+  );
+
   const keyDirectory = await realpath(dirname(keyPath)).catch(() => dirname(keyPath));
 
   const privatePaths = [
@@ -815,9 +829,10 @@ export const sandboxInvocation = async (
     mounted.some(
       (source) =>
         privatePaths.some((path) => source === path || inside(source, path)) ||
-        source === claudeLoginPathname ||
-        inside(source, claudeLoginPathname) ||
-        inside(claudeLoginPathname, source) ||
+        (source !== claudeNative &&
+          (source === claudeNativePathname ||
+            inside(source, claudeNativePathname) ||
+            inside(claudeNativePathname, source))) ||
         (source !== claudeProjects &&
           (source === claudeSessions ||
             inside(source, claudeSessions) ||

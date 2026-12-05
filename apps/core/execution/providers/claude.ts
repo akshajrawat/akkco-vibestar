@@ -8,6 +8,8 @@ import { AdeError, type NormalizedEvent } from "../../domain";
 import { claudeProbeInvocation } from "../runtime/sandbox";
 import { checked, execute } from "../runtime/process";
 import {
+  contextReading,
+  contextReset,
   object,
   withSystemInstructions,
   type AgentProvider,
@@ -38,19 +40,17 @@ export const claudeConfig = "/tmp/vibestar-claude";
 
 export const claudeConfigRoot = (home: string) => join(home, ".config", "akkco-vibestar");
 
-export const claudeLoginPath = (home: string) => join(claudeConfigRoot(home), "claude-code");
+export const claudeNativePath = (home: string) => join(home, ".claude");
 
 export const claudeKeyPath = (home: string) => join(claudeConfigRoot(home), "claude-api-key");
 
 export const claudeAuthPath = (home: string) => join(claudeConfigRoot(home), "claude-auth.json");
 
-export const claudeLoginInstructions = "Connect Claude Code in Settings → Providers.";
+export const claudeLoginInstructions =
+  "Sign in to Claude Code with `claude auth login` or in Settings → AI Providers.";
 
 export const claudeApiKeyInstructions =
-  "Configure a Claude Console API key in Settings → Providers.";
-
-export const claudeSubscriptionBlocked =
-  "Claude Code subscription discovery and Vibestar turns are disabled without Anthropic approval. Switch to Claude API key to run Vibestar turns, or use native CLI login for standalone Claude Code.";
+  "Configure a Claude Console API key in Settings → AI Providers.";
 
 export const isValidClaudeApiKey = (key: string) =>
   /^sk-ant-api[\w-]+$/.test(key) && key.length <= 512;
@@ -128,17 +128,20 @@ const ensurePrivateDirectory = async (
   return directory;
 };
 
-export const claudeLoginDirectory = async (create = false) => {
-  const home = await realpath(homedir());
+/** The native CLI configuration, shared with `claude` the same way Codex shares `~/.codex`. */
+export const claudeNativeDirectory = async () => {
+  const directory = await realpath(claudeNativePath(await realpath(homedir()))).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") {
+        throw new AdeError("authentication", claudeLoginInstructions);
+      }
 
-  const directory = await ensurePrivateDirectory(
-    claudeLoginPath(home),
-    create,
-    claudeLoginInstructions,
+      throw error;
+    },
   );
 
-  if (!directory) {
-    throw new AdeError("authentication", claudeLoginInstructions);
+  if (!(await lstat(directory)).isDirectory()) {
+    throw unsafeConfigurationError("Claude Code configuration must be a directory.");
   }
 
   return directory;
@@ -342,12 +345,6 @@ export const clearClaudeApiKey = async () => {
 };
 
 export const claudeSubscriptionLogout = async (cwd: string) => {
-  const home = await realpath(homedir());
-  const directory = await ensurePrivateDirectory(claudeLoginPath(home), false);
-  if (!directory) {
-    return;
-  }
-
   const cli = await checked("which", ["claude"], cwd).catch(() => "");
   if (!cli) {
     throw new AdeError(
@@ -357,8 +354,8 @@ export const claudeSubscriptionLogout = async (cwd: string) => {
   }
 
   const result = await execute({
-    program: "env",
-    args: [`CLAUDE_CONFIG_DIR=${directory}`, cli, "auth", "logout"],
+    program: cli,
+    args: ["auth", "logout"],
     cwd,
     timeoutMs: 10000,
   });
@@ -614,8 +611,10 @@ const worker = {
   args: [__filename, "--claude-agent"],
 };
 
-export interface ClaudeTurn {
-  apiKey: string;
+export type ClaudeTurnAuth =
+  { authMode: "api_key"; apiKey: string } | { authMode: "subscription"; apiKey?: undefined };
+
+export type ClaudeTurn = ClaudeTurnAuth & {
   prompt: string;
   model: string;
   effort: string;
@@ -627,7 +626,7 @@ export interface ClaudeTurn {
   nativeToolNames?: AgentRunRequest["nativeToolNames"];
   schema?: AgentRunRequest["schema"];
   systemInstructions?: string;
-}
+};
 
 export class ClaudeProvider implements AgentProvider {
   readonly name = "claude";
@@ -697,7 +696,21 @@ export class ClaudeProvider implements AgentProvider {
           subscription,
         };
 
-        detection.error = claudeSubscriptionBlocked;
+        if (!subscription.loggedIn) {
+          detection.error = subscription.error ?? claudeLoginInstructions;
+          return detection;
+        }
+
+        detection.models = buildClaudeApiModels(curatedClaudeModels);
+        detection.connected = true;
+
+        detection.accountLabel =
+          [subscription.planTier || subscription.subscriptionType, subscription.email]
+            .filter(Boolean)
+            .join(" · ") || "Claude Code subscription";
+
+        detection.efforts = detection.models[0].supportedEfforts ?? [];
+        detection.capabilities = ["official-cli", "native-conversations"];
         return detection;
       }
 
@@ -731,12 +744,15 @@ export class ClaudeProvider implements AgentProvider {
   };
 
   invocation = async (request: AgentRunRequest) => {
-    const mode = await readClaudeAuthMode();
-    if (mode !== "api_key") {
-      throw new AdeError("provider_unavailable", claudeSubscriptionBlocked);
+    const auth: ClaudeTurnAuth =
+      (await readClaudeAuthMode()) === "subscription"
+        ? { authMode: "subscription" }
+        : { authMode: "api_key", apiKey: await readClaudeApiKey() };
+
+    if (auth.authMode === "subscription") {
+      await claudeNativeDirectory();
     }
 
-    const apiKey = await readClaudeApiKey();
     const threadId = request.conversation?.threadId;
     let accepted = false;
 
@@ -759,6 +775,7 @@ export class ClaudeProvider implements AgentProvider {
     return {
       ...worker,
       claudeCli: true as const,
+      ...(auth.authMode === "subscription" ? { claudeSubscription: true as const } : {}),
       inputProtocol: {
         stdoutFormat: "jsonl" as const,
         start: (send: (message: ClaudeTurn) => void) => {
@@ -770,7 +787,7 @@ export class ClaudeProvider implements AgentProvider {
           );
 
           send({
-            apiKey,
+            ...auth,
             prompt,
             model: request.config.model,
             effort: request.config.effort,
@@ -841,6 +858,13 @@ export class ClaudeProvider implements AgentProvider {
           }
         : raw.structured_output
       : undefined;
+
+  contextTelemetry = (raw: Record<string, unknown>) =>
+    raw.type === "context"
+      ? contextReading(raw.session_id, raw.used_tokens, raw.context_window)
+      : raw.type === "context_reset"
+        ? contextReset(raw.session_id)
+        : null;
 
   conversationId = (raw: Record<string, unknown>) =>
     raw.type === "accepted" && typeof raw.session_id === "string" ? raw.session_id : null;

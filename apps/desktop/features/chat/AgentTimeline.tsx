@@ -14,13 +14,16 @@ import { AgentResponse } from "./AgentResponse";
 import { MarkdownContent } from "../../components/ui/MarkdownContent";
 import { RunError } from "./RunError";
 import { Button } from "../../components/ui/button";
-import { responseSummary } from "./output/response";
+import { acpReplyOverrides, responseSummary } from "./output/response";
 import { TypingBubble } from "./TypingBubble";
 import { WorkLog } from "./WorkLog";
 import { UserMessageBody } from "./UserMessageBody";
 
 const isReasoning = (data: Record<string, unknown>) =>
   ["reasoning", "analysis"].includes(String(data.tool));
+
+const isReplyMessage = ({ event, data }: ReturnType<typeof agentEntries>[number]) =>
+  event.kind === "message" && (data.phase == null || data.phase === "final_answer");
 
 export const AgentTimeline = ({
   events,
@@ -59,6 +62,11 @@ export const AgentTimeline = ({
 
   const runById = useMemo(() => new Map(runs.map((run) => [run.id, run])), [runs]);
 
+  const replyOverrides = useMemo(
+    () => (typing ? acpReplyOverrides(runs, events) : new Map<string, string>()),
+    [typing, runs, events],
+  );
+
   const entriesByRun = useMemo(() => {
     const grouped = new Map<string, typeof entries>();
     for (const entry of entries) {
@@ -81,8 +89,7 @@ export const AgentTimeline = ({
                 .get(run.id)
                 ?.some(
                   (entry) =>
-                    entry.event.kind === "message" &&
-                    responseSummary(String(entry.data.text || "")).trim(),
+                    isReplyMessage(entry) && responseSummary(String(entry.data.text || "")).trim(),
                 ),
           )
           .map((run) => run.id),
@@ -373,43 +380,52 @@ export const AgentTimeline = ({
       continue;
     }
 
-    const finalSummary = run.output ? responseSummary(run.output).trim() : undefined;
-    const latest = local.at(-1);
+    const finalOutput = replyOverrides.get(run.id) ?? run.output;
+    const finalSummary = finalOutput ? responseSummary(finalOutput).trim() : undefined;
+    const replyMessages = local.filter(isReplyMessage).reverse();
+    const [latestReply] = replyMessages;
+    const markedReply = replyMessages.find(({ data }) => data.phase === "final_answer");
+    // A live turn shows its newest text above the typing dots until the final reply replaces it.
+    const latestText = local.filter(({ event }) => event.kind === "message").at(-1);
 
-    const finalMessage = run.output
-      ? [...local].reverse().find((row) => {
-          if (row.event.kind !== "message" || row.data.phase === "commentary") {
-            return false;
-          }
-
-          const text = String(row.data.text || "");
+    const finalMessage = finalOutput
+      ? replyMessages.find(({ data }) => {
+          const text = String(data.text || "");
           return (
             responseSummary(text).trim() === finalSummary ||
             (text.trimStart().startsWith("{") && /"(?:summary|goal|understanding)"/.test(text))
           );
         })
-      : latest?.event.kind === "message" && latest.data.phase !== "commentary"
-        ? latest
-        : typing && run.status !== "running"
-          ? local.filter((row) => row.event.kind === "message").at(-1)
-          : undefined;
+      : (markedReply ??
+        (!typing
+          ? latestReply === local.at(-1)
+            ? latestReply
+            : undefined
+          : run.status === "running"
+            ? latestText
+            : latestReply));
 
-    const activity = local.filter((row) => {
-      if (row === finalMessage) {
-        return false;
-      }
+    const showTyping = typing && run.id && run.status === "running" && !markedReply && !finalOutput;
 
-      if (finalMessage && row.event.kind === "message") {
-        return responseSummary(String(row.data.text || "")).trim() !== finalSummary;
-      }
+    const activity =
+      !typing || !run.id || showTyping
+        ? local.filter((row) => {
+            if (row === finalMessage) {
+              return false;
+            }
 
-      return true;
-    });
+            if (finalMessage && row.event.kind === "message") {
+              return responseSummary(String(row.data.text || "")).trim() !== finalSummary;
+            }
+
+            return true;
+          })
+        : [];
 
     const linkedMessage = pendingLabel && runMessages.get(run.id);
-    const reply = finalMessage && renderTool(finalMessage, run.output || undefined);
+    const reply = finalMessage && renderTool(finalMessage, finalOutput || undefined);
 
-    const output = run.output && !finalMessage && <AgentResponse text={run.output} inline />;
+    const output = finalOutput && !finalMessage && <AgentResponse text={finalOutput} inline />;
 
     if (typing && run.id && run.status !== "running" && !reply && !output && !run.error) {
       continue;
@@ -429,7 +445,7 @@ export const AgentTimeline = ({
           )}
           {reply}
           {output}
-          {typing && run.id && run.status === "running" && (
+          {showTyping && (
             <TypingBubble
               key="typing"
               label={pendingLabel ?? "Working…"}

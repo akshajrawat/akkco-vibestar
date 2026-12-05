@@ -14,15 +14,15 @@ export const SharedWorkspaceDialog = ({
 }) => (
   <WorkspaceOverlay
     label="Shared workspace permission"
-    className="max-w-[460px] p-6"
+    className="workspace-confirmation"
     onClose={cancel}
   >
     <h2>Allow Shared Computer access?</h2>
-    <p className="mt-2 text-sm text-ink-secondary">
+    <p className="text-sm">
       {viberName} can use shared files for this turn. Writable turns can also run commands and use
       the desktop, including any accounts signed in to Chromium.
     </p>
-    <div className="mt-5 flex flex-wrap justify-end gap-2">
+    <div className="actions flex flex-wrap gap-2">
       <Button variant="ghost" onClick={cancel}>
         Cancel
       </Button>

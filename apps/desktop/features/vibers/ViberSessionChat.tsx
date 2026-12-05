@@ -5,6 +5,7 @@ import { ArrowRight, ArrowRightLeft } from "lucide-react";
 import {
   continueLabel,
   pendingViberMessage,
+  threadContextUsage,
   type ViberMessage,
   type AgentProfile,
   type ViberSessionDetail,
@@ -18,13 +19,19 @@ import { Composer, composerContent } from "../chat/Composer";
 import { ChatSurface } from "../chat/ChatSurface";
 import { AgentTimeline } from "../chat/AgentTimeline";
 import { RunError } from "../chat/RunError";
-import { modelName, providerNames, ViberModelPicker } from "./ViberModelPicker";
+import { modelName, ViberModelPicker } from "./ViberModelPicker";
+import { ContextMeter, contextModelLabel } from "./ContextMeter";
+import { SelectionNotice } from "../chat/SelectionNotice";
 import { WaitingBanner } from "./WaitingBanner";
 import { ViberProfileAvatar } from "./ViberAvatar";
 import { viberMessageStyle } from "./messageColor";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
-import { configurationError } from "../../../core/execution/providers/contracts";
+import {
+  providerDisabledError,
+  providerNames,
+  selectionError,
+} from "../../../core/execution/providers/contracts";
 
 type SessionDetail = ViberSessionDetail & {
   runs: (Run & { context_recovery?: number | null })[];
@@ -66,6 +73,7 @@ const SessionChat = ({
   const [error, setError] = useState<{ message: string; requestId?: string }>();
   const [submitted, setSubmitted] = useState<ViberMessage>();
   const [busy, setBusy] = useState(false);
+  const [selectionAttempted, setSelectionAttempted] = useState(false);
   const [stopping, setStopping] = useState(false);
 
   const [sharePrompt, setSharePrompt] = useState<{
@@ -150,6 +158,14 @@ const SessionChat = ({
   const provider = providers.find((provider) => provider.provider === selection.provider);
   const reset = userTurns.map(({ content }) => content === "/clear").lastIndexOf(true);
 
+  const contextModel =
+    selection.model || provider?.models.find((model) => model.isDefault)?.id || "";
+
+  const contextUsage = threadContextUsage(
+    data?.session.threads?.[selection.provider],
+    contextModel,
+  );
+
   const historyTurn = userTurns
     .slice(reset + 1)
     .filter(({ status }) => ["completed", "cancelled", "interrupted"].includes(status))
@@ -187,11 +203,13 @@ const SessionChat = ({
     );
   };
 
-  const invalid = provider
-    ? !selection.model && !provider.models.some((model) => model.isDefault)
-      ? "Choose a model before sending a message."
-      : configurationError(provider, { ...profile.execution, ...selection })
-    : null;
+  const providerDisabled = providerDisabledError(selection.provider, settings?.disabled_providers);
+
+  const invalid =
+    providerDisabled ||
+    (provider
+      ? selectionError(provider, { ...profile.execution, ...selection }, settings?.disabled_models)
+      : null);
 
   const visibleError =
     error && (!error.requestId || !data?.messages.some((message) => message.id === error.requestId))
@@ -214,10 +232,14 @@ const SessionChat = ({
       !data ||
       active ||
       (continueMessageId && continueMessageId !== eligibleContinueMessageId) ||
-      (invalid && !local) ||
       !content.trim() ||
       content.length > 32000
     ) {
+      return;
+    }
+
+    setSelectionAttempted(Boolean(invalid && !local));
+    if (invalid && !local) {
       return;
     }
 
@@ -427,6 +449,10 @@ const SessionChat = ({
 
   return (
     <>
+      <ContextMeter
+        usage={contextUsage}
+        model={contextModelLabel(provider, selection.provider, contextModel)}
+      />
       <ChatSurface
         id={id}
         revision={`${revision}:${submitted?.id ?? ""}`}
@@ -469,9 +495,8 @@ const SessionChat = ({
                 </div>
               );
             })}
-            {(visibleError || composerInvalid) && (
-              <RunError error={visibleError || composerInvalid!} />
-            )}
+            {visibleError && <RunError error={visibleError} />}
+            {selectionAttempted && composerInvalid && <SelectionNotice message={composerInvalid} />}
             {showHandoff && (
               <div className="viber-context-handoff" role="status">
                 <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
@@ -555,13 +580,14 @@ const SessionChat = ({
             ]}
             busy={!!busy || active || stopping}
             draftLocked={busy}
-            disabled={!data || !!composerInvalid}
+            disabled={!data}
             stop={active || submitted || stopping ? () => void stop() : undefined}
             stopping={stopping}
             model={
               <ViberModelPicker
                 execution={{ ...profile.execution, ...selection }}
                 disabled={!!busy || active || stopping}
+                providerPreferences={settings}
                 change={(execution) => void changeModel(execution)}
               />
             }
