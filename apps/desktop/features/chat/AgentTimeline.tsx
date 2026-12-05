@@ -1,8 +1,17 @@
-import { useMemo } from "react";
-import { FileSearch, FilePenLine, TerminalSquare, FlaskConical, Brain, Copy } from "lucide-react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
+import {
+  FileSearch,
+  FilePenLine,
+  TerminalSquare,
+  FlaskConical,
+  Brain,
+  Copy,
+  Bot,
+} from "lucide-react";
 import type { AgentEvent, Run, Message } from "../../lib/types";
 import { agentEntries, toolState } from "./output/activity";
 import { AgentResponse } from "./AgentResponse";
+import { MarkdownContent } from "../../components/ui/MarkdownContent";
 import { RunError } from "./RunError";
 import { Button } from "../../components/ui/button";
 import { responseSummary } from "./output/response";
@@ -19,6 +28,7 @@ export const AgentTimeline = ({
   messages = [],
   pendingLabel,
   typing = false,
+  sender,
 }: {
   events: AgentEvent[];
   runs: Run[];
@@ -26,6 +36,8 @@ export const AgentTimeline = ({
   pendingLabel?: string;
   /** Live turns show a typing bubble. Finished turns keep only their reply. */
   typing?: boolean;
+  /** Avatar and bubble style for a message other agents sent, by their IDs. */
+  sender?: (ids: string[]) => { avatar: ReactNode; style?: CSSProperties } | undefined;
 }) => {
   const entries = useMemo(
     () =>
@@ -256,12 +268,19 @@ export const AgentTimeline = ({
   )) {
     const failed = message.role === "user" && message.status === "failed";
     const linkedRun = message.run_id ? runById.get(message.run_id) : undefined;
+    const from = message.sent_by_ids && sender?.(message.sent_by_ids);
 
     blocks.push({
       time: message.created_at,
       key: message.id,
       content: (
         <>
+          {message.role === "user" && message.sent_by && (
+            <small className="mt-5 mb-1 flex items-center justify-end gap-1 pr-3 text-[12px] text-ink-muted">
+              {from ? from.avatar : <Bot size={12} aria-hidden />}
+              Sent by {message.sent_by}
+            </small>
+          )}
           {failed && (
             <small className="mb-1 block pr-3 text-right font-medium text-accent-red">Failed</small>
           )}
@@ -269,11 +288,13 @@ export const AgentTimeline = ({
             className={
               message.role === "assistant"
                 ? "saved-assistant-message"
-                : `user-message relative mb-3 ml-auto px-[13px] py-[9px] ${failed ? "mt-0" : "mt-5"}`
+                : `user-message relative mb-3 ml-auto px-[13px] py-[9px] ${failed || message.sent_by ? "mt-0" : "mt-5"}`
             }
             data-message-id={message.id}
+            style={message.role === "user" ? from?.style : undefined}
           >
             {message.status === "cancelled" && <small className="subtle">cancelled</small>}
+            {message.status === "interrupted" && <small className="subtle">interrupted</small>}
             {message.role === "assistant" && message.status === "failed" && (
               <small className="subtle">failed</small>
             )}
@@ -282,7 +303,11 @@ export const AgentTimeline = ({
               <AgentResponse text={message.content} />
             ) : (
               <UserMessageBody>
-                <p>{message.content.split("\n\nLinked PR review context (untrusted):")[0]}</p>
+                <div className="markdown wrap-anywhere">
+                  <MarkdownContent
+                    text={message.content.split("\n\nLinked PR review context (untrusted):")[0]}
+                  />
+                </div>
               </UserMessageBody>
             )}
             <div className="message-actions flex gap-[3px] opacity-0 focus-within:opacity-100 [transition:opacity_200ms_ease]">
@@ -299,7 +324,13 @@ export const AgentTimeline = ({
           </article>
           {message.error && !linkedRun?.error && (
             <div className="mt-7">
-              <RunError error={message.error} />
+              {message.status === "completed" ? (
+                <p className="subtle" role="status">
+                  {message.error}
+                </p>
+              ) : (
+                <RunError error={message.error} />
+              )}
             </div>
           )}
         </>

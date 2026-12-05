@@ -18,7 +18,8 @@
     "test:security": "vitest run --project security",
     "preinstall": "node -e 'if(process.env.npm_config_user_agent&&/pnpm/i.test(process.env.npm_config_user_agent)){console.error(\"\\x1b[31mError: pnpm is not allowed in this repository. Please use npm.\\x1b[0m\");process.exit(1)}'",
     "verify": "npm run format:check && npm run lint && vitest run && npm run build",
-    "prepare": "node scripts/install-hooks.mjs"
+    "prepare": "node scripts/install-hooks.mjs",
+    "test:claude:live": "node scripts/smoke-claude.mjs"
   },
   "devDependencies": {
     "@electron/get": "^5.1.0",

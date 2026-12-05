@@ -4,10 +4,11 @@ import { homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 
 import { AdeError } from "../../domain";
-import { StreamRedactor } from "../output/stream-redactor";
+import { credentialKey, StreamRedactor } from "../output/stream-redactor";
 import { OutputBudget } from "../output/bounded-output";
 
 export interface ProcessInputProtocol {
+  stdoutFormat?: "jsonl";
   start: (send: (message: unknown) => void, end: () => void) => void;
   validate?: (line: string) => void;
   receive: (line: string) => void;
@@ -46,15 +47,49 @@ interface ProcessOutput {
 }
 
 export const redact = (text: string) => {
-  if (text.includes("\x1b") || /\\u[\da-f]{4}/i.test(text)) {
-    const redactor = new StreamRedactor();
-    return redactor.push(text) + redactor.finish(true);
+  const redactor = new StreamRedactor();
+  return redactor.push(text) + redactor.finish(true);
+};
+
+const redactJsonLine = (line: string) => {
+  let frame: unknown;
+  try {
+    frame = JSON.parse(line);
+  } catch {
+    throw new AdeError("provider_output", "Provider emitted an invalid JSON frame.");
   }
 
-  return text.replace(
-    /(\b(?:(?:proxy-)?authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|oauth[_-]?token|cookie|set-cookie)[\\\s"':=]+(?:(?:bearer|basic|token|digest)[\\\s]+)?)[^\s"',;}]+|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9_.-]+)/gi,
-    "$1[REDACTED]",
-  );
+  const sanitize = (value: unknown, structured = false, sensitive = false): unknown => {
+    if (typeof value === "string") {
+      return sensitive ? "[REDACTED]" : redact(value);
+    }
+
+    if (Array.isArray(value)) {
+      return value.map((entry) => sanitize(entry, structured, sensitive));
+    }
+
+    if (value && typeof value === "object") {
+      return Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => {
+          const credential = credentialKey.test(key);
+          return [
+            redact(key),
+            credential && !structured
+              ? "[REDACTED]"
+              : sanitize(
+                  entry,
+                  structured || (value === frame && key === "structured_output"),
+                  sensitive || credential,
+                ),
+          ];
+        }),
+      );
+    }
+
+    return value;
+  };
+
+  return JSON.stringify(sanitize(frame));
 };
 
 export const cleanEnvironment = () => {
@@ -184,10 +219,16 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
     const awaitingCancellation = () => graceTimer !== undefined && killTimer === undefined;
 
     const send = (message: unknown) => child.stdin.write(JSON.stringify(message) + "\n");
+    const jsonStdout = r.inputProtocol?.stdoutFormat === "jsonl";
+
+    const plainRedactors = {
+      stdout: jsonStdout ? undefined : new StreamRedactor(),
+      stderr: new StreamRedactor(),
+    };
 
     const line = (stream: "stdout" | "stderr", value: string) => {
       try {
-        const safe = redact(value);
+        const safe = stream === "stdout" && jsonStdout ? redactJsonLine(value) : value;
         if (!aborted) {
           if (stream === "stdout") {
             r.inputProtocol?.validate?.(safe);
@@ -271,7 +312,7 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
         return;
       }
 
-      buffers[stream] += text;
+      buffers[stream] += plainRedactors[stream]?.push(text) ?? text;
       if (buffers[stream].length > 2 * 1024 * 1024) {
         aborted ||= new AdeError("output_limit", "Provider emitted a line larger than 2 MiB");
         if (child.pid) {
@@ -437,7 +478,8 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
           );
         }
 
-        buffers[stream] += remaining;
+        const redactor = plainRedactors[stream];
+        buffers[stream] += redactor ? redactor.push(remaining) + redactor.finish(true) : remaining;
         if (stream === "stdout") {
           stdout += remaining;
         } else {
@@ -459,16 +501,24 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
         return;
       }
 
-      const output = {
-        code: code ?? -1,
-        stdout: r.rawStdoutForIntegrity ? stdout : redact(stdout),
-        stderr: redact(stderr),
-        duration_ms: Date.now() - start,
-        ...(truncated.stdout ? { stdout_truncated: true } : {}),
-        ...(truncated.stderr ? { stderr_truncated: true } : {}),
-      };
-
       try {
+        if (jsonStdout && truncated.stdout) {
+          stdout = stdout.slice(0, stdout.lastIndexOf("\n") + 1);
+        }
+
+        const output = {
+          code: code ?? -1,
+          stdout: r.rawStdoutForIntegrity
+            ? stdout
+            : jsonStdout
+              ? stdout.replace(/[^\r\n]+/g, redactJsonLine)
+              : redact(stdout),
+          stderr: redact(stderr),
+          duration_ms: Date.now() - start,
+          ...(truncated.stdout ? { stdout_truncated: true } : {}),
+          ...(truncated.stderr ? { stderr_truncated: true } : {}),
+        };
+
         r.inputProtocol?.validateExit?.(output);
         resolve(output);
       } catch (error) {

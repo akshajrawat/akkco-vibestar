@@ -19,10 +19,13 @@ sequenceDiagram
     Note over Chat: The streamed reply and open activity stay spaced apart while streaming
     Note over Chat: Routine provider startup output goes to logs, live and on reload<br/>Tool activity and provider errors stay visible
     Note over Chat: A finished turn keeps only the permanent reply
-    User->>Chat: Switch to Antigravity and send
+    User->>Chat: Select an Antigravity model
+    Chat-->>User: Context handoff pending · Codex model → Antigravity model
+    User->>Chat: Send
+    Note over Chat: Select intact saved history by priority and show it in chronological order
     Chat->>AGY: Negotiate ACP v1 initialize and create session
     AGY-->>Chat: Return session ID, set scoped mode and config
-    Chat->>AGY: Dispatch prompt
+    Chat->>AGY: Dispatch budgeted history and the current instruction
     AGY-->>Chat: Stream message and tool call updates
     User->>Chat: Switch to OpenCode and send
     Chat->>OC: Negotiate ACP v1 initialize and create session
@@ -36,7 +39,13 @@ sequenceDiagram
     Note over Chat,OC: The session stays in the private workspace<br/>Shared Computer files are attached only when shared
     Note over Chat,OC: Creating or converting a schedule to an OpenCode instruction is blocked
     User->>Chat: Switch back to Codex and send
-    Chat->>Codex: Resume thread with Antigravity exchange and new message
+    Chat->>Codex: Resume saved thread with unseen exchanges and the new instruction
+    opt User asks about a previous message or Continue
+        Codex->>Chat: Call read_conversation_history
+        Chat-->>Codex: List saved items and the latest Continue's linked message ID
+        Codex->>Chat: Read an item by ID
+        Chat-->>Codex: Return chunks of saved text, including messages before /clear
+    end
     Codex-->>Chat: Reply
     User->>Chat: Continue an OpenCode thread after restart
     alt OpenCode supports session resume
@@ -64,7 +73,7 @@ sequenceDiagram
             Chat->>Print: Dispatch new prompt
             Print-->>Chat: Stream reply
         else Print mode cannot confirm the ID
-            Chat-->>User: Show failure and keep the saved thread
+            Chat->>AGY: Start a fresh session and restore saved context
         end
     end
     User->>Chat: Choose another model or effort and send
@@ -91,7 +100,7 @@ sequenceDiagram
     else Codex
         Chat->>Codex: Start turn with selected model and effort
         User->>Chat: Stop response
-        Chat->>Codex: Interrupt process
+        Chat->>Codex: Send turn/interrupt or interrupt process during setup
     else OpenCode
         Chat->>OC: Dispatch prompt
         User->>Chat: Stop response
@@ -103,45 +112,21 @@ sequenceDiagram
             Chat->>OC: Interrupt process without an acknowledgment
         end
     end
-    Chat-->>User: Show Continue where you left off
-    opt User selects another provider for the stopped turn
-        alt Target is Codex
-            opt Saved Codex target exists
-                Chat->>Codex: Resume the saved target
+    Note over Chat: Stop preserves the draft and records whether the prompt was dispatched
+    alt Latest run is interrupted or usage-limited and can resume
+        Chat-->>User: Show Play while idle with an empty draft and no pending user action
+        User->>Chat: Play
+        alt Prompt was already dispatched and the same session can resume
+            Chat->>Provider: Reopen the native session and send Continue where you left off
+            opt The native session is missing or corrupt
+                Chat-->>User: Show the resume failure
             end
-            alt Saved target is confirmed
-                Chat->>Codex: Append unseen redacted history without a turn
-            else Saved target is absent or confirmed missing
-                Chat->>Codex: Start a fresh target and append redacted history without a turn
-            end
-            Codex-->>Chat: Confirm the prepared thread
-        else Target is Antigravity
-            Chat-->>User: Context-only preload is unavailable. Keep the original provider selected
-        else Target is OpenCode
-            Chat-->>User: Context-only preload is unavailable. Continue with the original provider or start a new instruction
+        else Prompt was never dispatched
+            Chat->>Provider: Submit the saved instruction
         end
+    else Latest run completed or its delivered prompt cannot resume
+        Chat-->>User: Show Send
     end
-    User->>Chat: Continue where you left off
-    opt Previous turn may have changed files or run commands
-        Chat-->>User: Show activity and request acknowledgment
-        User->>Chat: Acknowledge the possible effects
-    end
-    alt Provider confirms the saved thread
-        Chat->>Provider: Send only Continue where you left off to the saved or prepared thread
-        Provider-->>Chat: Reply
-    else No saved thread or confirmed missing Codex or ACP thread
-        alt Original provider
-            Chat->>Provider: Start a fresh thread with Viber instructions and the exact interrupted request
-            Note over Provider: Inspect workspace files and partial edits before continuing
-        else Prepared Codex thread is missing
-            Chat->>Codex: Start a fresh thread and append redacted reference history
-            Chat->>Codex: Send only Continue where you left off
-        end
-        Provider-->>Chat: Reply
-    else Resume outcome is uncertain or a saved print-mode thread is rejected
-        Chat-->>User: Show the failure and keep the saved thread
-    end
-    Note over Chat: A missing native thread shows /clear guidance even after a connection interruption
     User->>Chat: Send /clear
     alt Viber has an active turn
         Chat-->>User: Wait for the turn to finish
@@ -250,6 +235,11 @@ flowchart LR
     Actions -->|Edit| Edit["Edit Viber dialog · Profile fields and live avatar preview"] --> Avatar
     Actions -->|Pin| Pinned["Pinned avatars below search"]
     Actions -->|Delete| DeleteConfirmation["Compact, centered delete confirmation · Cancel or Delete Viber"]
+    DeleteConfirmation -->|Confirm| Maintenance{"Storage maintenance available?"}
+    Maintenance -->|Busy| DeleteBlocked["Wait for blocking activity to finish"]
+    Maintenance -->|Available| Cleanup["Remove owned workspaces and session logs"]
+    Cleanup -->|Succeeded| Retire["Retire Viber · Cancel schedules and remove Team memberships"]
+    Cleanup -->|Failed| RetryDelete["Show cleanup error · Retry deletion"]
     Pinned -->|Select avatar| Chat
     Chat --> Lookup{"Conversation lookup succeeded?"}
     Lookup -->|No| RetryLookup["Retry lookup"] --> Lookup
@@ -310,4 +300,69 @@ flowchart LR
     Panel --> Models["Model picker per member · used from the next reply"]
     Panel --> Schedules["Schedules dropdown · every member's schedules with owner"]
     Team --> Colors["Sender names and mentions in avatar colors · face added when colors match"]
+```
+
+```mermaid
+flowchart LR
+    Providers["Providers"] --> Probe["Detect Claude Code version in sandbox"]
+    Probe --> API["Claude API key"]
+    Probe --> Subscription["Claude Code subscription · native browser sign-in and status"]
+    Subscription --> Gate["Vibestar dispatch requires Anthropic approval"]
+    API --> Picker["Choose a Claude model · top four first, Show more for the rest"]
+    Picker --> CLI["Stream Viber turns through the installed CLI"]
+    CLI --> Transcript
+    CLI --> Stop["Stop sends an immediate interrupt"]
+    Stop -->|Native transcript confirmed| Continue["Continue in the same session"]
+    Stop -->|Session unavailable| NewMessage["Send a new message · original prompt stays editable"]
+    CLI -->|Transcript not saved| Lost["Inline error · send a new message to start a fresh session in the same chat"]
+    CLI -->|Fable Console credit error| Credits["Choose another model or open Claude Console Billing"]
+    Probe --> Error["Installation or sandbox diagnostic"]
+    Transcript[("Vibestar-owned Claude transcript")] --> Removal["Remove with Viber or Team"]
+    Clear["/clear"] --> Session["Start a fresh session"]
+```
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Chat as Sending Viber chat
+    participant Core as Core delegation
+    participant Target as Other Viber's own chat
+
+    User->>Chat: Ask the Viber to involve another Viber
+    Note over Chat: Tool instruction: only delegate when the user asks · the model judges intent
+    Chat->>Core: list_vibers · then delegate_to_viber with task and minimal context
+    alt Self or unknown Viber, more than 3 per turn, or chat awaiting recovery
+        Core-->>Chat: Rejected · nothing sent · no other Viber chosen
+    else Same request again in this turn
+        Core-->>Chat: Same delegation and outcome
+    else Accepted
+        Core->>Core: Record as queued in SQLite · checkout must belong to the sender
+        Core-->>Chat: Delegation ID · queued · nothing waits inside the tool call
+        opt wait_for_vibers with delegation IDs
+            alt All already finished
+                Core-->>Chat: Results at once
+            else Still queued or running
+                Core->>Core: Record the wait in SQLite
+                Core-->>Chat: Suspended · the model ends its turn and frees its execution slot
+                Note over Chat: Banner on the prompt box: "Waiting for Reviewer to return" with Stop waiting · the user can still send messages
+            end
+        end
+        Note over Chat,Core: delegation_status returns status, reply and error for this chat's own delegations
+        Note over Core: When any turn ends, a chat is cleared, maintenance ends or the core starts: queued user messages first, then the oldest queued Viber message per free Viber and idle sender checkout · busy or recovering targets keep it queued · a deleted target chat fails it
+        Core->>Target: Normal message · "Sent by" label · its native thread · created if no chat yet
+        Note over Target: Works in the sender's checkout, uncommitted changes included, also on Continue · the sender cannot start a turn there until it ends · its own permissions · cannot delegate again
+        alt Replied
+            Target-->>Core: Reply shown in its chat
+        else Failed, or stopped from its chat
+            Target-->>Core: Error or cancelled
+            Core-->>Chat: Warning in the sender's chat if it or a Continue may have changed the checkout · stopping the sender alone never stops it
+        end
+        opt The sender waits and every awaited delegation finished
+            Note over Core: After queued user messages · once the sender's chat and checkout are free
+            Core->>Chat: New turn in its existing chat and native thread with every awaited reply or error as Markdown · labeled with the Vibers' names · delegation IDs only in the hidden framing · long replies shortened
+            Chat-->>User: Continues the original task
+        end
+        Note over Chat,Core: Stop or /clear in the waiting chat ends the wait · the delegated work keeps running
+    end
+    Note over Core: After restart: queued messages stay queued · posted ones are never sent again · they keep a recorded reply, failure or stop, others interrupted · waits are kept and resume the sender, unless its suspended turn was interrupted and awaits the user's recovery choice
 ```

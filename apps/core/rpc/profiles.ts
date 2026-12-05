@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AdeError } from "../domain";
 import type { RpcServices } from "./services";
 import { removeManagedWorkspace } from "../workspace/managed";
-import { managedPath } from "../workspace/paths";
+import { managedPath, removeClaudeProjects } from "../workspace/paths";
 
 export const profileMethods = ["profile.delete"] as const;
 
@@ -50,6 +50,8 @@ export const callProfiles = async (
                 await removeManagedWorkspace(engine.root, workspace, save);
               }
             }
+
+            await removeClaudeProjects(engine.root, workspace.id);
           }
 
           const logs = await managedPath(
