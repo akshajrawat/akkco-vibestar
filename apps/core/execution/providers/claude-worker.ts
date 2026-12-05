@@ -13,6 +13,7 @@ import { inside } from "../../workspace/paths";
 import {
   claudeApiKeyInstructions,
   claudeConfig,
+  claudeLoginInstructions,
   isValidClaudeApiKey,
   type ClaudeTurn,
 } from "./claude";
@@ -396,7 +397,7 @@ export const claudeEvents = (
               ? claudeConsoleCreditsMessage
               : claudeFableCreditsMessage
             : assistantError === "authentication_failed"
-              ? claudeApiKeyInstructions
+              ? claudeAuthInstructions(authMode)
               : `Claude Code reported ${assistantError ?? message.subtype}.`,
           usage: tokens,
         });
@@ -416,9 +417,15 @@ export const claudeEvents = (
   return Object.assign(observe, { finish });
 };
 
-const claudeStartupError = (stderr: string, model: string) => {
+const claudeAuthInstructions = (authMode: ClaudeAuthMode) =>
+  authMode === "api_key" ? claudeApiKeyInstructions : claudeLoginInstructions;
+
+const claudeStartupError = (stderr: string, model: string, authMode: ClaudeAuthMode) => {
   if (isFableModel(model) && isCreditsError(stderr)) {
-    return new AdeError("provider_failed", claudeConsoleCreditsMessage);
+    return new AdeError(
+      "provider_failed",
+      authMode === "api_key" ? claudeConsoleCreditsMessage : claudeFableCreditsMessage,
+    );
   }
 
   if (/unknown (?:option|argument)|unsupported option/i.test(stderr)) {
@@ -429,7 +436,7 @@ const claudeStartupError = (stderr: string, model: string) => {
   }
 
   if (/not logged in|please run \/login|login required/i.test(stderr)) {
-    return new AdeError("authentication", claudeApiKeyInstructions);
+    return new AdeError("authentication", claudeAuthInstructions(authMode));
   }
 
   if (/invalid settings|failed to (?:load|parse) settings/i.test(stderr)) {
@@ -461,9 +468,11 @@ export const runClaudeWorker = async (
     }
 
     const turn: ClaudeTurn = JSON.parse(first.value);
-    if (!isValidClaudeApiKey(turn.apiKey)) {
+    if (turn.authMode !== "subscription" && !isValidClaudeApiKey(turn.apiKey)) {
       throw new AdeError("authentication", claudeApiKeyInstructions);
     }
+
+    const authMode: ClaudeAuthMode = turn.authMode === "subscription" ? "subscription" : "api_key";
 
     const cancellation = new AbortController();
 
@@ -501,7 +510,7 @@ export const runClaudeWorker = async (
         HOME: configDir,
         LANG: process.env.LANG,
         CLAUDE_CONFIG_DIR: configDir,
-        ANTHROPIC_API_KEY: turn.apiKey,
+        ...(authMode === "api_key" ? { ANTHROPIC_API_KEY: turn.apiKey } : {}),
         CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1",
         DISABLE_NONESSENTIAL_TRAFFIC: "1",
       },
@@ -515,7 +524,7 @@ export const runClaudeWorker = async (
 
     child.stderr.on("data", (chunk: string) => {
       const stderr = stderrTail + chunk;
-      startupError ??= claudeStartupError(stderr, turn.model);
+      startupError ??= claudeStartupError(stderr, turn.model, authMode);
       stderrTail = stderr.slice(-256);
     });
 
@@ -553,7 +562,7 @@ export const runClaudeWorker = async (
       },
       promptId,
       turn.model,
-      "api_key",
+      authMode,
     );
 
     const budget = new OutputBudget();
@@ -607,6 +616,7 @@ export const runClaudeWorker = async (
         }
 
         if (
+          authMode === "api_key" &&
           message.type === "system" &&
           message.subtype === "init" &&
           typeof message.apiKeySource === "string" &&
@@ -646,8 +656,11 @@ export const runClaudeWorker = async (
       }
 
       if (!cancelled && (code !== 0 || !resulted)) {
-        if (startupError?.message === claudeConsoleCreditsMessage) {
-          emit({ type: "failure", message: claudeConsoleCreditsMessage });
+        if (
+          startupError?.message === claudeConsoleCreditsMessage ||
+          startupError?.message === claudeFableCreditsMessage
+        ) {
+          emit({ type: "failure", message: startupError.message });
         }
 
         throw startupError ?? new Error("Claude Code did not finish the turn.");

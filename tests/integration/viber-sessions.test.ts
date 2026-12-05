@@ -27,6 +27,7 @@ import type {
   ProviderTraits,
 } from "../../apps/core/execution/providers/contracts";
 import { sharedFilesMount } from "../../apps/core/computers/contracts";
+import { providerCapability } from "../../apps/core/execution/providers/contracts";
 import { AgentRunner } from "../../apps/core/execution/agents/agent-runner";
 import { createFixtureEngine, detectFixtureProvider } from "../helpers/fixtures";
 import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
@@ -1787,4 +1788,33 @@ it("refuses a turn on a model disabled in Settings and resumes it unchanged once
 
   expect(resumed.session.selection.model).toBe(selection.model);
   expect(provider.requests.at(-1)?.config.model).toBe(selection.model);
+});
+
+it("blocks new turns on a disabled provider even when discovery is cached", async () => {
+  const detection = await detectFixtureProvider();
+
+  const detect = vi.fn(async () => ({
+    ...detection,
+    capabilities: [...detection.capabilities, providerCapability.officialCli],
+  }));
+
+  provider.detect = detect;
+
+  const session = await create();
+  await send(session);
+  const before = await settled(session);
+  const enabled = engine.db.settings();
+  engine.db.saveSettings({ ...enabled, disabled_providers: ["codex"] });
+
+  await send(session);
+  const refused = await settled(session, "failed");
+  expect(refused.messages.at(-1)?.error).toContain("Codex is disabled");
+  expect(refused.session.selection).toEqual(before.session.selection);
+  expect(provider.requests).toHaveLength(1);
+  expect(detect).toHaveBeenCalledOnce();
+
+  engine.db.saveSettings(enabled);
+  await send(session);
+  await settled(session);
+  expect(provider.requests[1].conversation?.threadId).toBe(provider.requests[0].runId);
 });

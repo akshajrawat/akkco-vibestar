@@ -117,7 +117,7 @@ export const SettingsPage = ({
                 id={`settings-${category.replaceAll(" ", "-")}`}
                 hidden={section !== category}
               >
-                <div className="min-w-0 [border:0] p-0 m-0">
+                <div className="min-w-0 [border:0] p-0 m-0" data-category={category}>
                   {category === "General" &&
                     (value ? (
                       <GeneralSettings value={value} setValue={setValue} editors={draft.editors} />
@@ -130,15 +130,15 @@ export const SettingsPage = ({
                   {category === "AI Providers" && (
                     <ProvidersPage
                       scope="ai"
-                      models={
-                        value && {
-                          disabled: value.disabled_models,
-                          change: (disabled_models) => setValue({ ...value, disabled_models }),
+                      preferences={value}
+                      changePreferences={(preferences) => {
+                        if (value) {
+                          setValue({ ...value, ...preferences });
                         }
-                      }
+                      }}
                     />
                   )}
-                  {category === "GitHub" && <ProvidersPage scope="github" />}
+                  {category === "Source Control" && <ProvidersPage scope="github" />}
                   {category === "Repositories" && (
                     <>
                       {snapshot ? (

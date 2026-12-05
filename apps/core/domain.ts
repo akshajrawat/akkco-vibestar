@@ -80,6 +80,7 @@ export const SettingsSchema = z
     viber_workspace_permission: z.enum(["always-ask", "full-permission"]).default("always-ask"),
     allow_viber_communication: z.boolean().default(true),
     viber_memory: ViberMemorySettingsSchema.default(defaultViberMemorySettings),
+    disabled_providers: z.array(z.enum(providerIds)).max(providerIds.length).default([]),
     disabled_models: DisabledModelsSchema.default({}),
     repository_discovery: z
       .object({
@@ -112,6 +113,7 @@ export const SettingsSchema = z
   });
 
 export type Settings = z.infer<typeof SettingsSchema>;
+export type ProviderPreferences = Pick<Settings, "disabled_providers" | "disabled_models">;
 export type StageConfig = z.infer<typeof StageConfigSchema>;
 
 export const defaultSettings: Settings = {
@@ -121,6 +123,7 @@ export const defaultSettings: Settings = {
   viber_workspace_permission: "always-ask",
   allow_viber_communication: true,
   viber_memory: defaultViberMemorySettings,
+  disabled_providers: [],
   disabled_models: {},
   antigravity: { model: "", effort: "high", timeout_secs: 1800 },
   codex_plan: { model: "", effort: "high", timeout_secs: 1800 },

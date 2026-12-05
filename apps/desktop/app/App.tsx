@@ -462,7 +462,7 @@ export const App = () => {
                   computerSupported={computerSupported}
                   computerStatus={computer.status}
                   computerReset={computer.reset}
-                  disabledModels={snapshot?.settings.disabled_models}
+                  providerPreferences={snapshot?.settings}
                 />
               ) : chatProfile ? (
                 <ViberChat

@@ -29,7 +29,7 @@ import { RunError } from "../chat/RunError";
 import { ComputerPanel } from "../computer/ComputerPanel";
 import { ViberProfileAvatar } from "../vibers/ViberAvatar";
 import { TeamMembersPanel } from "./TeamMembersPanel";
-import type { DisabledModels } from "../../../core/domain";
+import type { ProviderPreferences } from "../../../core/domain";
 import { TeamWelcome } from "./TeamWelcome";
 import { useTeamDetail } from "./useTeams";
 import {
@@ -70,7 +70,7 @@ export const TeamChat = ({
   computerSupported = false,
   computerStatus,
   computerReset,
-  disabledModels,
+  providerPreferences,
 }: {
   team: TeamSummary;
   profiles: AgentProfile[];
@@ -81,7 +81,7 @@ export const TeamChat = ({
   computerSupported?: boolean;
   computerStatus?: ComputerStatus;
   computerReset?: () => Promise<void>;
-  disabledModels?: DisabledModels;
+  providerPreferences?: ProviderPreferences;
 }) => {
   const id = `team:${team.id}`;
   const [messageLimit, setMessageLimit] = useState(teamMessagePageSize);
@@ -623,7 +623,7 @@ export const TeamChat = ({
                   team={teamSummary}
                   profiles={profiles}
                   onOpenMember={setOpenMember}
-                  disabledModels={disabledModels}
+                  providerPreferences={providerPreferences}
                 />
               )}
             </div>

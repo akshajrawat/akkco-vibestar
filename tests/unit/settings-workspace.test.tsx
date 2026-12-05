@@ -147,7 +147,7 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
       models: [],
       efforts: [],
       capabilities: [],
-      error: provider === "claude" ? "Connect Claude Code in Settings → Providers." : null,
+      error: provider === "claude" ? "Connect Claude Code in Settings → AI Providers." : null,
     })),
     loading: false,
     error: "",
@@ -198,14 +198,15 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
 
   fireEvent.click(screen.getByRole("button", { name: "AI Providers" }));
 
-  expect(screen.getByRole("heading", { name: "OpenAI Codex" })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "Google Antigravity" })).toBeTruthy();
-
-  expect(screen.getByRole("heading", { name: "Claude Code" })).toBeTruthy();
-  expect(screen.getByText("Connect Claude Code in Settings → Providers.")).toBeTruthy();
-  const claudeSection = screen.getByRole("heading", { name: "Claude Code" }).closest("section")!;
-  expect(within(claudeSection).getByLabelText("Claude API key")).toBeTruthy();
-  expect(within(claudeSection).queryByRole("button", { name: /Connect/i })).toBeNull();
+  expect(screen.getByRole("button", { name: "Codex" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Antigravity" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Configure Claude Code" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+  fireEvent.click(screen.getByRole("button", { name: "Configure Claude Code" }));
+  const claudeAuth = screen.getByRole("dialog", { name: "Claude authentication" });
+  expect(within(claudeAuth).getByLabelText("Claude API key")).toBeTruthy();
+  expect(within(claudeAuth).queryByRole("button", { name: /Connect/i })).toBeNull();
+  fireEvent.click(within(claudeAuth).getByRole("button", { name: "Close Claude authentication" }));
 
   expect(screen.queryByRole("checkbox", { name: /share recalled memories/i })).toBeNull();
 
@@ -221,13 +222,17 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
   );
 });
 
-it("separates GitHub from AI providers and saves model toggles per provider", async () => {
+it("groups connections and applies searchable model and provider preferences independently", async () => {
   const detection = (provider: string, models: string[]) => ({
     provider,
     installed: true,
     connected: true,
     version: "fixture",
-    models: models.map((id) => ({ id, supportedEfforts: ["high"] })),
+    models: models.map((id) => ({
+      id,
+      label: id === "gpt-6.1-sol" ? "GPT-6.1 Sol" : undefined,
+      supportedEfforts: ["high"],
+    })),
     efforts: [],
     capabilities: [],
     error: null,
@@ -235,7 +240,7 @@ it("separates GitHub from AI providers and saves model toggles per provider", as
 
   vi.mocked(useProviders).mockReturnValue({
     providers: [
-      detection("codex", ["shared-id", "sol"]),
+      detection("codex", ["shared-id", "gpt-6.1-sol"]),
       detection("opencode", ["shared-id"]),
       detection("github", []),
     ],
@@ -245,36 +250,68 @@ it("separates GitHub from AI providers and saves model toggles per provider", as
   });
 
   open();
-  fireEvent.click(screen.getByRole("button", { name: "AI Providers" }));
-  expect(screen.getByRole("heading", { name: "OpenAI Codex" })).toBeTruthy();
-  const aiPanel = document.getElementById("settings-AI-Providers")!;
-  expect(within(aiPanel).queryByRole("heading", { name: "GitHub" })).toBeNull();
-  expect(screen.getByText("2 of 2 models enabled")).toBeTruthy();
+  const navigation = screen.getByRole("navigation", { name: "Settings sections" });
+  const connections = screen.getByRole("heading", { name: "Connections" }).parentElement!;
+  const ai = within(connections).getByRole("button", { name: "AI Providers" });
+  const source = within(connections).getByRole("button", { name: "Source Control" });
+  expect(within(connections).getByRole("button", { name: "Repositories" })).toBeTruthy();
+  expect(within(navigation).queryByRole("heading", { name: "AI & Agents" })).toBeNull();
+  expect(within(navigation).queryByRole("heading", { name: "GitHub" })).toBeNull();
+  fireEvent.click(ai);
 
-  const codex = screen.getByRole("list", { name: "Codex models" });
-  const opencode = screen.getByRole("list", { name: "OpenCode models" });
-  await act(async () => fireEvent.click(within(codex).getByRole("switch", { name: "shared-id" })));
+  const models = () => screen.getByRole("list", { name: "Codex models" });
+  const model = (name: string) => within(models()).getByRole("switch", { name });
+  const search = screen.getByRole("searchbox", { name: "Search models" });
+  expect(screen.getByText("2 of 2 enabled")).toBeTruthy();
+  expect(within(models()).getByText("GPT-6.1 Sol")).toBeTruthy();
+  expect(within(models()).getByText("gpt-6.1-sol")).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "OpenCode models" })).toBeNull();
+  await act(async () => fireEvent.click(model("shared-id")));
+  expect(model("shared-id").getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText("1 of 2 enabled")).toBeTruthy();
+
+  const codex = screen.getByRole("switch", { name: "Enable Codex" });
+  await act(async () => fireEvent.click(codex));
+  expect(codex.getAttribute("aria-checked")).toBe("false");
 
   expect(rpc).toHaveBeenLastCalledWith(
     "settings.save",
-    expect.objectContaining({ disabled_models: { codex: ["shared-id"] } }),
+    expect.objectContaining({
+      disabled_providers: ["codex"],
+      disabled_models: { codex: ["shared-id"] },
+    }),
   );
 
-  expect(
-    within(codex).getByRole("switch", { name: "shared-id" }).getAttribute("aria-checked"),
-  ).toBe("false");
+  await act(async () => fireEvent.click(codex));
+  expect(codex.getAttribute("aria-checked")).toBe("true");
+  expect(model("shared-id").getAttribute("aria-checked")).toBe("false");
+
+  fireEvent.change(search, { target: { value: "GPT-6.1 SOL" } });
+  expect(model("GPT-6.1 Sol")).toBeTruthy();
+  expect(within(models()).queryByRole("switch", { name: "shared-id" })).toBeNull();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Enable all" })));
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(model("shared-id").getAttribute("aria-checked")).toBe("true");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Disable all" })));
+  expect(model("GPT-6.1 Sol").getAttribute("aria-checked")).toBe("false");
+
+  fireEvent.click(screen.getByRole("button", { name: "OpenCode" }));
+  expect(screen.queryByRole("list", { name: "Codex models" })).toBeNull();
+  const openCode = screen.getByRole("list", { name: "OpenCode models" });
 
   expect(
-    within(opencode).getByRole("switch", { name: "shared-id" }).getAttribute("aria-checked"),
+    within(openCode).getByRole("switch", { name: "shared-id" }).getAttribute("aria-checked"),
   ).toBe("true");
 
-  expect(screen.getByText("1 of 2 models enabled")).toBeTruthy();
+  fireEvent.click(source);
+  const sourceControl = document.getElementById("settings-Source-Control")!;
 
-  fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
-  const githubPanel = document.getElementById("settings-GitHub")!;
-  expect(within(githubPanel).getByRole("heading", { name: "GitHub", level: 2 })).toBeTruthy();
-  expect(within(githubPanel).getByRole("button", { name: "Reconnect" })).toBeTruthy();
-  expect(screen.queryByRole("heading", { name: "OpenAI Codex" })).toBeNull();
+  expect(
+    within(sourceControl).getByRole("heading", { name: "Source Control", level: 1 }),
+  ).toBeTruthy();
+
+  expect(within(sourceControl).getByRole("heading", { name: "GitHub", level: 2 })).toBeTruthy();
+  expect(within(sourceControl).getByRole("button", { name: "Reconnect" })).toBeTruthy();
   expect(screen.queryByRole("switch", { name: "shared-id" })).toBeNull();
 });
 
@@ -590,10 +627,16 @@ it("manages explicit Claude API key vs subscription auth modes in Providers", as
         {
           provider: "claude",
           installed: true,
-          connected: authMode === "api_key" && apiKeyConfigured,
+          connected: authMode === "api_key" ? apiKeyConfigured : loggedIn,
           version: "2.1.335 (Claude Code)",
           accountLabel:
-            authMode === "api_key" && apiKeyConfigured ? "Claude Console API key" : undefined,
+            authMode === "api_key"
+              ? apiKeyConfigured
+                ? "Claude Console API key"
+                : undefined
+              : loggedIn
+                ? "pro · user@example.com"
+                : undefined,
           claudeAuth: {
             mode: authMode,
             apiKeyConfigured,
@@ -617,10 +660,12 @@ it("manages explicit Claude API key vs subscription auth modes in Providers", as
           capabilities: [],
           error:
             authMode === "subscription"
-              ? "Claude Code subscription discovery and Vibestar turns are disabled without Anthropic approval."
+              ? loggedIn
+                ? null
+                : "Sign in to Claude Code with `claude auth login` or in Settings → AI Providers."
               : apiKeyConfigured
                 ? null
-                : "Configure a Claude Console API key in Settings → Providers.",
+                : "Configure a Claude Console API key in Settings → AI Providers.",
         },
       ],
       loading: false,
@@ -699,7 +744,7 @@ it("manages explicit Claude API key vs subscription auth modes in Providers", as
   );
 
   rerender(<ProvidersPage />);
-  expect(screen.getByText("Subscription gated")).toBeTruthy();
+  expect(screen.getByText("Not connected")).toBeTruthy();
   expect(screen.getByText("Native CLI: Not signed in")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Connect Claude Code" })).toBeTruthy();
 
@@ -716,7 +761,7 @@ it("manages explicit Claude API key vs subscription auth modes in Providers", as
   await waitFor(() => expect(rpc).toHaveBeenCalledWith("claude.subscription.logout", {}));
 });
 
-it("recognizes native Claude CLI sign-in completion in AuthDialog while subscription stays gated", async () => {
+it("recognizes native Claude CLI sign-in completion in AuthDialog", async () => {
   let listener:
     ((event: { event: string; session_id?: string; text?: string }) => void) | undefined;
 
@@ -769,7 +814,7 @@ it("recognizes native Claude CLI sign-in completion in AuthDialog while subscrip
         {
           provider: "claude",
           installed: true,
-          connected: false,
+          connected: true,
           version: "2.1.335 (Claude Code)",
           models: [],
           efforts: [],
@@ -779,8 +824,7 @@ it("recognizes native Claude CLI sign-in completion in AuthDialog while subscrip
             apiKeyConfigured: false,
             subscription: { loggedIn: true, authMethod: "claude.ai", planTier: "pro" },
           },
-          error:
-            "Claude Code subscription discovery and Vibestar turns are disabled without Anthropic approval.",
+          error: null,
         },
       ];
     }

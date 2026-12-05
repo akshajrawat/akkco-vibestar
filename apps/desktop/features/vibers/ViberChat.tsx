@@ -18,7 +18,7 @@ import { viberMessageStyle } from "./messageColor";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { RunError } from "../chat/RunError";
 import { useProviders } from "../../hooks/useWorkspace";
-import { selectionError } from "../../../core/execution/providers/contracts";
+import { providerDisabledError, selectionError } from "../../../core/execution/providers/contracts";
 import { Button } from "../../components/ui/button";
 
 export const ViberChat = ({
@@ -60,9 +60,13 @@ export const ViberChat = ({
 
   const provider = providers.find((provider) => provider.provider === selection.provider);
 
-  const invalid = provider
-    ? selectionError(provider, { ...profile.execution, ...selection }, settings?.disabled_models)
-    : null;
+  const providerDisabled = providerDisabledError(selection.provider, settings?.disabled_providers);
+
+  const invalid =
+    providerDisabled ||
+    (provider
+      ? selectionError(provider, { ...profile.execution, ...selection }, settings?.disabled_models)
+      : null);
 
   useEffect(() => {
     let active = true;
@@ -250,7 +254,7 @@ export const ViberChat = ({
     <ViberModelPicker
       execution={{ ...profile.execution, ...selection }}
       disabled={busy}
-      disabledModels={settings?.disabled_models}
+      providerPreferences={settings}
       change={(execution) => {
         updateTaskView(draftId, {
           followupProvider: execution.provider,

@@ -20,11 +20,12 @@ const catalog = (provider: string, ids: string[], defaultId?: string): ProviderD
 });
 
 it("keeps every reported model available for settings saved before model overrides existed", () => {
-  const { disabled_models: _removed, ...legacy } = defaultSettings;
+  const { disabled_models: _removed, disabled_providers: _providers, ...legacy } = defaultSettings;
   const settings = SettingsSchema.parse(legacy);
   const codex = catalog("codex", ["sol", "luna"]);
 
   expect(settings.disabled_models).toEqual({});
+  expect(settings.disabled_providers).toEqual([]);
 
   expect(enabledCatalog(codex, settings.disabled_models).models.map((m) => m.id)).toEqual([
     "sol",

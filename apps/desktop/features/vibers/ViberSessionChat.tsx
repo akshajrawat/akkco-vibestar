@@ -24,7 +24,11 @@ import { ViberProfileAvatar } from "./ViberAvatar";
 import { viberMessageStyle } from "./messageColor";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
-import { providerNames, selectionError } from "../../../core/execution/providers/contracts";
+import {
+  providerDisabledError,
+  providerNames,
+  selectionError,
+} from "../../../core/execution/providers/contracts";
 
 type SessionDetail = ViberSessionDetail & {
   runs: (Run & { context_recovery?: number | null })[];
@@ -187,9 +191,13 @@ const SessionChat = ({
     );
   };
 
-  const invalid = provider
-    ? selectionError(provider, { ...profile.execution, ...selection }, settings?.disabled_models)
-    : null;
+  const providerDisabled = providerDisabledError(selection.provider, settings?.disabled_providers);
+
+  const invalid =
+    providerDisabled ||
+    (provider
+      ? selectionError(provider, { ...profile.execution, ...selection }, settings?.disabled_models)
+      : null);
 
   const visibleError =
     error && (!error.requestId || !data?.messages.some((message) => message.id === error.requestId))
@@ -560,7 +568,7 @@ const SessionChat = ({
               <ViberModelPicker
                 execution={{ ...profile.execution, ...selection }}
                 disabled={!!busy || active || stopping}
-                disabledModels={settings?.disabled_models}
+                providerPreferences={settings}
                 change={(execution) => void changeModel(execution)}
               />
             }

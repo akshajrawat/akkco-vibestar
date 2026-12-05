@@ -1,16 +1,13 @@
 import { useState } from "react";
-import { Bot, Database, FolderGit2, Github, Search, Settings2, Terminal } from "lucide-react";
+import { Bot, Database, FolderGit2, GitBranch, Search, Settings2, Terminal } from "lucide-react";
 
 const groups = [
   { label: "Application", items: [{ name: "General", icon: Settings2 }] },
   {
-    label: "AI & Agents",
-    items: [{ name: "AI Providers", icon: Bot }],
-  },
-  {
-    label: "GitHub",
+    label: "Connections",
     items: [
-      { name: "GitHub", icon: Github },
+      { name: "AI Providers", icon: Bot },
+      { name: "Source Control", icon: GitBranch },
       { name: "Repositories", icon: FolderGit2 },
     ],
   },
@@ -30,7 +27,7 @@ const keywords: Partial<Record<SettingsCategory, string>> = {
   General:
     "Viber Workspaces Permission Always ask Full permission Allow Vibers to talk with each other Enable Memory",
   "AI Providers": "Codex Antigravity OpenCode models enable disable connect sign in",
-  GitHub: "gh account connect sign in",
+  "Source Control": "GitHub gh account connect sign in",
 };
 
 export const SettingsNavigation = ({

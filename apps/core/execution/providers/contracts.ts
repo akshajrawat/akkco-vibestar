@@ -125,6 +125,14 @@ export const providerNames: Record<ProviderId, string> = {
   claude: "Claude Code",
 };
 
+export const providerDisabledError = (
+  provider: ProviderId,
+  disabled: readonly ProviderId[] = [],
+) =>
+  disabled.includes(provider)
+    ? `${providerNames[provider]} is disabled. Enable it in Settings → AI Providers, or choose another provider.`
+    : null;
+
 const disabledFor = (d: ProviderDetection, disabled: DisabledModels) =>
   disabled[d.provider as ProviderId] ?? [];
 
@@ -248,6 +256,7 @@ interface ProviderInvocation {
   inputProtocol?: ProcessInputProtocol;
   isolateProviderConfig?: boolean;
   claudeCli?: true;
+  claudeSubscription?: true;
 }
 
 export interface AgentProvider {

@@ -7,7 +7,7 @@ import { Select } from "../../apps/desktop/components/ui/Select";
 import { ViberModelPicker } from "../../apps/desktop/features/vibers/ViberModelPicker";
 import { useProviders } from "../../apps/desktop/hooks/useWorkspace";
 import { viberProfile } from "../helpers/viber-fixtures";
-import type { DisabledModels } from "../../apps/core/domain";
+import type { DisabledModels, ProviderId } from "../../apps/core/domain";
 
 vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
   useProviders: vi.fn(() => ({
@@ -75,7 +75,8 @@ afterEach(() => {
 
 const Harness = ({
   change,
-  disabledModels,
+  disabledModels = {},
+  disabledProviders = [],
   initial = {
     ...viberProfile.execution,
     provider: "codex",
@@ -85,13 +86,17 @@ const Harness = ({
 }: {
   change: (execution: typeof viberProfile.execution) => void;
   disabledModels?: DisabledModels;
+  disabledProviders?: ProviderId[];
   initial?: typeof viberProfile.execution;
 }) => {
   const [execution, setExecution] = useState(initial);
   return (
     <ViberModelPicker
       execution={execution}
-      disabledModels={disabledModels}
+      providerPreferences={{
+        disabled_models: disabledModels,
+        disabled_providers: disabledProviders,
+      }}
       change={(next) => {
         change(next);
         setExecution(next);
@@ -417,6 +422,34 @@ it("offers only enabled models and restores a re-enabled model without changing 
 
   expect(change).not.toHaveBeenCalled();
   expect(trigger.textContent).toBe("6.1 Sol Extra High");
+});
+
+it("hides a disabled provider and opens on another provider while keeping the saved model", () => {
+  const change = vi.fn();
+  const { rerender } = render(<Harness change={change} disabledProviders={["codex"]} />);
+  const trigger = screen.getByRole("combobox", { name: "Model" });
+  expect(trigger.textContent).toBe("6.1 Sol Extra High");
+  fireEvent.click(trigger);
+
+  expect(screen.queryByRole("button", { name: "Codex" })).toBeNull();
+
+  expect(screen.getByRole("button", { name: "Antigravity" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+
+  expect(screen.getByRole("status").textContent).toMatch(/Codex is disabled/);
+  expect(screen.queryByRole("option", { name: "6 Luna" })).toBeNull();
+  expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
+  fireEvent.click(trigger);
+
+  rerender(<Harness change={change} />);
+  fireEvent.click(trigger);
+
+  expect(screen.getByRole("option", { name: "6.1 Sol" }).getAttribute("aria-disabled")).not.toBe(
+    "true",
+  );
+
+  expect(change).not.toHaveBeenCalled();
 });
 
 it("keeps a disabled current model selected and asks for a new choice instead of substituting", () => {
