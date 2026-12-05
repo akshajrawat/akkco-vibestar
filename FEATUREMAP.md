@@ -15,7 +15,8 @@ sequenceDiagram
     Note over Chat: Tool activity shows only messages with text
     Note over Chat: Reasoning stays in one disclosure across invisible usage updates<br/>Visible tool activity starts a new reasoning group
     Note over Chat: A live turn shows three bouncing dots<br/>Click to expand its activity, click again or outside to close
-    Note over Chat: A streamed reply stays outside the typing bubble when an empty thought arrives
+    Note over Chat: The newest progress text shows above the typing dots and is replaced by each newer one<br/>The final reply replaces it and the dots close; older progress opens from the dots
+    Note over Chat: Routine provider startup output goes to logs, live and on reload<br/>Tool activity and provider errors stay visible
     Note over Chat: A finished turn keeps only the permanent reply
     User->>Chat: Select an Antigravity model
     Chat-->>User: Context handoff pending · Codex model → Antigravity model
@@ -178,11 +179,11 @@ flowchart LR
     Panel --> Pending{"Reset incomplete?"}
     Pending -->|Yes| Retry["Retry Reset · confirm cleanup"]
     Settings["General → Viber Workspaces"] --> AllowTalk["Allow Vibers to talk with each other · On by default"]
-    Settings --> Permission["Permission · Always ask by default"]
-    Settings --> Memory["Enable Memory"]
+    Settings --> Permission["Permission · Full permission by default"]
+    Settings --> Memory["Enable Memory · On by default"]
     AllowTalk --> Gate{"Sharing enabled?"}
     Gate -- "Off" --> Isolated["Private Viber Workspace Only"]
-    Gate -- "On + Always ask" --> Prompt["Per-turn Confirmation Dialog"]
+    Gate -- "On + Always ask" --> Prompt["Compact per-turn confirmation"]
     Gate -- "On + Full permission" --> Shared["Shared Computer Access"]
     Prompt -- "Allow for this turn" --> Shared
     Prompt -- "Keep isolated" --> Isolated

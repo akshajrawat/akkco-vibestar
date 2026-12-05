@@ -761,7 +761,9 @@ export class AgentRunner {
           }
 
           for (const event of stream === "stderr"
-            ? [{ kind: "command.output" as const, data: { stderr: line } }]
+            ? provider.routineDiagnostic?.(line)
+              ? []
+              : [{ kind: "command.output" as const, data: { stderr: line } }]
             : provider.normalize(raw)) {
             if (conversation && event.kind === "message") {
               const data = object(event.data);

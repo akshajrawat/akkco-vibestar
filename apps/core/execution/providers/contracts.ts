@@ -266,6 +266,8 @@ export interface AgentProvider {
   detect: (cwd: string, signal?: AbortSignal) => Promise<ProviderDetection>;
   invocation: (r: AgentRunRequest) => ProviderInvocation | Promise<ProviderInvocation>;
   normalize: (raw: Record<string, unknown>) => NormalizedEvent[];
+  /** Routine startup or resume stderr that belongs in logs, not in the user's activity. */
+  routineDiagnostic?: (stderrLine: string) => boolean;
   shouldObserveStdout?: (raw: Record<string, unknown>) => boolean;
   result: (raw: Record<string, unknown>, conversation?: boolean) => unknown;
   conversationId: (raw: Record<string, unknown>) => string | null;
