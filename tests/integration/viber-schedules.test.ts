@@ -313,6 +313,14 @@ it("creates, approves and resumes a team watch and posts its change in the team 
   const personal = create(reminder("Personal reminder"));
   let signedIn = true;
 
+  const files = join(engine.root, "shared-computer", "files");
+  await mkdir(files, { recursive: true });
+  vi.spyOn(engine.computers, "available").mockReturnValue(true);
+
+  vi.spyOn(engine.computers, "withTurn").mockImplementation(async (_readOnly, _signal, run) =>
+    run({ files }),
+  );
+
   vi.spyOn(engine.computers, "runBrowser").mockImplementation(async ([action]) =>
     action === "close" || action === "activate"
       ? ""
@@ -405,6 +413,45 @@ it("creates, approves and resumes a team watch and posts its change in the team 
     access: "read-only",
     background: true,
     cwd: engine.teams.store.workspace(team.id, profileId).worktree_path,
+  });
+});
+
+it("runs a Team member's first schedule before their first chat reply", async () => {
+  const team = await saveTeam(rpc);
+  expect(engine.teams.store.workspace(team.id, profileId).worktree_path).toBe("");
+
+  const [schedule] = engine.schedules.trigger(
+    { ...scope(), teamId: team.id },
+    TriggerInput.parse({
+      ...reminder("First team check"),
+      task: "instruction",
+      instructions: "Report that the team workspace is ready.",
+    }),
+  ).schedules;
+
+  provider.script = () => [
+    call("save_scheduled_result", {
+      outcome: "observed",
+      summary: "The workspace is ready.",
+      observations: [],
+    }),
+  ];
+
+  due(schedule.id);
+
+  await waitForTeam(rpc, team.id, ({ messages }) =>
+    messages.some(({ content }) => content.includes("The workspace is ready.")),
+  );
+
+  const workspace = engine.teams.store.workspace(team.id, profileId);
+  expect(workspace.worktree_path).not.toBe("");
+  await expect(engine.git.assertOwnedTask(workspace)).resolves.toBe(workspace.worktree_path);
+  expect(provider.calls).toHaveLength(1);
+
+  expect(provider.calls[0]).toMatchObject({
+    access: "read-only",
+    background: true,
+    cwd: workspace.worktree_path,
   });
 });
 

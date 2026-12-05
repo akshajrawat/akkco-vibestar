@@ -544,8 +544,9 @@ export const TeamChat = ({
                     closeComputerPanel={closeComputerPanel}
                     activate={() => rpc("viber.team.userAction.takeControl", scope)}
                     resolve={(dismiss) =>
-                      rpc("viber.team.userAction.resolve", { ...scope, dismiss }).then(refresh)
+                      rpc("viber.team.userAction.resolve", { ...scope, dismiss })
                     }
+                    refresh={() => void refresh()}
                   />
                 );
               })}

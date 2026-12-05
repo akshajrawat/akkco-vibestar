@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -413,6 +413,39 @@ it("returns running message activity and streamed events before completion", asy
   await expect.poll(() => provider.aborted).toBe(true);
 });
 
+it("accepts a new Team prompt after Stop without undoing partial workspace changes", async () => {
+  provider.mode = "wait";
+  const team = await saveTeam(rpc);
+  const first = "@Implementer start editing.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: first,
+    mentions: [mention(first, "Implementer", implementer)],
+  });
+
+  const running = await waitForTeam(rpc, team.id, (detail) =>
+    responses(detail).some((message) => message.activity !== null),
+  );
+
+  const interrupted = responses(running)[0];
+  const partial = join(provider.requests[0].cwd, "partial.txt");
+  await writeFile(partial, "Unfinished change");
+  await rpc.call("viber.team.cancel", { team_id: team.id, message_id: interrupted.id });
+
+  provider.mode = "success";
+  const second = "@Implementer switch to a different task.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: second,
+    mentions: [mention(second, "Implementer", implementer)],
+  });
+
+  const done = await waitForResponses(rpc, team.id, 2);
+  expect(responses(done).at(-1)?.status).toBe("completed");
+  expect(provider.requests.at(-1)?.prompt).toContain(second);
+  expect(await readFile(partial, "utf8")).toBe("Unfinished change");
+});
+
 it("keeps team messages and the durable provider thread across an engine restart", async () => {
   const team = await saveTeam(rpc, { name: "Restart Team" });
   const content = "RESTART_ONE_SENTINEL @Implementer remember this.";
@@ -653,6 +686,10 @@ it("lets team members resume a repository lookup after sign-in", async () => {
 
   vi.spyOn(provider, "invocation").mockImplementation((request) => {
     const original = invocation(request);
+    if (!request.nativeToolNames?.includes("computer_browser")) {
+      return original;
+    }
+
     return {
       ...original,
       args: [
@@ -694,14 +731,11 @@ it("lets team members resume a repository lookup after sign-in", async () => {
 
   const stopped = await ask(lookup, 2);
   expect(stopped.sharedComputer).toBe(false);
+  expect(stopped.nativeToolNames).not.toContain("computer_browser");
+  expect(stopped.systemInstructions).toContain("Shared Computer browser access is unavailable");
   expect(turn).not.toHaveBeenCalled();
-
-  expect(browser).toHaveBeenCalledWith(
-    ["open", "", url],
-    expect.any(AbortSignal),
-    false,
-    expect.any(Function),
-  );
+  expect(browser).not.toHaveBeenCalled();
+  expect((await teamDetail(rpc, team.id)).user_actions).toBeUndefined();
 
   available.mockReturnValue(true);
 
@@ -768,6 +802,73 @@ it("lets team members resume a repository lookup after sign-in", async () => {
     content: "Fix desktop reconnect",
   });
 });
+
+it.each(["permission revoked", "computer stopped", "computer still ready"] as const)(
+  "selects Shared Computer at Team reply admission when %s",
+  async (condition) => {
+    engine.db.saveSettings({
+      ...engine.db.settings(),
+      concurrency: 1,
+      allow_viber_communication: true,
+    });
+
+    const available = vi.spyOn(engine.computers, "available").mockReturnValue(false);
+    const files = join(engine.root, "shared-computer", "files");
+    await mkdir(files, { recursive: true });
+
+    const turn = vi
+      .spyOn(engine.computers, "withTurn")
+      .mockImplementation(async (_readOnly, _signal, run) => run({ files }));
+
+    const browser = vi.spyOn(engine.computers, "runBrowser");
+    const team = await saveTeam(rpc);
+    const first = "@Implementer hold the execution slot.";
+    provider.mode = "wait";
+
+    await sendTeamMessage(rpc, team.id, {
+      content: first,
+      mentions: [mention(first, "Implementer", implementer)],
+    });
+
+    const running = await waitForTeam(rpc, team.id, (detail) =>
+      responses(detail).some((message) => message.activity !== null),
+    );
+
+    available.mockReturnValue(true);
+
+    const second = "@Reviewer explain this.";
+
+    const queued = await sendTeamMessage(rpc, team.id, {
+      content: second,
+      mentions: [mention(second, "Reviewer", reviewer)],
+    });
+
+    expect(responses(queued).at(-1)?.status).toBe("queued");
+
+    if (condition === "permission revoked") {
+      await rpc.call("settings.save", {
+        ...engine.db.displaySettings(),
+        allow_viber_communication: false,
+      });
+    } else if (condition === "computer stopped") {
+      available.mockReturnValue(false);
+    }
+
+    provider.mode = "success";
+
+    await rpc.call("viber.team.cancel", {
+      team_id: team.id,
+      message_id: responses(running)[0].id,
+    });
+
+    const done = await waitForResponses(rpc, team.id, 2);
+    expect(responses(done).at(-1)?.status).toBe("completed");
+    const connected = condition === "computer still ready";
+    expect(provider.requests.at(-1)?.sharedComputer).toBe(connected);
+    expect(turn).toHaveBeenCalledTimes(connected ? 1 : 0);
+    expect(browser).not.toHaveBeenCalled();
+  },
+);
 
 it("rejects malformed, overlapping and out-of-range structured mentions", async () => {
   const team = await saveTeam(rpc, { name: "Validation Team" });

@@ -1,7 +1,8 @@
 import { DesktopSize } from "./contracts";
 
 export const sharedDirectory = "/home/viber/workspace";
-export const desktopVersion = "11";
+export const desktopVersion = "12";
+export const desktopBootGraceSeconds = 40;
 export const guestServiceCommand = "vibestar-service";
 export const guestCommandTimeoutMs = 120_000;
 export const desktopImageLabel = "dev.vibestar.desktop-image";
@@ -97,7 +98,8 @@ for attempt in {1..120}; do
       prepared=1
     fi
 
-    if kill -0 "$vnc" "$proxy" 2>/dev/null &&
+    if pgrep -x xfdesktop >/dev/null 2>&1 && kill -0 "$vnc" "$proxy" 2>/dev/null &&
+       (exec 3<>/dev/tcp/127.0.0.1/${vncPort}) &&
        (exec 3<>/dev/tcp/127.0.0.1/${websockifyPort}); then
       touch /tmp/vibestar-desktop-ready
       break

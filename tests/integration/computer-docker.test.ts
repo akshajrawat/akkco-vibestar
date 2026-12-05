@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createCipheriv, createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -24,6 +24,88 @@ const marker = "shared-docker-smoke-ready";
 const editedMarker = "updated-by-second-viber";
 const selection = { provider: "codex", model: "next-model", effort: "high" } as const;
 const profileIds = [testProfileIds.implementer, testProfileIds.reviewer];
+
+// The fixture speaks just enough RFB 3.8 to keep an authenticated viewer attached.
+const authenticateDesktop = (stream: WebSocket, password: string) =>
+  new Promise<void>((resolve, reject) => {
+    let buffered = Buffer.alloc(0);
+    let step = 0;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      stream.off("message", message);
+      stream.off("error", failed);
+      stream.off("close", closed);
+    };
+
+    const failed = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+
+    const closed = () => failed(new Error("Desktop closed before the viewer authenticated."));
+    const timer = setTimeout(() => failed(new Error("Desktop authentication timed out.")), 5000);
+
+    const message = (data: Buffer) => {
+      buffered = Buffer.concat([buffered, data]);
+      try {
+        while (true) {
+          const size = [12, 1, 16, 4, 24][step];
+          if (buffered.length < size) {
+            return;
+          }
+
+          if (step === 1 && buffered.length <= buffered[0]) {
+            return;
+          }
+
+          if (step === 4 && buffered.length < size + buffered.readUInt32BE(20)) {
+            return;
+          }
+
+          const frame = buffered.subarray(0, step === 1 ? 1 + buffered[0] : size);
+          buffered = buffered.subarray(frame.length);
+          switch (step++) {
+            case 0:
+              expect(frame.toString("ascii")).toMatch(/^RFB 003\.\d{3}\n$/);
+              stream.send(Buffer.from("RFB 003.008\n"));
+              break;
+            case 1:
+              expect(frame.subarray(1)).toContain(2);
+              stream.send(Buffer.from([2]));
+              break;
+            case 2: {
+              // RFB VNC authentication uses DES with the password bits reversed in each byte.
+              const key = Buffer.from(password.slice(0, 8), "ascii").map((byte) =>
+                Number.parseInt(byte.toString(2).padStart(8, "0").split("").reverse().join(""), 2),
+              );
+
+              const cipher = createCipheriv("des-ede3", Buffer.concat([key, key, key]), null);
+              cipher.setAutoPadding(false);
+              stream.send(Buffer.concat([cipher.update(frame), cipher.final()]));
+              break;
+            }
+
+            case 3:
+              expect(frame.readUInt32BE()).toBe(0);
+              stream.send(Buffer.from([1]));
+              break;
+            default:
+              expect(frame.readUInt16BE()).toBeGreaterThan(0);
+              cleanup();
+              resolve();
+              return;
+          }
+        }
+      } catch (reason) {
+        failed(reason instanceof Error ? reason : new Error(String(reason)));
+      }
+    };
+
+    stream.on("message", message);
+    stream.once("error", failed);
+    stream.once("close", closed);
+  });
 
 class ComputerFixtureProvider extends CodexProvider {
   detect = detectFixtureProvider;
@@ -313,28 +395,15 @@ it.skipIf(process.env.VIBESTAR_DOCKER_TEST !== "1")(
 
       const desktopStream = new WebSocket(session.url);
 
-      await new Promise<void>((resolve, reject) => {
-        desktopStream.once("open", () => resolve());
-        desktopStream.once("error", reject);
-      });
-
-      const protocol = await new Promise<Buffer>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error("The desktop did not send RFB data.")),
-          5000,
-        );
-
-        desktopStream.once("message", (data) => {
-          clearTimeout(timer);
-          resolve(Buffer.from(data as Buffer));
-        });
-      });
-
-      expect(protocol.toString("latin1")).toMatch(/^RFB 003\.\d{3}\n$/);
-      desktopStream.close();
-
-      // An agent can still drive the visible browser through xdotool while a person is connected.
-      await docker("exec", name, "xdotool", "getactivewindow", "getwindowname");
+      try {
+        await authenticateDesktop(desktopStream, session.password);
+        desktopStream.send(Buffer.from([5, 0, 0, 1, 0, 1]));
+        await send(sessions[0], "inspect the smoke page in Chromium");
+        expect(desktopStream.readyState).toBe(WebSocket.OPEN);
+      } finally {
+        desktopStream.terminate();
+        await call("computer.desktop.release", { controller_id });
+      }
 
       const browserState = () =>
         docker(
@@ -347,8 +416,6 @@ it.skipIf(process.env.VIBESTAR_DOCKER_TEST !== "1")(
 
       expect(await browserState()).toBe("open");
       await docker("exec", name, "xdotool", "key", "ctrl+shift+w");
-      await call("computer.desktop.release", { controller_id });
-
       await expect.poll(browserState).toBe("closed");
 
       await send(sessions[0], "open the smoke page in Chromium after closing it");
@@ -386,7 +453,7 @@ it.skipIf(process.env.VIBESTAR_DOCKER_TEST !== "1")(
 
       await docker("exec", name, "sh", "-c", "printf saved > /home/viber/chromium/smoke-profile");
 
-      expect(await call("computer.control", { action: "stop" })).toMatchObject({
+      expect(await engine.computers.control("stop")).toMatchObject({
         status: "stopped",
       });
 
@@ -422,7 +489,7 @@ it.skipIf(process.env.VIBESTAR_DOCKER_TEST !== "1")(
       await writeFile(sentinel, "kept");
       await send(sessions[1], "keep using the private project");
 
-      expect(await call("computer.control", { action: "stop" })).toMatchObject({
+      expect(await engine.computers.control("stop")).toMatchObject({
         status: "stopped",
         has_data: true,
       });

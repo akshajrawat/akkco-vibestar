@@ -176,7 +176,9 @@ flowchart LR
     Image -->|Yes| Cleanup
     Cleanup --> Verify{"Healthy guest boot and shared write probe?"}
     Verify -->|Yes| Desktop["XFCE desktop · Panel, Terminal, Files, Chromium on demand"]
-    Desktop --> View["noVNC live desktop in the Computer panel · Shared control, F6 returns focus"]
+    Desktop --> Reachable{"Viewer can reach the stream?"}
+    Reachable -->|No| ViewerError["Viewer reports connection failure · Windows checks WSL loopback forwarding"]
+    Reachable -->|Yes| View["noVNC live desktop in the Computer panel · Shared control, F6 returns focus"]
     View -->|Mouse and keyboard alongside Vibers| Desktop
     View --> Locks["Caps Lock and Num Lock follow the viewer keyboard"]
     View -->|Close viewer| Disconnect["Viewer connection closes · Viber runs and queue continue"]

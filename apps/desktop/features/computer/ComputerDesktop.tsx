@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Maximize2, Minimize2, Monitor, RotateCw } from "lucide-react";
 import RFB from "@novnc/novnc";
 import type { ComputerRpc } from "../../../core/computers/contracts";
@@ -11,13 +11,19 @@ type Scope = ComputerRpc["computer.desktop.connect"]["input"];
 
 const desktopHandshakeMs = 12000;
 
+const streamUnavailable = (message: string) =>
+  /Windows/.test(navigator.userAgent)
+    ? `${message} Check that WSL localhost forwarding is enabled (localhostForwarding=true in %UserProfile%\\.wslconfig), restart WSL, then reconnect.`
+    : message;
+
 export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean }) => {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const host = useRef<HTMLDivElement>(null);
-  const frame = useRef<HTMLDivElement>(null);
+  const focusButton = useRef<HTMLButtonElement>(null);
+  const focusHintId = useId();
   const client = useRef<RFB>(null);
   const controller = useRef<string>(undefined);
   const released = useRef<Promise<unknown>>(Promise.resolve());
@@ -33,7 +39,7 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
     let retry: ReturnType<typeof setTimeout>;
     let handshake: ReturnType<typeof setTimeout>;
 
-    const schedule = () => {
+    const schedule = (failedToAttach = false) => {
       if (!active || fatal) {
         return;
       }
@@ -41,7 +47,8 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
       clearTimeout(retry);
       if (retries >= 6) {
         setPhase("disconnected");
-        setError("The desktop stream is unavailable. Reconnect to retry.");
+        const message = "The desktop stream is unavailable. Reconnect to retry.";
+        setError(failedToAttach ? streamUnavailable(message) : message);
         return;
       }
 
@@ -80,6 +87,7 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
         viewer.clipViewport = false;
         viewer.focusOnClick = true;
         client.current = viewer;
+        let attached = false;
 
         handshake = setTimeout(() => {
           if (!active || client.current !== viewer) {
@@ -89,7 +97,7 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
           client.current = null;
           viewer.disconnect();
           setPhase("disconnected");
-          setError("The desktop connection timed out. Reconnect to retry.");
+          setError(streamUnavailable("The desktop connection timed out. Reconnect to retry."));
         }, desktopHandshakeMs);
 
         viewer.addEventListener("connect", () => {
@@ -98,6 +106,7 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
           }
 
           clearTimeout(handshake);
+          attached = true;
           retries = 0;
           setPhase("connected");
           setError("");
@@ -114,7 +123,7 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
 
           if (!fatal) {
             setError("The desktop stream disconnected. Reconnecting…");
-            schedule();
+            schedule(!attached);
           }
         });
 
@@ -172,7 +181,7 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
       event.preventDefault();
       event.stopPropagation();
       client.current?.blur();
-      frame.current?.focus();
+      focusButton.current?.focus();
     }
   };
 
@@ -184,8 +193,6 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
 
   return (
     <div
-      ref={frame}
-      tabIndex={-1}
       className={
         expanded
           ? "fixed inset-0 z-50 flex flex-col gap-2 bg-background p-3 outline-none"
@@ -198,7 +205,6 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
             ? "relative min-h-0 flex-1 overflow-hidden rounded-xl bg-black"
             : "relative aspect-[8/5] overflow-hidden rounded-xl bg-black"
         }
-        onKeyDownCapture={leave}
         onContextMenu={(event) => event.preventDefault()}
       >
         <div
@@ -206,6 +212,7 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
           className="absolute inset-0"
           aria-label="Live Shared Computer desktop"
           role="application"
+          onKeyDownCapture={leave}
         />
         {phase !== "connected" ? (
           <div className="absolute inset-0 grid place-content-center justify-items-center gap-2 bg-black/70 p-4 text-center text-ink-secondary">
@@ -237,6 +244,21 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
           </Button>
         )}
       </div>
+      {phase === "connected" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            ref={focusButton}
+            size="sm"
+            aria-describedby={focusHintId}
+            onClick={() => client.current?.focus()}
+          >
+            Focus desktop
+          </Button>
+          <span id={focusHintId} className="text-xs text-ink-secondary">
+            Press F6 to return to Vibestar.
+          </span>
+        </div>
+      )}
     </div>
   );
 };

@@ -10,10 +10,13 @@ import { redact } from "../execution/runtime/process";
 import { ComputerDocker, type ContainerInspection, type Daemon } from "./docker";
 import {
   computerImage,
+  desktopBootGraceSeconds,
   desktopImageLabel,
   desktopImageTag,
   desktopVersion,
   sharedDirectory,
+  vncPort,
+  websockifyPort,
 } from "./image";
 import { ComputerDesktop } from "./desktop";
 import { desktopSeccomp } from "./seccomp";
@@ -47,6 +50,9 @@ const imageBuildUpdates = [
     message: "Saving the desktop image…",
   },
 ];
+
+const browserIsAbsent =
+  "if pgrep -x chromium >/dev/null; then printf running; else case $? in 1) printf absent ;; *) exit 1 ;; esac; fi";
 
 const startBrowser =
   "curl -fsS --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1 || exec /usr/local/bin/vibestar-browser";
@@ -468,7 +474,9 @@ export class Computers {
             "--mount",
             `type=bind,source=${source},target=${sharedDirectory},bind-recursive=disabled`,
             "--health-cmd",
-            "test -f /tmp/vibestar-desktop-ready && test -s /home/viber/.vnc/password && xdpyinfo >/dev/null && pgrep -x xfwm4 >/dev/null && pgrep -x x11vnc >/dev/null && pgrep -f '[w]ebsockify' >/dev/null && bash -c 'exec 3<>/dev/tcp/127.0.0.1/6080'",
+            `test -f /tmp/vibestar-desktop-ready && test -s /home/viber/.vnc/password && xdpyinfo >/dev/null && pgrep -x xfwm4 >/dev/null && pgrep -x xfdesktop >/dev/null && pgrep -x x11vnc >/dev/null && pgrep -f '[w]ebsockify' >/dev/null && bash -c 'exec 3<>/dev/tcp/127.0.0.1/${vncPort} && exec 4<>/dev/tcp/127.0.0.1/${websockifyPort}'`,
+            "--health-start-period",
+            `${desktopBootGraceSeconds}s`,
             "--health-interval",
             "1s",
             "--health-timeout",
@@ -513,7 +521,8 @@ export class Computers {
     signal.throwIfAborted();
 
     this.reportStartup("Checking the desktop connection and shared files…", "verify");
-    for (let attempt = 0; attempt < 40; attempt++) {
+    const desktopDeadline = performance.now() + (desktopBootGraceSeconds + 10) * 1000;
+    while (performance.now() < desktopDeadline) {
       const current = await this.inspect(socket);
       const state = current?.State;
       if (current?.Id !== container.Id || !state?.Running || state.Health?.Status === "unhealthy") {
@@ -878,6 +887,17 @@ export class Computers {
         });
 
         assertAvailable();
+      } else if (closing) {
+        const browser = await this.docker.command(
+          target.socket,
+          guestExec(target, ["sh", "-c", browserIsAbsent]),
+          { signal, timeoutMs: 5000, beforeSpawn: assertAvailable },
+        );
+
+        assertAvailable();
+        if (browser === "absent") {
+          return "";
+        }
       }
 
       return this.docker.command(

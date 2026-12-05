@@ -118,6 +118,7 @@ export class TeamExecution {
 
     // Commit membership first so cleanup can never strip the files of an active member.
     const team = this.store.save(input);
+    this.engine.viberSessions.userActions.reconcile();
     if (!this.store.removals(input.id).length) {
       return team;
     }
@@ -152,18 +153,11 @@ export class TeamExecution {
     const { computers } = this.engine;
     const userActions = this.engine.viberSessions.userActions;
 
-    // Members use Shared Computer whenever Vibers may and it is running; turns take it one at a time.
-    const sharedComputer: ExecutionResource | undefined =
-      this.engine.db.settings().allow_viber_communication && computers.available()
-        ? {
-            id: "shared-computer",
-            ready: () =>
-              this.engine.db.settings().allow_viber_communication &&
-              !computers.busy() &&
-              !userActions.hasActive(),
-            reserve: computers.reserve,
-          }
-        : undefined;
+    const sharedComputer: ExecutionResource = {
+      id: "shared-computer",
+      ready: () => !computers.busy() && !userActions.hasActive(),
+      reserve: computers.reserve,
+    };
 
     const release = this.scheduling.trackActivity(
       {
@@ -183,19 +177,12 @@ export class TeamExecution {
         `team:${teamId}:${reply.profileId}`,
         `${reply.name} in a team`,
         signal,
-        async (runSignal) => {
+        async (runSignal, useComputer) => {
           release();
           this.store.start(teamId, reply.id);
           this.engine.changed(teamId);
           try {
-            await this.execute(
-              teamId,
-              sourceId,
-              reply.id,
-              reply.profileId,
-              runSignal,
-              Boolean(sharedComputer),
-            );
+            await this.execute(teamId, sourceId, reply.id, reply.profileId, runSignal, useComputer);
           } catch (reason) {
             this.store.finish(
               teamId,
@@ -208,7 +195,10 @@ export class TeamExecution {
             this.engine.changed(teamId);
           }
         },
-        sharedComputer,
+        () =>
+          this.engine.db.settings().allow_viber_communication && computers.available()
+            ? sharedComputer
+            : undefined,
       )
       .catch((reason: unknown) => {
         this.store.finish(
@@ -308,9 +298,7 @@ export class TeamExecution {
     };
 
     const run = async (sharedComputer?: { files: string; socket?: string }) => {
-      const browser = this.engine.db.settings().allow_viber_communication
-        ? this.engine.viberSessions.browser(Boolean(sharedComputer))
-        : undefined;
+      const browser = sharedComputer ? this.engine.viberSessions.browser(true) : undefined;
 
       const evidence = scheduleEvidenceTools(this.engine, workspace);
       const sessions = this.engine.viberSessions.store;
@@ -397,7 +385,7 @@ export class TeamExecution {
             "Use read_conversation_history for earlier messages in this team. Use trigger to save requested reminders and recurring work in this team.",
             browser
               ? "Use computer_browser for web lookups in Shared Computer."
-              : "Shared Computer browser access is unavailable for this turn. If it is needed and no other authorized tool can perform the lookup, tell the user and ask them to check Shared Computer.",
+              : "Shared Computer browser access is unavailable for this turn. Answer without Shared Computer when possible. If the task requires it, tell the user and ask them to reconnect it.",
           ].join("\n\n"),
           conversation: { threadId: thread?.thread_id },
           sharedComputer,
@@ -445,14 +433,42 @@ export class TeamExecution {
       }
     };
 
-    const output = useComputer
-      ? await this.engine.computers.withTurn(
+    const runTurn = async () => {
+      const { computers } = this.engine;
+      const allowed = () => this.engine.db.settings().allow_viber_communication;
+      if (!useComputer || !allowed() || !computers.available()) {
+        return run();
+      }
+
+      let started = false;
+      try {
+        return await computers.withTurn(
           execution.access === "read-only",
           signal,
-          run,
-          () => this.engine.db.settings().allow_viber_communication && !userActions.active(),
-        )
-      : await run();
+          (mount) => {
+            started = true;
+            return run(mount);
+          },
+          () => allowed() && !userActions.active(),
+        );
+      } catch (error) {
+        // Never retry a provider turn that may already have changed the workspace.
+        if (
+          !started &&
+          !signal.aborted &&
+          error instanceof AdeError &&
+          (error.kind === "computer_stopped" ||
+            error.kind === "docker_offline" ||
+            (error.kind === "busy" && !allowed()))
+        ) {
+          return run();
+        }
+
+        throw error;
+      }
+    };
+
+    const output = await runTurn();
 
     const assignments = this.store.finish(teamId, messageId, "completed", {
       ...ConversationOutputSchema.parse(output),

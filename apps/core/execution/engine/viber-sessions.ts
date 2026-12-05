@@ -247,7 +247,17 @@ export class ViberSessions {
       async (runSignal) => {
         const selection = scheduleSelection();
         const profile = new ViberStore(this.host.db).profile(profileId);
-        const teamWorkspace = team && teamId ? team.workspace(teamId, profileId) : undefined;
+
+        const teamWorkspace =
+          team && teamId
+            ? await prepareManagedWorkspace(this.host.root, team.workspace(teamId, profileId))
+            : undefined;
+
+        if (team && teamId && teamWorkspace) {
+          team.saveWorkspace(teamId, profileId, teamWorkspace);
+        }
+
+        runSignal.throwIfAborted();
 
         const workspace = teamWorkspace
           ? await this.host.git.assertOwnedTask(teamWorkspace)

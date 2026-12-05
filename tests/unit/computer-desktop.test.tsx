@@ -94,7 +94,7 @@ it("streams an interactive desktop and releases only its connection on close", a
   expect(screen.queryByRole("button", { name: /take control|release control/i })).toBeNull();
   expect(screen.queryByText(/viewing only/i)).toBeNull();
   expect(screen.queryByRole("button", { name: "Desktop clipboard" })).toBeNull();
-  expect(screen.queryByText(/Press F6/)).toBeNull();
+  expect(screen.getByText(/Press F6/)).toBeTruthy();
 
   unmount();
   expect(viewer.disconnect).toHaveBeenCalled();
@@ -190,7 +190,7 @@ it("stops reconnecting when the desktop rejects authentication", async () => {
   expect(screen.getByRole("alert").textContent).toContain("rejected the connection");
 });
 
-it("returns keyboard focus to Vibestar on F6", async () => {
+it.each([true, false])("offers keyboard entry and F6 exit (expandable: %s)", async (expandable) => {
   const rpc = vi.fn(async (method: string) =>
     method === "computer.desktop.connect"
       ? { url: "ws://127.0.0.1:4000/token", password: "secret" }
@@ -198,17 +198,21 @@ it("returns keyboard focus to Vibestar on F6", async () => {
   );
 
   install(rpc);
-  render(<ComputerDesktop />);
+  render(<ComputerDesktop expandable={expandable} />);
   await waitFor(() => expect(viewers()).toHaveLength(1));
+  expect(screen.queryByRole("button", { name: "Focus desktop" })).toBeNull();
 
   act(() => {
     viewers()[0].dispatchEvent(new CustomEvent("connect"));
   });
 
-  fireEvent.keyDown(screen.getByRole("application"), { key: "F6" });
+  const focus = screen.getByRole("button", { name: "Focus desktop" });
+  fireEvent.click(focus);
+  expect(viewers()[0].focus).toHaveBeenCalledOnce();
 
-  expect(viewers()[0].blur).toHaveBeenCalled();
-  expect(viewers()[0].viewOnly).toBe(false);
+  fireEvent.keyDown(screen.getByRole("application"), { key: "F6" });
+  expect(viewers()[0].blur).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(focus);
 });
 
 it("shows the connection error and reconnects on demand", async () => {
@@ -237,61 +241,70 @@ it("shows the connection error and reconnects on demand", async () => {
   await waitFor(() => expect(viewers()).toHaveLength(1));
 });
 
-it("times out a stalled noVNC handshake after 12s and offers manual retry", async () => {
-  vi.useFakeTimers();
+it.each([
+  ["Linux", false],
+  ["Windows", true],
+])(
+  "explains a stalled noVNC handshake and offers manual retry on %s",
+  async (platform, expectWslGuidance) => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(platform);
+    vi.useFakeTimers();
 
-  try {
-    let connects = 0;
+    try {
+      let connects = 0;
 
-    const rpc = vi.fn(async (method: string) => {
-      if (method === "computer.desktop.connect") {
-        connects++;
-        return { url: `ws://127.0.0.1:400${connects}/token`, password: "secret" };
-      }
+      const rpc = vi.fn(async (method: string) => {
+        if (method === "computer.desktop.connect") {
+          connects++;
+          return { url: `ws://127.0.0.1:400${connects}/token`, password: "secret" };
+        }
 
-      return null;
-    });
+        return null;
+      });
 
-    install(rpc);
-    render(<ComputerDesktop />);
+      install(rpc);
+      render(<ComputerDesktop />);
 
-    await act(async () => {});
-    expect(viewers()).toHaveLength(1);
-    expect(screen.getByRole("status").textContent).toContain("Connecting desktop…");
+      await act(async () => {});
+      expect(viewers()).toHaveLength(1);
+      expect(screen.getByRole("status").textContent).toContain("Connecting desktop…");
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(11_999);
-    });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_999);
+      });
 
-    expect(viewers()[0].disconnect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Reconnect desktop" })).toBeNull();
+      expect(viewers()[0].disconnect).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Reconnect desktop" })).toBeNull();
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
 
-    expect(viewers()[0].disconnect).toHaveBeenCalledOnce();
-    expect(screen.getByRole("alert").textContent).toContain("timed out");
+      expect(viewers()[0].disconnect).toHaveBeenCalledOnce();
+      const failure = screen.getByRole("alert").textContent;
+      expect(failure).toContain("timed out");
+      expect(failure?.includes("WSL localhost forwarding")).toBe(expectWslGuidance);
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Reconnect desktop" }));
-    });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Reconnect desktop" }));
+      });
 
-    await act(async () => {});
+      await act(async () => {});
 
-    expect(viewers()).toHaveLength(2);
-    expect(connects).toBe(2);
+      expect(viewers()).toHaveLength(2);
+      expect(connects).toBe(2);
 
-    act(() => {
-      viewers()[1].dispatchEvent(new CustomEvent("connect"));
-    });
+      act(() => {
+        viewers()[1].dispatchEvent(new CustomEvent("connect"));
+      });
 
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Reconnect desktop" })).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Reconnect desktop" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("reconnects after an unexpected clean stream disconnect", async () => {
   vi.useFakeTimers();

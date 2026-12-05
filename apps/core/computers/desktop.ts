@@ -27,6 +27,7 @@ const reconnectGraceMs = 15000;
 const streamStartupMs = 10000;
 const passwordPattern = /^[A-Za-z0-9]{16,32}$/;
 const maxMessageBytes = 2 * 1024 * 1024;
+const maxBufferedBytes = 4 * 1024 * 1024;
 
 export class ComputerDesktop {
   private session?: Session;
@@ -247,11 +248,13 @@ export class ComputerDesktop {
       }
     };
 
-    const startup = setTimeout(() => {
+    const terminate = () => {
       client.terminate();
       upstream.terminate();
       child.kill("SIGKILL");
-    }, streamStartupMs);
+    };
+
+    const startup = setTimeout(terminate, streamStartupMs);
 
     startup.unref();
 
@@ -269,7 +272,7 @@ export class ComputerDesktop {
       }
 
       if (client.readyState === WebSocket.OPEN) {
-        if (client.bufferedAmount >= 4 * 1024 * 1024) {
+        if (client.bufferedAmount + size(data) > maxBufferedBytes) {
           // RFB is a byte stream; dropping a frame would desynchronize it.
           client.close(1013, "Desktop stream is too slow");
         } else {
@@ -288,10 +291,17 @@ export class ComputerDesktop {
 
     client.on("message", (data, binary) => {
       if (upstream.readyState === WebSocket.OPEN && open) {
+        if (upstream.bufferedAmount + size(data) > maxBufferedBytes) {
+          terminate();
+          return;
+        }
+
         upstream.send(data, { binary });
       } else if (queued.length < 64 && pending + size(data) <= 256 * 1024) {
         pending += size(data);
         queued.push({ data, binary });
+      } else {
+        terminate();
       }
     });
 

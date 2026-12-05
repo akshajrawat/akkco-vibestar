@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { defaultSettings } from "../../apps/core/domain";
 import { continueLabel } from "../../apps/core/vibers/contracts";
@@ -80,6 +80,45 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
   localStorage.clear();
+});
+
+it("closes browser sign-in when the turn resumes even if reloading the chat fails", async () => {
+  let resumed = false;
+  const action = { id: crypto.randomUUID(), hostname: "github.com" };
+
+  rpc.mockImplementation(async (method: string) => {
+    switch (method) {
+      case "viber.session.detail":
+        if (resumed) {
+          throw new Error("Could not refresh the conversation.");
+        }
+
+        return { ...stored, user_actions: [action] };
+      case "viber.userAction.resolve":
+        resumed = true;
+        return null;
+      default:
+        return null;
+    }
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  const signIn = await screen.findByRole("dialog", { name: "Sign in to github.com" });
+
+  fireEvent.click(within(signIn).getByRole("button", { name: "Continue" }));
+
+  expect(await screen.findByText("Could not refresh the conversation.")).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "Sign in to github.com" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+
+  expect(rpc).toHaveBeenCalledWith("viber.userAction.resolve", {
+    session_id: sessionId,
+    profile_id: viberProfile.id,
+    action_id: action.id,
+    dismiss: false,
+  });
 });
 
 it("allows a local context reset when the saved provider model is unavailable", async () => {

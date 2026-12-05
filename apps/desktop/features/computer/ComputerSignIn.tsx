@@ -9,15 +9,18 @@ export const ComputerSignIn = ({
   action,
   activate,
   resolve,
+  refresh,
   closeComputerPanel,
 }: {
   action: UserAction;
   activate: () => Promise<unknown>;
   resolve: (dismiss: boolean) => Promise<unknown>;
+  refresh: () => void;
   closeComputerPanel?: () => void;
 }) => {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [resolved, setResolved] = useState(false);
   const [error, setError] = useState("");
 
   const run = async (operation: () => Promise<unknown>) => {
@@ -32,6 +35,13 @@ export const ComputerSignIn = ({
     }
   };
 
+  const finish = async (dismiss: boolean) => {
+    await resolve(dismiss);
+    setOpen(false);
+    setResolved(true);
+    refresh();
+  };
+
   const label = `Sign in to ${action.hostname}`;
 
   const close = () => {
@@ -40,6 +50,10 @@ export const ComputerSignIn = ({
       setError("");
     }
   };
+
+  if (resolved) {
+    return null;
+  }
 
   return (
     <div className="my-3 rounded-lg bg-surface-hover p-3 text-sm">
@@ -65,7 +79,7 @@ export const ComputerSignIn = ({
           size="sm"
           variant="ghost"
           disabled={busy}
-          onClick={() => void run(() => resolve(true))}
+          onClick={() => void run(() => finish(true))}
         >
           Dismiss
         </Button>
@@ -83,17 +97,8 @@ export const ComputerSignIn = ({
             <Button size="sm" variant="ghost" onClick={close} disabled={busy}>
               Close
             </Button>
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await resolve(false);
-                  setOpen(false);
-                })
-              }
-            >
-              Continue after sign-in
+            <Button size="sm" disabled={busy} onClick={() => void run(() => finish(false))}>
+              Continue
             </Button>
           </div>
         </WorkspaceOverlay>

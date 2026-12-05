@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Circle, LoaderCircle, Play, RotateCw, Square } from "lucide-react";
+import { Check, Circle, LoaderCircle, Play, RotateCw } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { computerSetupSteps, type ComputerStatus } from "../../../core/computers/contracts";
 import { errorMessage } from "../../lib/api";
@@ -38,20 +38,20 @@ export const ComputerPanel = ({
 }: {
   supported: boolean;
   status?: ComputerStatus;
-  control?: (action: "start" | "stop" | "restart") => Promise<void>;
+  control?: (action: "start" | "restart") => Promise<void>;
   reset?: () => Promise<void>;
   profileId?: string;
   teamId?: string;
   revision?: number;
 }) => {
   const [confirming, setConfirming] = useState(false);
-  const [changing, setChanging] = useState<"start" | "stop" | "restart">();
+  const [changing, setChanging] = useState<"start" | "restart">();
   const [actionError, setActionError] = useState("");
   const state = supported ? (status?.status ?? "starting") : "error";
   const label = labels[state];
   const setupStep = status?.setup_step ? computerSetupSteps.indexOf(status.setup_step) : -1;
 
-  const change = async (action: "start" | "stop" | "restart") => {
+  const change = async (action: "start" | "restart") => {
     if (!control || changing) {
       return;
     }
@@ -97,16 +97,6 @@ export const ComputerPanel = ({
               <Play size={13} /> Start
             </Button>
           ) : null}
-          {state === "ready" ? (
-            <Button
-              size="sm"
-              busy={changing === "stop"}
-              disabled={Boolean(changing)}
-              onClick={() => void change("stop")}
-            >
-              <Square size={13} /> Stop
-            </Button>
-          ) : null}
           {state === "ready" || state === "error" ? (
             <Button
               size="sm"
@@ -126,7 +116,7 @@ export const ComputerPanel = ({
         </p>
       ) : null}
 
-      {state === "ready" && changing !== "stop" && changing !== "restart" ? (
+      {state === "ready" && changing !== "restart" ? (
         <ComputerDesktop />
       ) : state === "error" && status?.reset_pending && reset ? (
         <div className="rounded-xl border border-border-default p-4 text-sm">

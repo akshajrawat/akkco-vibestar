@@ -155,7 +155,7 @@ it("opens the Shared Computer browser from the team's sign-in card and resumes t
     action_id: action.id,
   });
 
-  fireEvent.click(within(signIn).getByRole("button", { name: "Continue after sign-in" }));
+  fireEvent.click(within(signIn).getByRole("button", { name: "Continue" }));
 
   expect(rpc).toHaveBeenCalledWith("viber.team.userAction.resolve", {
     team_id: teamId,
@@ -166,6 +166,44 @@ it("opens the Shared Computer browser from the team's sign-in card and resumes t
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Sign in to github.com" })).toBeNull(),
   );
+});
+
+it("keeps sign-in open when resolution fails, but closes when only the chat refresh fails", async () => {
+  const action = {
+    id: "sign-in",
+    hostname: "github.com",
+    created_at: "2026-01-02T10:01:00.000Z",
+  };
+
+  let resolutionAttempts = 0;
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.team.get") {
+      if (resolutionAttempts === 2) {
+        throw new Error("Could not refresh the team chat.");
+      }
+
+      return { ...detail, user_actions: [action] };
+    }
+
+    if (method === "viber.team.userAction.resolve" && ++resolutionAttempts === 1) {
+      throw new Error("Could not continue sign-in.");
+    }
+
+    return null;
+  });
+
+  renderChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  const signIn = await screen.findByRole("dialog", { name: "Sign in to github.com" });
+
+  fireEvent.click(within(signIn).getByRole("button", { name: "Continue" }));
+  expect(await within(signIn).findByText("Could not continue sign-in.")).toBeTruthy();
+
+  fireEvent.click(within(signIn).getByRole("button", { name: "Continue" }));
+  expect(await screen.findByText("Could not refresh the team chat.")).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "Sign in to github.com" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
 });
 
 it("hides the reply quote when the reply sits directly under its message", async () => {

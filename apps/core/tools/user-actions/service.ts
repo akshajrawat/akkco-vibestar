@@ -400,6 +400,7 @@ export class UserActions {
           }
 
           this.reconcile();
+          this.wakeQueue();
           this.changed();
         }
       }

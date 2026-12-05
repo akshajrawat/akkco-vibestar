@@ -7,7 +7,7 @@ export const sharedCommandUrl = "http://computer/exec";
 export const DesktopSize = { width: 1280, height: 800 } as const;
 
 export const ComputerActionSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.enum(["start", "stop", "restart"]) }).strict(),
+  z.object({ action: z.enum(["start", "restart"]) }).strict(),
   z.object({ action: z.literal("reset"), confirmed: z.literal(true) }).strict(),
 ]);
 

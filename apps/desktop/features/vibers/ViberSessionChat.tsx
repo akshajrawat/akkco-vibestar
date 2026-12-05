@@ -478,8 +478,9 @@ const SessionChat = ({
                   action={action}
                   closeComputerPanel={closeComputerPanel}
                   activate={() => rpc("viber.userAction.takeControl", scope)}
-                  resolve={(dismiss) =>
-                    rpc("viber.userAction.resolve", { ...scope, dismiss }).then(refresh)
+                  resolve={(dismiss) => rpc("viber.userAction.resolve", { ...scope, dismiss })}
+                  refresh={() =>
+                    void refresh().catch((reason) => setError({ message: errorMessage(reason) }))
                   }
                 />
               );

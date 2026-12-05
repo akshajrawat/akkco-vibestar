@@ -78,6 +78,10 @@ it("starts Chromium for the first browser open after a cold boot but never to cl
     const command = args.slice(args.indexOf("verified") + 1);
     guest.push(command);
     if (command[0] === "sh") {
+      if (command.at(-1)?.includes("pgrep -x chromium")) {
+        return browserRunning ? "running" : "absent";
+      }
+
       expect(command.at(-1)).toContain("/usr/local/bin/vibestar-browser");
       expect(command.at(-1)).not.toContain("example.org");
       browserRunning = true;
@@ -92,8 +96,8 @@ it("starts Chromium for the first browser open after a cold boot but never to cl
   });
 
   const signal = new AbortController().signal;
-  await engine.computers.runBrowser(["close", "tab", ""], signal, true).catch(() => undefined);
-  expect(guest.map(([command]) => command)).toEqual(["/usr/local/bin/node"]);
+  await expect(engine.computers.runBrowser(["close", "tab", ""], signal, true)).resolves.toBe("");
+  expect(guest.map(([command]) => command)).toEqual(["sh"]);
   expect(browserRunning).toBe(false);
 
   await expect(
@@ -228,6 +232,7 @@ it("checks daemon ownership before any automatic launch", async () => {
 
 it("requires an explicit confirmation and rejects caller-supplied profiles, mounts and daemons", () => {
   expect(() => ComputerActionSchema.parse({ action: "reset" })).toThrow();
+  expect(() => ComputerActionSchema.parse({ action: "stop" })).toThrow();
   expect(() => ComputerActionSchema.parse({ action: "start", profile_id: "old" })).toThrow();
   expect(() => ComputerActionSchema.parse({ action: "start", socket: "/elsewhere" })).toThrow();
 
@@ -691,27 +696,30 @@ it("shares one authenticated interactive desktop stream with a running Viber tur
   const releaseTurn = engine.computers.reserve();
   const wake = vi.spyOn(engine, "startWaiting");
 
-  const session = await desktop.connect("first");
-  expect(session.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/);
-  expect(session.password).toBe("A".repeat(20));
+  try {
+    const session = await desktop.connect("first");
+    expect(session.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/);
+    expect(session.password).toBe("A".repeat(20));
 
-  await expect(desktop.connect("first")).resolves.toEqual(session);
-  await expect(desktop.connect("second")).rejects.toThrow("Another window");
+    await expect(desktop.connect("first")).resolves.toEqual(session);
+    await expect(desktop.connect("second")).rejects.toThrow("Another window");
 
-  await desktop.close("first");
+    await desktop.close("first");
 
-  // Closing the viewer only drops its connection; the turn and the queue are untouched.
-  expect(engine.computers.busy()).toBe(true);
-  expect(() => engine.computers.reserve()).toThrow("in use by another execution");
-  expect(wake).not.toHaveBeenCalled();
-  expect(command).toHaveBeenCalledOnce();
+    // Closing the viewer only drops its connection; the turn and the queue are untouched.
+    expect(engine.computers.busy()).toBe(true);
+    expect(() => engine.computers.reserve()).toThrow("in use by another execution");
+    expect(wake).not.toHaveBeenCalled();
+    expect(command).toHaveBeenCalledOnce();
 
-  await expect(desktop.connect("second")).resolves.toMatchObject({
-    password: "A".repeat(20),
-  });
+    await expect(desktop.connect("second")).resolves.toMatchObject({
+      password: "A".repeat(20),
+    });
+  } finally {
+    await desktop.close();
+    releaseTurn();
+  }
 
-  await desktop.close();
-  releaseTurn();
   expect(engine.computers.busy()).toBe(false);
 });
 
@@ -719,13 +727,19 @@ it("cancels a desktop connection released before it finishes", async () => {
   const target = { ...daemon, id: "desktop", startedAt: "boot", bootToken: "verified" };
   const docker = new ComputerDocker(engine.root);
   let resolvePassword!: (value: string) => void;
+  let markStarted!: () => void;
 
   const password = new Promise<string>((resolve) => {
     resolvePassword = resolve;
   });
 
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+
   vi.spyOn(docker, "command").mockImplementation(async (_socket, args) => {
     if (args.includes(vncPasswordFile)) {
+      markStarted();
       return password;
     }
 
@@ -735,16 +749,20 @@ it("cancels a desktop connection released before it finishes", async () => {
   const desktop = new ComputerDesktop(docker, async () => target);
 
   const connecting = desktop.connect("first");
-  await desktop.close("first");
-  resolvePassword("A".repeat(20));
+  const result = expect(connecting).rejects.toThrow("Reconnect");
+  try {
+    await started;
+    await desktop.close("first");
+    resolvePassword("A".repeat(20));
+    await result;
 
-  await expect(connecting).rejects.toThrow("Reconnect");
-
-  await expect(desktop.connect("second")).resolves.toMatchObject({
-    password: "A".repeat(20),
-  });
-
-  await desktop.close();
+    await expect(desktop.connect("second")).resolves.toMatchObject({
+      password: "A".repeat(20),
+    });
+  } finally {
+    resolvePassword("A".repeat(20));
+    await desktop.close();
+  }
 });
 
 it("leaves the original unclaimed-slot timer active across repeated desktop connect calls", async () => {
