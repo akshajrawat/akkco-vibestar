@@ -722,7 +722,7 @@ export class Database {
       );
 
       this.run(
-        "UPDATE viber_messages SET status='interrupted',error='Execution core stopped; send a new message to retry' WHERE status='pending'",
+        "UPDATE viber_messages SET status='interrupted',error='Execution core stopped before the turn finished.' WHERE status='pending'",
       );
 
       this.run(

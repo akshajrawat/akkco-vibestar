@@ -20,7 +20,6 @@ import { createFixtureEngine, fixtureRepository, detectFixtureProvider } from ".
 it.each(["codex", "antigravity"] as const)(
   "%s runs its native tool loop, recovers explicitly, and hands off across a restart",
   async (providerName) => {
-    const processWait = { timeout: 10_000 };
     const directory = await mkdtemp(join(tmpdir(), "vibestar-native-session-"));
     const snapshotKey = viberSnapshotKeyPath(join(directory, "data", "state", VIBESTAR_DB_NAME));
     const codexState = join(homedir(), ".codex");
@@ -37,14 +36,16 @@ it.each(["codex", "antigravity"] as const)(
       | "wait-before-init"
       | "resume-rejected"
       | "resume-missing"
+      | "resume-corrupt"
       | "startup-error" = "success";
+    let advanceForFallback: (() => void) | undefined;
     let supportsAcp = false;
     let sourcePath = "";
     let otherWorkspace = "";
     let handoffThreadId: string | undefined;
     let foreignCodexThreadId: string | undefined;
     const foreignThreadWrites: unknown[] = [];
-    let answerText = "Native agent verified the edit.";
+    const answerText = "Native agent verified the edit.";
     const events: string[] = [];
 
     const providers = (_stage: number, name: ProviderId = providerName as ProviderId) => {
@@ -62,6 +63,10 @@ it.each(["codex", "antigravity"] as const)(
         },
         invocation: (request: AgentRunRequest) => {
           requests.push(request);
+          if (!request.conversation?.threadId) {
+            advanceForFallback?.();
+          }
+
           const invocation = adapter.invocation(request);
 
           const nativeId =
@@ -85,8 +90,13 @@ it.each(["codex", "antigravity"] as const)(
                   : request.prompt,
               )}) throw Error('Wrong native prompt');
               if (mode === 'wait') {
-                if (${JSON.stringify(name)} === 'codex') emit({ method:'item/completed', params:{item:{id:'progress',type:'agentMessage',text:'Working'}} });
-                else emit({event:'step_update',step_update:{step_index:1,step_type:'agent_response',state:'DONE',text:'Working'}});
+                if (${JSON.stringify(name)} === 'codex') {
+                  emit({method:'item/reasoning/summaryTextDelta',params:{itemId:'thought',delta:'REASONING_SENTINEL'}});
+                  emit({method:'item/agentMessage/delta',params:{itemId:'partial',delta:'Partial reply before stop'}});
+                } else {
+                  emit({event:'step_update',step_update:{step_type:'agent_response',step_index:4,text:'Partial reply before stop'}});
+                  emit({event:'step_update',step_update:{step_type:'thinking',step_index:5,thinking:'REASONING_SENTINEL'}});
+                }
                 setInterval(() => {}, 1000);
                 return;
               }
@@ -134,24 +144,19 @@ it.each(["codex", "antigravity"] as const)(
             if (mode === 'wait-before-init') {
               setInterval(() => {}, 1000);
             } else if (${JSON.stringify(name)} === 'codex') {
-              const expected = ${JSON.stringify(request.preload?.context)};
-              const preloadOnly = ${JSON.stringify(!!request.preload?.only)};
               let confirmed = false;
-              let missing = false;
-              let injected = false;
-              const checkContext = () => {
-                if (!confirmed || (!!expected !== injected)) throw Error('Expected reference context before dispatch or preload exit');
-              };
-              require('node:readline').createInterface({input:process.stdin}).on('close', () => {
-                if (preloadOnly && !missing) checkContext();
-              }).on('line', line => {
+              require('node:readline').createInterface({input:process.stdin}).on('line', line => {
                 const r=JSON.parse(line);
                 if(r.method==='initialize') emit({id:r.id,result:{}});
                 if(r.method==='thread/start' || r.method==='thread/resume') {
                   if (r.method !== (resumeId ? 'thread/resume' : 'thread/start') || r.params.threadId !== resumeId) throw Error('Wrong native thread request');
+                  if (r.params.developerInstructions !== ${JSON.stringify(request.systemInstructions)}) throw Error('Wrong native developer instructions');
                   if(mode === 'invalid' || (mode === 'resume-rejected' && resumeId)) {
-                    missing = !!resumeId;
-                    emit({id:r.id,error:{message:'no rollout found for thread id ' + resumeId}});
+                    emit({id:r.id,error:{message:mode === 'invalid' ? 'Invalid model request' : 'no rollout found for thread id ' + resumeId}});
+                    return;
+                  }
+                  if(mode === 'resume-corrupt' && resumeId) {
+                    emit({id:r.id,error:{message:'Failed to parse rollout: invalid JSON'}});
                     return;
                   }
                   if(mode === 'startup-error') {
@@ -161,18 +166,13 @@ it.each(["codex", "antigravity"] as const)(
                   confirmed = true;
                   emit({id:r.id,result:{thread:{id:nativeId}}});
                 }
-                if (r.method === 'thread/inject_items') {
-                  const [item] = r.params.items;
-                  if (!confirmed || !expected || injected || r.params.threadId !== nativeId ||
-                    r.params.items.length !== 1 || item.type !== 'message' || item.role !== 'assistant' ||
-                    item.content.length !== 1 || item.content[0].type !== 'output_text' ||
-                    item.content[0].text !== expected) throw Error('Wrong reference context');
-                  injected = true;
-                  emit({id:r.id,result:{}});
+                if(r.method==='turn/interrupt') {
+                  if (r.params.threadId !== nativeId || r.params.turnId !== 'turn') throw Error('Wrong interrupted turn');
+                  emit({method:'turn/completed',params:{threadId:nativeId,turn:{id:'turn',status:'interrupted'}}});
+                  process.exit(0);
                 }
                 if(r.method==='turn/start') {
-                  if (preloadOnly) throw Error('Preload dispatched a turn');
-                  checkContext();
+                  if (!confirmed) throw Error('Prompt sent before the thread was confirmed');
                   if (r.params.model !== model || r.params.threadId !== nativeId) throw Error('Wrong turn model or thread');
                   emit({id:r.id,result:{turn:{id:'turn'}}});
                   toolLoop(r.params.input[0].text);
@@ -186,6 +186,10 @@ it.each(["codex", "antigravity"] as const)(
               if (args[args.indexOf('--model') + 1] !== model) throw Error('Wrong turn model');
               if(mode === 'invalid') { console.error('Native thread not found'); process.exit(1); }
               if(mode === 'startup-error') { console.error('Backend unavailable'); process.exit(1); }
+              if(mode === 'resume-corrupt' && resumeId) {
+                console.error('error: Failed to read saved conversation: corrupted data');
+                process.exit(1);
+              }
               if(mode === 'resume-missing' && resumeId) {
                 console.error('error: conversation ' + JSON.stringify(resumeId) + ' not found');
                 process.exit(1);
@@ -214,7 +218,7 @@ it.each(["codex", "antigravity"] as const)(
                   typeof message === "object" &&
                   message !== null &&
                   "method" in message &&
-                  (message.method === "turn/start" || message.method === "thread/inject_items")
+                  message.method === "turn/start"
                 ) {
                   foreignThreadWrites.push(message);
                 }
@@ -284,11 +288,11 @@ it.each(["codex", "antigravity"] as const)(
                 .detail(target.id, target.profile_id)
                 .messages.filter((message) => message.role === "user")
                 .at(-1),
-            processWait,
+            { timeout: 10000 },
           )
           .toMatchObject({ status });
 
-        await expect.poll(() => engine.isActive(`viber:${target.id}`), processWait).toBe(false);
+        await expect.poll(() => engine.isActive(`viber:${target.id}`)).toBe(false);
         return engine.viberSessions.store.session(target.id, target.profile_id);
       };
 
@@ -344,7 +348,12 @@ it.each(["codex", "antigravity"] as const)(
       expect(requests).toHaveLength(1);
       await send({ content: "Continue with one new instruction" });
       await settled();
-      expect(requests[1].conversation).toEqual({ threadId: first.thread?.thread_id });
+
+      expect(requests[1].conversation).toEqual({
+        threadId: first.thread?.thread_id,
+        confirmResume: true,
+      });
+
       expect(requests[1].prompt).toBe("Continue with one new instruction");
       expect(requests[1].cwd).toBe(workspace.worktree_path);
 
@@ -410,7 +419,7 @@ it.each(["codex", "antigravity"] as const)(
       const changed = await settled();
 
       expect(requests[3]).toMatchObject({
-        conversation: { threadId: first.thread?.thread_id },
+        conversation: { threadId: first.thread?.thread_id, confirmResume: true },
         config: { model: "other-model", effort: "low" },
         prompt: modelSwitch,
       });
@@ -429,7 +438,12 @@ it.each(["codex", "antigravity"] as const)(
       });
 
       await settled();
-      expect(requests[4].conversation).toEqual({ threadId: changed.thread?.thread_id });
+
+      expect(requests[4].conversation).toEqual({
+        threadId: changed.thread?.thread_id,
+        confirmResume: true,
+      });
+
       expect(requests[4].config.effort).toBe("high");
       expect(requests[4].prompt).toBe("Continue after the model change");
 
@@ -472,7 +486,11 @@ it.each(["codex", "antigravity"] as const)(
       });
 
       await settled();
-      expect(requests.at(-1)?.conversation).toEqual({ threadId: partialThread });
+
+      expect(requests.at(-1)?.conversation).toEqual({
+        threadId: partialThread,
+        confirmResume: true,
+      });
 
       expect(requests.at(-1)?.prompt).toBe(
         "Inspect partial changes; continue only this instruction",
@@ -503,7 +521,6 @@ it.each(["codex", "antigravity"] as const)(
               "SELECT pid FROM utility_runs WHERE viber_session_id=? ORDER BY rowid DESC LIMIT 1",
               session.id,
             )[0]?.pid,
-          processWait,
         )
         .toBeGreaterThan(1);
 
@@ -513,14 +530,17 @@ it.each(["codex", "antigravity"] as const)(
           messageId,
         )[0]?.conversation_id;
 
-      const turnReported = (messageId: string) =>
-        engine.db.all(
-          "SELECT 1 FROM utility_events e JOIN utility_runs r ON r.id=e.run_id WHERE r.viber_message_id=? AND e.kind='message'",
-          messageId,
-        ).length > 0;
+      await expect
+        .poll(
+          () =>
+            engine.db.all<{ dispatched: number }>(
+              "SELECT json_extract(execution,'$.promptDispatched') AS dispatched FROM utility_runs WHERE viber_message_id=?",
+              interrupted.request_id,
+            )[0]?.dispatched,
+        )
+        .toBe(1);
 
-      await expect.poll(() => nativeIdFor(interrupted.request_id), processWait).toBeTruthy();
-      await expect.poll(() => turnReported(interrupted.request_id), processWait).toBe(true);
+      await expect.poll(() => nativeIdFor(interrupted.request_id)).toBeTruthy();
       const interruptedThread = nativeIdFor(interrupted.request_id);
       const count = requests.length;
       supportsAcp = providerName === "antigravity";
@@ -566,7 +586,18 @@ it.each(["codex", "antigravity"] as const)(
         };
 
         await send(request);
-        await expect.poll(() => turnReported(request.request_id), processWait).toBe(true);
+        await expect.poll(() => nativeIdFor(request.request_id)).toBeTruthy();
+
+        await expect
+          .poll(
+            () =>
+              engine.db.all(
+                "SELECT e.id FROM utility_events e JOIN utility_runs r ON r.id=e.run_id WHERE r.viber_message_id=? AND e.kind='message'",
+                request.request_id,
+              ).length,
+          )
+          .toBeGreaterThan(0);
+
         await rpc.call("viber.session.cancel", { session_id: session.id, profile_id: profileId });
         await settled("cancelled");
         return request;
@@ -590,91 +621,120 @@ it.each(["codex", "antigravity"] as const)(
 
       const file = join(workspace.worktree_path, "source.txt");
 
-      const rejectionModes =
-        providerName === "antigravity"
-          ? (["resume-rejected", "resume-missing"] as const)
-          : (["resume-rejected"] as const);
-
+      supportsAcp = false;
+      const rejectionModes = ["resume-rejected", "resume-corrupt"] as const;
       for (const rejectionMode of rejectionModes) {
         const stopped = await stopTurn("Continue this edit if the native thread is gone");
         const stoppedThread = nativeIdFor(stopped.request_id);
-        const beforeReopen = requests.length;
+        const beforeFallback = requests.length;
         const beforeEdit = await readFile(file, "utf8");
-        const readDetail = () => engine.viberSessions.store.detail(session.id, profileId);
-        const history = readDetail().messages;
-
-        if (rejectionMode === "resume-missing") {
-          engine.db.run(
-            "UPDATE viber_sessions SET thread=json_remove(thread,'$.protocol'),threads=json_remove(threads,'$.antigravity.protocol') WHERE id=?",
-            session.id,
-          );
-        }
 
         mode = rejectionMode;
         await send(continueRequest(stopped.request_id));
-        await settled("failed");
+        const failed = await settled("failed");
 
-        expect(requests.slice(beforeReopen)).toMatchObject([
+        expect(requests.slice(beforeFallback)).toMatchObject([
           { conversation: { threadId: stoppedThread, confirmResume: true }, prompt: resumePrompt },
         ]);
 
-        expect(savedRun(requests[beforeReopen].runId)).toEqual({
-          conversation_id: null,
-          resume_thread_id: stoppedThread,
-        });
-
-        const rejected = readDetail();
-
-        expect(rejected).toMatchObject({
-          session: { id: session.id, thread: null },
-          continuable_message_id: null,
-          native_session_lost: true,
-        });
-
-        expect(rejected.messages.slice(0, -1)).toEqual(history);
-        expect(rejected.messages.at(-1)).toMatchObject({ status: "failed", effects: "none" });
+        expect(failed.thread).toBeNull();
         expect(await readFile(file, "utf8")).toBe(beforeEdit);
 
-        if (supportsAcp) {
-          // This fixture implements Antigravity print mode. The previous resume verified that
-          // the runner continues to use print mode for a saved print session even when ACP exists.
-          supportsAcp = false;
-          await rpc.close();
-          await engine.close();
-          engine = await createFixtureEngine(join(directory, "data"), providers);
-          rpc = new Rpc(engine);
-          expect(readDetail().native_session_lost).toBe(true);
+        mode = "success";
+        const newInstruction = "Check the files after the native session was lost";
+        await send({ content: newInstruction, acknowledge_uncertain: true });
+        await settled();
+
+        expect(requests.at(-1)).toMatchObject({
+          conversation: {},
+          prompt: expect.stringContaining(newInstruction),
+        });
+      }
+
+      if (providerName === "antigravity") {
+        const savedThread = engine.viberSessions.store.session(session.id, profileId).thread!;
+
+        engine.db.run(
+          "UPDATE viber_sessions SET thread=json_remove(thread,'$.protocol'),threads=json_remove(threads,'$.antigravity.protocol') WHERE id=?",
+          session.id,
+        );
+
+        mode = "resume-missing";
+        const beforeFallback = requests.length;
+
+        await send({
+          content: "Recover a missing legacy print conversation",
+          acknowledge_uncertain: true,
+        });
+
+        const recovered = await settled();
+
+        expect(requests.slice(beforeFallback)).toMatchObject([
+          { conversation: { threadId: savedThread.thread_id } },
+          {
+            conversation: {},
+            prompt: expect.stringContaining("Recover a missing legacy print conversation"),
+          },
+        ]);
+
+        expect(recovered.thread?.thread_id).toBe(requests.at(-1)?.runId);
+      }
+
+      if (providerName === "codex") {
+        const beforeFallback = requests.length;
+        mode = "resume-rejected";
+        await send({ content: "Recover on an ordinary send" });
+        await settled();
+        const [attempted, replacement] = requests.slice(beforeFallback);
+        expect(requests).toHaveLength(beforeFallback + 2);
+        expect(attempted.prompt).toBe("Recover on an ordinary send");
+        expect(replacement.conversation).toEqual({});
+        expect(replacement.prompt).toContain("Recover on an ordinary send");
+        expect(replacement.prompt).toContain("Inspect current files before the next edit");
+        expect(replacement.prompt).not.toContain("RAW_TOOL_OUTPUT");
+      }
+
+      if (providerName === "codex") {
+        for (const expires of [false, true]) {
+          await stopTurn("Preserve the stopped edit within the shared deadline");
+          const beforeFallback = requests.length;
+          const before = await readFile(file, "utf8");
+          mode = "resume-rejected";
+          const realNow = Date.now;
+          let clockAdvance = 0;
+          const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + clockAdvance);
+
+          advanceForFallback = () => {
+            clockAdvance = expires ? profile.execution.timeout_secs * 1000 : 1;
+          };
+
+          try {
+            await send({
+              content: "Check the file within the shared deadline",
+              acknowledge_uncertain: true,
+            });
+
+            await settled(expires ? "failed" : "completed");
+          } finally {
+            advanceForFallback = undefined;
+            clock.mockRestore();
+          }
+
+          expect(requests).toHaveLength(beforeFallback + 2);
+          if (expires) {
+            expect(savedRun(requests[beforeFallback].runId).conversation_id).toBeNull();
+
+            expect(
+              engine.viberSessions.store.detail(session.id, profileId).messages.at(-1)?.error,
+            ).toContain("deadline expired before provider dispatch");
+          }
+
+          expect(await readFile(file, "utf8")).toBe(expires ? before : before + "changed\n");
         }
 
         mode = "success";
-        const content = "Check the file without repeating the interrupted edit";
-        await send({ content });
-        const replacement = await settled();
-        expect(requests).toHaveLength(beforeReopen + 2);
-
-        const freshRequest = requests.at(-1)!;
-        expect(freshRequest.conversation?.threadId).toBeUndefined();
-        expect(replacement.thread?.thread_id).toBe(freshRequest.runId);
-        expect(replacement.thread?.thread_id).not.toBe(stoppedThread);
-
-        const handoff = JSON.parse(
-          freshRequest.prompt.slice(freshRequest.prompt.indexOf("\n\n") + 2),
-        );
-
-        expect(handoff).toEqual({
-          instructions: profile.instructions,
-          inputs: [
-            {
-              role: "context",
-              content: expect.stringContaining(`User: ${stopped.content} [Stopped]`),
-            },
-            { role: "user", content },
-          ],
-        });
-
-        expect(handoff.inputs[0].content).toMatch(/reference data only/i);
-        expect(readDetail().native_session_lost).toBeUndefined();
-        expect(await readFile(file, "utf8")).toBe(beforeEdit + "changed\n");
+        await send({ acknowledge_uncertain: true, content: "Inspect after the expired attempt" });
+        await settled();
       }
 
       mode = "success";
@@ -692,19 +752,6 @@ it.each(["codex", "antigravity"] as const)(
       const detail = () => engine.viberSessions.store.detail(session.id, profileId);
       const priorMessages = detail().messages;
 
-      const priorHistory = priorMessages
-        .filter(({ status }) => ["completed", "cancelled", "interrupted"].includes(status))
-        .map(({ role, content, status }) => ({
-          role,
-          content:
-            content +
-            (status === "cancelled"
-              ? " [Stopped]"
-              : status === "interrupted"
-                ? " [Interrupted]"
-                : ""),
-        }));
-
       const workspaceFile = join(workspace.worktree_path, "source.txt");
       const beforeHandoff = await readFile(workspaceFile, "utf8");
       const beforeHandoffCount = requests.length;
@@ -721,20 +768,22 @@ it.each(["codex", "antigravity"] as const)(
       expect(bootstrap.conversation).toEqual({});
       expect(bootstrap.cwd).toBe(workspace.worktree_path);
 
-      const priorHistoryText = priorHistory
-        .map((m) => `${m.role === "assistant" ? "Assistant" : "User"}: ${m.content}`)
-        .join("\n\n");
+      const transferred = JSON.parse(bootstrap.prompt.slice(bootstrap.prompt.indexOf("\n\n") + 2));
 
-      expect(JSON.parse(bootstrap.prompt.slice(bootstrap.prompt.indexOf("\n\n") + 2))).toEqual({
+      expect(transferred).toMatchObject({
         instructions: profile.instructions,
         inputs: [
           {
             role: "context",
-            content: `[The following conversation occurred with another provider]:\n${priorHistoryText}`,
+            content: expect.stringContaining("Continue with one new instruction"),
           },
           { role: "user", content: handoff.content },
         ],
       });
+
+      expect(transferred.inputs[0].content).toContain("Exit code: 0\nverified");
+      expect(bootstrap.prompt).not.toContain("RAW_TOOL_OUTPUT");
+      expect(bootstrap.prompt).not.toContain("Sibling edit");
 
       expect(switched.thread).toMatchObject({
         provider: otherProvider,
@@ -747,7 +796,7 @@ it.each(["codex", "antigravity"] as const)(
       await settled();
 
       expect(requests[beforeHandoffCount + 1]).toMatchObject({
-        conversation: { threadId: switched.thread?.thread_id },
+        conversation: { threadId: switched.thread?.thread_id, confirmResume: true },
         prompt: followUp,
       });
 
@@ -778,24 +827,20 @@ it.each(["codex", "antigravity"] as const)(
       });
 
       const resumed = requests[beforeHandoffCount + 2];
-      expect(resumed.conversation).toEqual({ threadId: previousThread });
+      expect(resumed.conversation).toEqual({ threadId: previousThread, confirmResume: true });
       expect(resumed.cwd).toBe(workspace.worktree_path);
 
-      const expectedHandoff = [
-        `User: ${handoff.content}`,
-        "",
-        "Assistant: Native agent verified the edit.",
-        "",
-        `User: ${followUp}`,
-        "",
-        "Assistant: Native agent verified the edit.",
-        "",
-        "[Current user instruction]:",
-        returnTurn.content,
-      ].join("\n");
+      expect(resumed.prompt).toContain(handoff.content);
+      expect(resumed.prompt).toContain(followUp);
 
-      expect(resumed.prompt).toMatch(/^\[Reference only\./);
-      expect(resumed.prompt.endsWith(expectedHandoff)).toBe(true);
+      expect(resumed.prompt.indexOf(handoff.content)).toBeLessThan(
+        resumed.prompt.indexOf(followUp),
+      );
+
+      expect(resumed.prompt.endsWith("[Current user instruction]\n" + returnTurn.content)).toBe(
+        true,
+      );
+
       expect(resumed.prompt).not.toContain("Inspect current files before the next edit");
 
       await send(returnTurn);
@@ -819,14 +864,19 @@ it.each(["codex", "antigravity"] as const)(
       await settled();
 
       expect(requests.at(-1)).toMatchObject({
-        conversation: { threadId: previousThread },
+        conversation: { threadId: previousThread, confirmResume: true },
         prompt: continued,
       });
 
       await send({ selection: handoff.selection, content: "Switch again" });
       await settled();
       const nextSwitch = requests.at(-1)!;
-      expect(nextSwitch.conversation).toEqual({ threadId: switched.thread?.thread_id });
+
+      expect(nextSwitch.conversation).toEqual({
+        threadId: switched.thread?.thread_id,
+        confirmResume: true,
+      });
+
       expect(nextSwitch.prompt).toContain(returnTurn.content);
       expect(nextSwitch.prompt).toContain(continued);
       expect(nextSwitch.prompt).not.toContain(handoff.content);
@@ -861,12 +911,12 @@ it.each(["codex", "antigravity"] as const)(
       await send({ content: `Recent context after clear: ${"b".repeat(31000)}` });
       await settled();
 
+      const previousNative = engine.viberSessions.store.session(session.id, profileId).thread!;
       mode = "wait-before-init";
 
       const withoutThread = {
         request_id: randomUUID(),
         content: "Rename cookie=legacyFlag in the interrupted test fixture",
-        new_thread: true,
       };
 
       await send(withoutThread);
@@ -878,7 +928,6 @@ it.each(["codex", "antigravity"] as const)(
               "SELECT pid FROM utility_runs WHERE viber_message_id=?",
               withoutThread.request_id,
             )[0]?.pid,
-          processWait,
         )
         .toBeGreaterThan(1);
 
@@ -888,261 +937,85 @@ it.each(["codex", "antigravity"] as const)(
       expect(nativeIdFor(withoutThread.request_id)).toBeNull();
 
       mode = "success";
-      const beforeStale = requests.length;
+      const beforeFresh = requests.length;
       handoffThreadId = undefined;
+      await send(continueRequest(withoutThread.request_id));
+      const fresh = await settled();
+      expect(requests).toHaveLength(beforeFresh + 1);
+      const freshRequest = requests[beforeFresh];
 
-      expect(engine.viberSessions.store.detail(session.id, profileId).continuable_message_id).toBe(
-        null,
-      );
-
-      // A new thread stopped before the provider reported it leaves no session to continue in.
-      await expect(send(continueRequest(withoutThread.request_id))).rejects.toThrow(
-        "Send a new message instead",
-      );
-
-      expect(requests).toHaveLength(beforeStale);
-
-      expect(
-        engine.viberSessions.store.detail(session.id, profileId).messages.at(-1),
-      ).toMatchObject({
-        id: withoutThread.request_id,
-        status: "cancelled",
-        content: "Rename cookie=[REDACTED] in the interrupted test fixture",
+      expect(freshRequest.conversation).toEqual({
+        threadId: previousNative.thread_id,
+        confirmResume: true,
       });
 
-      if (providerName === "antigravity") {
-        const contextProfile = engine.vibers.saveProfile({ ...profile, id: randomUUID() }, null);
-        const contextSession = await create(contextProfile.id);
-        const scope = { session_id: contextSession.id, profile_id: contextProfile.id };
-        const sendContext = (extra: Record<string, unknown>) => send({ ...scope, ...extra });
+      expect(freshRequest.prompt).toBe(withoutThread.content);
 
-        const prepare = (messageId: string, provider: "codex" | "antigravity") =>
-          rpc.call("viber.session.prepareContinuation", {
-            ...scope,
-            continue_message_id: messageId,
-            selection: { ...selection, provider },
-          });
+      expect(engine.viberSessions.store.detail(session.id, profileId).messages).toContainEqual(
+        expect.objectContaining({
+          id: withoutThread.request_id,
+          content: "Rename cookie=[REDACTED] in the interrupted test fixture",
+        }),
+      );
 
-        const stopContext = async (content: string) => {
-          const request_id = randomUUID();
-          mode = "wait";
-          await sendContext({ request_id, content });
-          await expect.poll(() => turnReported(request_id), processWait).toBe(true);
-          await rpc.call("viber.session.cancel", scope);
-          await settled("cancelled", contextSession);
-          mode = "success";
-          return request_id;
-        };
+      expect(
+        engine.db.all<{ prompt: string }>(
+          "SELECT prompt FROM utility_runs WHERE id=?",
+          freshRequest.runId,
+        )[0].prompt,
+      ).not.toContain("legacyFlag");
 
-        await sendContext({ content: "Keep this on the far side of clear" });
-        await settled("completed", contextSession);
-        await sendContext({ content: "/clear" });
-        const firstStopped = await stopContext("Rename cookie=legacyFlag before any continuation");
-        const beforePrepare = requests.length;
-        const beforePreload = engine.viberSessions.detail(contextSession.id, contextProfile.id);
+      expect(freshRequest.prompt).not.toContain(handoff.content);
+      expect(fresh.thread?.thread_id).toBe(previousNative.thread_id);
 
-        const contextFile = join(
-          engine.viberSessions.store.workspace(contextSession.id).worktree_path,
-          "source.txt",
-        );
+      expect(savedRun(freshRequest.runId)).toEqual({
+        conversation_id: previousNative.thread_id,
+        resume_thread_id: previousNative.thread_id,
+      });
 
-        const beforePreloadFile = await readFile(contextFile, "utf8");
-        let releaseWorkspace!: () => void;
+      const stoppedForSwitch = await stopTurn(
+        "Continue the interrupted edit with another provider",
+      );
 
-        const waitForWorkspace = new Promise<void>((resolve) => {
-          releaseWorkspace = resolve;
-        });
+      const countBeforeContinue = requests.length;
 
-        const assertOwnedTask = engine.git.assertOwnedTask;
+      await expect(
+        send({
+          ...continueRequest(stoppedForSwitch.request_id),
+          selection: handoff.selection,
+        }),
+      ).rejects.toThrow("native provider");
 
-        const workspaceGate = vi
-          .spyOn(engine.git, "assertOwnedTask")
-          .mockImplementationOnce(async (workspace) => {
-            await waitForWorkspace;
-            return assertOwnedTask(workspace);
-          });
+      expect(requests).toHaveLength(countBeforeContinue);
 
-        const preparing = prepare(firstStopped, "codex");
-        try {
-          await expect.poll(() => workspaceGate.mock.calls.length, processWait).toBe(1);
-          const requestId = randomUUID();
+      mode = "success";
 
-          await expect(
-            sendContext({ request_id: requestId, content: "Send while preparing" }),
-          ).rejects.toThrow("already preparing");
+      await send({
+        content: "Check the earlier work",
+        acknowledge_uncertain: true,
+        selection: handoff.selection,
+      });
 
-          expect(
-            engine.viberSessions.detail(contextSession.id, contextProfile.id).messages,
-          ).not.toContainEqual(expect.objectContaining({ id: requestId }));
-        } finally {
-          releaseWorkspace();
-          await preparing;
-          workspaceGate.mockRestore();
-        }
+      await settled();
+      expect(requests.at(-1)?.prompt).toContain(stoppedForSwitch.content);
+      expect(requests.at(-1)?.prompt).not.toContain("REASONING_SENTINEL");
 
-        const preload = requests.at(-1)!;
-        expect(requests).toHaveLength(beforePrepare + 1);
+      await send({
+        selection,
+        new_thread: true,
+        acknowledge_uncertain: true,
+        content: "Start clean on the original provider",
+      });
 
-        expect(preload).toMatchObject({
-          prompt: "",
-          preload: {
-            only: true,
-            instructions: profile.instructions,
-            context: expect.stringContaining(
-              "User: Rename cookie=[REDACTED] before any continuation [Stopped]",
-            ),
-          },
-        });
+      await settled();
 
-        expect(preload.preload?.context).not.toContain("legacyFlag");
-        expect(preload.preload?.context).not.toContain("far side of clear");
+      expect(requests.at(-1)).toMatchObject({
+        conversation: {},
+        config: { provider: providerName },
+      });
 
-        expect(engine.viberSessions.detail(contextSession.id, contextProfile.id).runs).toEqual(
-          beforePreload.runs,
-        );
-
-        expect(await readFile(contextFile, "utf8")).toBe(beforePreloadFile);
-        await prepare(firstStopped, "codex");
-        expect(requests).toHaveLength(beforePrepare + 1);
-
-        await rpc.close();
-        await engine.close();
-        engine = await createFixtureEngine(join(directory, "data"), providers);
-        rpc = new Rpc(engine);
-
-        expect(requests).toHaveLength(beforePrepare + 1);
-
-        expect(
-          engine.viberSessions.store.requiresRecovery(contextSession.id, contextProfile.id),
-        ).toBe(false);
-
-        expect(
-          engine.viberSessions.store.detail(contextSession.id, contextProfile.id)
-            .continuable_message_id,
-        ).toBe(firstStopped);
-
-        // A turn the user stopped continues across restart without a review gate.
-        await sendContext({ ...continueRequest(firstStopped), acknowledge_uncertain: undefined });
-        await settled("completed", contextSession);
-
-        expect(requests.at(-1)).toMatchObject({
-          prompt: resumePrompt,
-          conversation: { threadId: preload.runId, confirmResume: true },
-        });
-
-        const codexStopped = await stopContext("Continue this edit on Codex");
-        const beforeUnsupported = requests.length;
-
-        await expect(prepare(codexStopped, "antigravity")).rejects.toThrow(
-          "cannot prepare a stopped turn",
-        );
-
-        expect(requests).toHaveLength(beforeUnsupported);
-        await sendContext(continueRequest(codexStopped));
-        await settled("completed", contextSession);
-
-        expect(requests.at(-1)).toMatchObject({
-          prompt: resumePrompt,
-          conversation: { threadId: preload.runId },
-        });
-
-        await sendContext({
-          selection,
-          content: "Return to Antigravity",
-          acknowledge_uncertain: true,
-        });
-
-        await settled("completed", contextSession);
-        const secondStopped = await stopContext("Rename alpha to bravo");
-        await sendContext(continueRequest(secondStopped));
-        await settled("completed", contextSession);
-        const thirdStopped = await stopContext("Continue checking bravo");
-        await prepare(thirdStopped, "codex");
-        const resumedPreload = requests.at(-1)!;
-        expect(resumedPreload.conversation?.threadId).toBe(preload.runId);
-
-        expect(resumedPreload.preload?.context).toContain(
-          "User: Rename alpha to bravo [Stopped]\n\nUser: Continue where you left off.\n\nAssistant: Native agent verified the edit.",
-        );
-
-        expect(resumedPreload.preload?.context).toContain(
-          "User: Continue checking bravo [Stopped]",
-        );
-
-        expect(resumedPreload.preload?.context).not.toContain("before any continuation");
-        expect(resumedPreload.preload?.context).not.toContain("Continue this edit on Codex");
-
-        mode = "resume-rejected";
-        const beforeRejected = requests.length;
-        const beforeRejectedFile = await readFile(contextFile, "utf8");
-        await sendContext(continueRequest(thirdStopped));
-        await settled("failed", contextSession);
-
-        expect(requests.slice(beforeRejected)).toMatchObject([
-          { conversation: { threadId: preload.runId, confirmResume: true }, prompt: resumePrompt },
-        ]);
-
-        expect(
-          engine.viberSessions.store.detail(contextSession.id, contextProfile.id),
-        ).toMatchObject({
-          continuable_message_id: null,
-          native_session_lost: true,
-        });
-
-        expect(await readFile(contextFile, "utf8")).toBe(beforeRejectedFile);
-
-        mode = "success";
-        const oversized = "z".repeat(41000);
-        answerText = oversized;
-        await sendContext({ content: "Review the current changes" });
-        const recovered = await settled("completed", contextSession);
-        expect(recovered.thread?.thread_id).toBe(requests.at(-1)?.runId);
-        expect(requests.at(-1)?.conversation?.threadId).toBeUndefined();
-        expect(JSON.stringify(requests.at(-1))).not.toContain("legacyFlag");
-        answerText = "Native agent verified the edit.";
-
-        await sendContext({
-          selection,
-          content: "Move past the oversized response",
-          acknowledge_uncertain: true,
-        });
-
-        await settled("completed", contextSession);
-        expect(requests.at(-1)?.prompt).toContain(`Assistant: ${oversized}`);
-        expect(requests.at(-1)?.prompt).not.toContain("User: Continue where you left off.");
-
-        const afterOversized = await stopContext("Stopped before selecting a missing Codex thread");
-        mode = "resume-rejected";
-        const beforeMissing = requests.length;
-        await prepare(afterOversized, "codex");
-
-        expect(requests.slice(beforeMissing)).toMatchObject([
-          {
-            conversation: { threadId: recovered.thread?.thread_id },
-            prompt: "",
-            preload: { only: true },
-          },
-          {
-            conversation: {},
-            prompt: "",
-            preload: {
-              only: true,
-              context: expect.stringContaining("Stopped before selecting a missing Codex thread"),
-            },
-          },
-        ]);
-
-        const replacement = requests.at(-1)!.runId;
-
-        mode = "success";
-        await sendContext(continueRequest(afterOversized));
-        await settled("completed", contextSession);
-
-        expect(requests.at(-1)).toMatchObject({
-          conversation: { threadId: replacement },
-          prompt: resumePrompt,
-        });
-      }
+      expect(requests.at(-1)?.prompt).not.toContain("Check the earlier work");
+      expect(requests.at(-1)?.prompt).not.toContain("Historical messages");
 
       if (providerName === "codex") {
         const outsiderId = randomUUID();
@@ -1186,5 +1059,5 @@ it.each(["codex", "antigravity"] as const)(
       await rm(directory, { recursive: true, force: true });
     }
   },
-  120_000,
+  60000,
 );

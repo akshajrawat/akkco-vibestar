@@ -1,5 +1,6 @@
 import { ViberGreeting } from "./ViberGreeting";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowRight, ArrowRightLeft } from "lucide-react";
 
 import {
   continueLabel,
@@ -12,12 +13,12 @@ import type { AgentEvent, Run, Settings } from "../../lib/types";
 import { rpc, errorMessage } from "../../lib/api";
 import { getTaskView, useTaskView, updateTaskView } from "../../lib/taskView";
 import { Button } from "../../components/ui/button";
+import { ProviderIcon } from "../../components/ui/ProviderIcon";
 import { Composer, composerContent } from "../chat/Composer";
 import { ChatSurface } from "../chat/ChatSurface";
 import { AgentTimeline } from "../chat/AgentTimeline";
-import { TypingBubble } from "../chat/TypingBubble";
 import { RunError } from "../chat/RunError";
-import { ViberModelPicker } from "./ViberModelPicker";
+import { modelName, providerNames, ViberModelPicker } from "./ViberModelPicker";
 import { WaitingBanner } from "./WaitingBanner";
 import { ViberProfileAvatar } from "./ViberAvatar";
 import { viberMessageStyle } from "./messageColor";
@@ -26,7 +27,7 @@ import { useProviders } from "../../hooks/useWorkspace";
 import { configurationError } from "../../../core/execution/providers/contracts";
 
 type SessionDetail = ViberSessionDetail & {
-  runs: Run[];
+  runs: (Run & { context_recovery?: number | null })[];
   events: AgentEvent[];
   user_actions?: { id: string; hostname: string; initiating_hostname?: string }[];
 };
@@ -64,7 +65,7 @@ const SessionChat = ({
   const [data, setData] = useState<SessionDetail>();
   const [error, setError] = useState<{ message: string; requestId?: string }>();
   const [submitted, setSubmitted] = useState<ViberMessage>();
-  const [busy, setBusy] = useState<"sending" | "preparing">();
+  const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
 
   const [sharePrompt, setSharePrompt] = useState<{
@@ -115,15 +116,15 @@ const SessionChat = ({
   // Core decides whether the stopped turn still has a usable native session for Continue.
   const eligibleContinueMessageId =
     data?.continuable_message_id &&
-    selection.provider === data.session.selection.provider &&
-    selection.model === data.session.selection.model &&
-    selection.effort === data.session.selection.effort
+    !data.user_actions?.length &&
+    (!data.continuation_provider || data.continuation_provider === selection.provider)
       ? data.continuable_message_id
       : undefined;
 
-  const previousTurn = data?.messages
-    .filter((message) => message.role === "user" && !message.local_schedule)
-    .at(-1);
+  const userTurns =
+    data?.messages.filter((message) => message.role === "user" && !message.local_schedule) ?? [];
+
+  const previousTurn = userTurns.at(-1);
 
   const stopped = previousTurn?.status === "cancelled" || previousTurn?.status === "interrupted";
   const sessionLost = data?.claude_session_lost === true;
@@ -147,6 +148,44 @@ const SessionChat = ({
   const active = data?.messages.some((message) => message.status === "pending");
   const waitingFor = !active && !submitted && data?.waiting_for?.length ? data.waiting_for : [];
   const provider = providers.find((provider) => provider.provider === selection.provider);
+  const reset = userTurns.map(({ content }) => content === "/clear").lastIndexOf(true);
+
+  const historyTurn = userTurns
+    .slice(reset + 1)
+    .filter(({ status }) => ["completed", "cancelled", "interrupted"].includes(status))
+    .at(-1);
+
+  const previousRun = data?.runs.find(({ id }) => id === historyTurn?.run_id);
+  const previousSelection = data?.session.thread ?? previousRun ?? data?.session.selection;
+
+  const showHandoff =
+    !active &&
+    !busy &&
+    previousSelection &&
+    previousSelection.provider !== selection.provider &&
+    historyTurn;
+
+  const recovering = data?.runs.some((run) => run.status === "running" && run.context_recovery);
+
+  const renderModel = ({ provider, model }: Pick<Run, "provider" | "model">) => {
+    const catalog = providers.find((entry) => entry.provider === provider);
+
+    const label = catalog?.models.find((entry) =>
+      model ? entry.id === model : entry.isDefault,
+    )?.label;
+
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-ink-secondary">
+        <ProviderIcon provider={provider} model={model} size={15} />
+        <span className="truncate">
+          {label ||
+            (model
+              ? modelName(model)
+              : (providerNames[provider as keyof typeof providerNames] ?? provider))}
+        </span>
+      </span>
+    );
+  };
 
   const invalid = provider
     ? !selection.model && !provider.models.some((model) => model.isDefault)
@@ -189,7 +228,8 @@ const SessionChat = ({
       history_ids: [],
       ...(share && !local ? { shared_computer: true } : {}),
       ...(acknowledge ? { acknowledge_uncertain: true } : {}),
-      ...(continueMessageId ? { continue_message_id: continueMessageId } : { selection }),
+      ...(continueMessageId ? { continue_message_id: continueMessageId } : {}),
+      ...(continueMessageId && !view.followupProvider ? {} : { selection }),
     });
 
     const previous = getTaskView(id).messageRequest;
@@ -234,7 +274,7 @@ const SessionChat = ({
     }
 
     sending.current = true;
-    setBusy("sending");
+    setBusy(true);
     setError(undefined);
     let requestId: string | undefined;
     let accepted = false;
@@ -274,6 +314,9 @@ const SessionChat = ({
       }
 
       await refresh();
+      if (!local && input.selection) {
+        updateTaskView(id, { followupProvider: null, followupModel: null, followupEffort: null });
+      }
     } catch (reason) {
       const kind = reason && typeof reason === "object" && "kind" in reason ? reason.kind : null;
       if (!accepted && kind === "cancelled") {
@@ -311,7 +354,7 @@ const SessionChat = ({
     } finally {
       setSubmitted(undefined);
       sending.current = false;
-      setBusy(undefined);
+      setBusy(false);
     }
   };
 
@@ -333,41 +376,14 @@ const SessionChat = ({
     }
   };
 
-  const changeModel = async (execution: AgentProfile["execution"]) => {
+  const changeModel = (execution: AgentProfile["execution"]) => {
     const { provider, model, effort } = execution;
-    if (!eligibleContinueMessageId || (data?.claude_can_continue && provider !== "claude")) {
-      updateTaskView(id, {
-        followupProvider: provider,
-        followupModel: model,
-        followupEffort: effort,
-      });
 
-      return;
-    }
-
-    if (sending.current || cancelling.current || active) {
-      return;
-    }
-
-    sending.current = true;
-    setBusy("preparing");
-    setError(undefined);
-    try {
-      await rpc("viber.session.prepareContinuation", {
-        session_id: sessionId,
-        profile_id: profile.id,
-        continue_message_id: eligibleContinueMessageId,
-        selection: { provider, model, effort },
-      });
-
-      updateTaskView(id, { followupProvider: null, followupModel: null, followupEffort: null });
-      await refresh();
-    } catch (reason) {
-      setError({ message: errorMessage(reason) });
-    } finally {
-      sending.current = false;
-      setBusy(undefined);
-    }
+    updateTaskView(id, {
+      followupProvider: provider,
+      followupModel: model,
+      followupEffort: effort,
+    });
   };
 
   /** Messages from other Vibers show their avatars and the first sender's color. */
@@ -395,7 +411,9 @@ const SessionChat = ({
             ? "Waiting for an execution slot…"
             : data.user_actions?.length
               ? "Waiting for sign-in…"
-              : "Working…"
+              : recovering
+                ? "Restoring conversation context…"
+                : "Working…"
         }
         messages={
           submitted && !data.messages.some(({ id }) => id === submitted.id)
@@ -454,7 +472,20 @@ const SessionChat = ({
             {(visibleError || composerInvalid) && (
               <RunError error={visibleError || composerInvalid!} />
             )}
-            {busy === "preparing" && <TypingBubble label="Preparing conversation…" />}
+            {showHandoff && (
+              <div className="viber-context-handoff" role="status">
+                <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                  <ArrowRightLeft size={15} aria-hidden="true" />
+                  Context handoff pending
+                </span>
+                <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+                  {renderModel(previousSelection)}
+                  <ArrowRight className="shrink-0" size={14} aria-hidden="true" />
+                  <span className="sr-only">to</span>
+                  {renderModel(selection)}
+                </span>
+              </div>
+            )}
           </>
         }
         actions={
@@ -523,7 +554,7 @@ const SessionChat = ({
               },
             ]}
             busy={!!busy || active || stopping}
-            draftLocked={busy === "sending"}
+            draftLocked={busy}
             disabled={!data || !!composerInvalid}
             stop={active || submitted || stopping ? () => void stop() : undefined}
             stopping={stopping}

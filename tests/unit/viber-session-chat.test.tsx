@@ -627,70 +627,68 @@ it("shows the reopen notice in the same chat until the user sends a new message"
   ]);
 });
 
-it("prepares a switched thread before allowing Continue to send", async () => {
-  const turn = {
-    id: userId,
-    role: "user",
-    content: "Stopped question",
-    status: "cancelled",
-    created_at: createdAt,
-  };
+it.each([true, false])(
+  "switches providers on Play only if the original prompt was unsent (%s)",
+  async (unsent) => {
+    const turn = {
+      id: userId,
+      role: "user",
+      content: "Stopped question",
+      status: "interrupted",
+      created_at: createdAt,
+    };
 
-  let detail = {
-    ...stored,
-    session: {
-      ...stored.session,
-      selection: { provider: "antigravity", model: "gemini-3.8-flash-high", effort: "high" },
-    },
-    continuable_message_id: turn.id,
-    messages: [turn],
-  };
-  let completePreparation!: () => void;
+    rpc.mockResolvedValue({
+      ...stored,
+      continuable_message_id: turn.id,
+      continuation_provider: unsent ? undefined : "antigravity",
+      session: {
+        ...stored.session,
+        selection: { provider: "antigravity", model: "gemini-3.8-flash-high", effort: "high" },
+      },
+      recovery_required: false,
+      messages: [turn],
+    });
 
-  const preparing = new Promise<void>((resolve) => {
-    completePreparation = resolve;
-  });
+    Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+    render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
+    await screen.findByText(turn.content);
+    fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+    fireEvent.click(screen.getByRole("button", { name: "Medium" }));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
+    expect(screen.queryByText("Context handoff pending")).toBeNull();
 
-  rpc.mockImplementation(async (method: string) => {
-    if (method === "viber.session.prepareContinuation") {
-      await preparing;
-      detail = { ...detail, session: stored.session };
+    fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    fireEvent.click(screen.getByRole("option", { name: "Persisted Model" }));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
+
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Context handoff pending");
+    expect(status.textContent).toContain("Gemini 3.8 Flash (High)");
+    expect(status.textContent).toContain("Persisted Model");
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["viber.session.detail"]);
+
+    if (!unsent) {
+      expect(screen.queryByRole("button", { name: "Continue where you left off." })).toBeNull();
+      return;
     }
 
-    return detail;
-  });
+    fireEvent.click(screen.getByRole("button", { name: "Continue where you left off." }));
+    expect(screen.queryByText("Context handoff pending")).toBeNull();
 
-  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
-  render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
-  await screen.findByText(turn.content);
-  fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
-  fireEvent.click(screen.getByRole("button", { name: "Codex" }));
-  fireEvent.click(screen.getByRole("option", { name: "Persisted Model" }));
-  fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
-
-  expect(rpc).toHaveBeenCalledWith("viber.session.prepareContinuation", {
-    session_id: sessionId,
-    profile_id: viberProfile.id,
-    continue_message_id: turn.id,
-    selection: stored.session.selection,
-  });
-
-  expect(screen.queryByRole("button", { name: "Continue where you left off." })).toBeNull();
-  expect(rpc.mock.calls.some(([method]) => method === "viber.session.send")).toBe(false);
-
-  completePreparation();
-  fireEvent.click(await screen.findByRole("button", { name: "Continue where you left off." }));
-
-  expect(rpc).toHaveBeenCalledWith("viber.session.send", {
-    session_id: sessionId,
-    profile_id: viberProfile.id,
-    request_id: expect.any(String),
-    content: "Continue where you left off.",
-    history_ids: [],
-    continue_message_id: turn.id,
-    acknowledge_uncertain: true,
-  });
-});
+    expect(rpc).toHaveBeenCalledWith("viber.session.send", {
+      session_id: sessionId,
+      profile_id: viberProfile.id,
+      request_id: expect.any(String),
+      content: "Continue where you left off.",
+      history_ids: [],
+      continue_message_id: turn.id,
+      acknowledge_uncertain: true,
+      selection: stored.session.selection,
+    });
+  },
+);
 
 it("sends beyond 50 saved messages using native context", async () => {
   const messages = Array.from({ length: 60 }, (_, index) => ({

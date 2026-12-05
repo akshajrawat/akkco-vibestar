@@ -75,6 +75,11 @@ class DelegationProvider extends CodexProvider {
       log({ type: "thread.started", thread_id: ${JSON.stringify(request.conversation?.threadId ?? request.runId)} });`;
 
     const delivered = request.prompt.includes(deliveredMarker);
+
+    const continuesHeldTask =
+      request.prompt === continueLabel &&
+      this.children.at(-1)?.prompt.includes("Hold until released.");
+
     (delivered ? this.children : this.turns).push(request);
 
     const body = delivered
@@ -91,7 +96,7 @@ class DelegationProvider extends CodexProvider {
         }[this.child]
       : request.prompt.includes(resumedMarker)
         ? `reply("Resumed.");`
-        : request.prompt.includes("Hold")
+        : continuesHeldTask || request.prompt.includes("Hold")
           ? `const until = () => fs.existsSync("release") ? reply("Held.") : setTimeout(until, 20);
            process.on('SIGTERM', () => process.exit(0));
            until();`
@@ -548,6 +553,8 @@ it("stops a delivered message from the other Viber's chat as usual and continues
       acknowledge_uncertain: true,
     }),
   );
+
+  expect(provider.turns.at(-1)?.prompt).toBe(continueLabel);
 
   expect(provider.turns.at(-1)!.cwd).toBe(
     engine.viberSessions.store.workspace(session.id).worktree_path,

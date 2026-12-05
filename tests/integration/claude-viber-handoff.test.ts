@@ -137,6 +137,7 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
           console.log(JSON.stringify({ type: "resume_missing" }));
           process.exit(0);
         }
+        if (${JSON.stringify(provider)} === "claude") console.log(JSON.stringify({ type: "prompt_dispatched" }));
         for (const frame of ${JSON.stringify(frames)}) console.log(JSON.stringify(frame));
         if (${hold}) {
           if (${edit} || ${JSON.stringify(provider)} !== "claude") {
@@ -208,7 +209,9 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
                   },
                   receive: (line: string) => {
                     const frame = JSON.parse(line);
-                    if (frame.type === "accepted") {
+                    if (frame.type === "prompt_dispatched") {
+                      request.onPromptDispatch?.(true);
+                    } else if (frame.type === "accepted") {
                       request.preload?.onInjected?.(frame.session_id);
                     }
 
@@ -341,16 +344,14 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     await rpc.call("viber.session.cancel", scope);
     await status(stopped).toBe("cancelled");
 
-    await rpc.call("viber.session.prepareContinuation", {
-      ...scope,
-      continue_message_id: stopped,
-      selection: claude,
+    await expect(send(continueLabel, claude, stopped)).rejects.toMatchObject({
+      kind: "recovery",
     });
 
-    await completed(await send(continueLabel, undefined, stopped));
+    await completed(await send("Check the previous Codex work", claude));
     expect(requests.at(-1)?.conversation?.threadId).toBe(native);
-    expect(requests.at(-1)?.preload?.context).toContain("New Codex context");
-    expect(requests.at(-1)?.preload?.context).not.toContain("Claude takes over");
+    expect(requests.at(-1)?.prompt).toContain("New Codex context");
+    expect(requests.at(-1)?.prompt).not.toContain("Claude takes over");
     expect((await detail()).session.threads.claude.thread_id).toBe(native);
 
     const inspect = () => rpc.call("viber.session.inspect", { ...scope, path: "claude-stop.txt" });
@@ -366,7 +367,17 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     );
 
     const stoppedEarly = await send("hold this turn");
-    await expect.poll(() => requests.at(-1)?.prompt.endsWith("hold this turn")).toBe(true);
+
+    await expect
+      .poll(
+        () =>
+          engine.db.all<{ dispatched: number }>(
+            "SELECT json_extract(execution,'$.promptDispatched') AS dispatched FROM utility_runs WHERE viber_message_id=?",
+            stoppedEarly,
+          )[0]?.dispatched,
+      )
+      .toBe(1);
+
     await rpc.call("viber.session.cancel", scope);
     await status(stoppedEarly).toBe("cancelled");
     expect((await detail()).claude_can_continue).toBe(false);

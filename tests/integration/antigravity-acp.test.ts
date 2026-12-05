@@ -445,10 +445,9 @@ describe("Antigravity ACP Integration", () => {
   );
 });
 
-it.each(["missing", "unavailable"])(
+it.each(["missing", "corrupt", "unavailable"])(
   "saves interleaved text and handles a saved ACP session that is %s on Continue and Send",
   async (loadFailure) => {
-    const processWait = { timeout: 10_000 };
     const directory = await mkdtemp(join(tmpdir(), "vibestar-acp-runner-"));
 
     let stopTurn = false;
@@ -483,7 +482,9 @@ it.each(["missing", "unavailable"])(
           if (rejectLoad === "true") {
             emit({ id, error: loadFailure === "missing"
               ? { code: -32002, message: "Resource not found", data: { sessionId } }
-              : { code: -32603, message: "Session storage unavailable" },
+              : loadFailure === "corrupt"
+                ? { code: -32603, message: "Failed to read session: invalid JSON" }
+                : { code: -32603, message: "Session storage unavailable" },
             });
           } else {
             emit({ id, result: {} });
@@ -563,16 +564,14 @@ it.each(["missing", "unavailable"])(
 
       const settled = async (status: string) => {
         await expect
-          .poll(
-            () =>
-              detail()
-                .messages.filter(({ role }) => role === "user")
-                .at(-1),
-            processWait,
+          .poll(() =>
+            detail()
+              .messages.filter(({ role }) => role === "user")
+              .at(-1),
           )
           .toMatchObject({ status });
 
-        await expect.poll(() => engine.isActive(`viber:${session.id}`), processWait).toBe(false);
+        await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
       };
 
       await send("Stream several assistant segments");
@@ -594,13 +593,13 @@ it.each(["missing", "unavailable"])(
         .poll(() => {
           const runId = requests.at(-1)?.runId;
           return runId !== threadId
-            ? engine.db.all<{ conversation_id: string | null }>(
-                "SELECT conversation_id FROM utility_runs WHERE id=?",
+            ? engine.db.all<{ dispatched: number }>(
+                "SELECT json_extract(execution,'$.promptDispatched') AS dispatched FROM utility_runs WHERE id=?",
                 runId,
-              )[0]?.conversation_id
+              )[0]?.dispatched
             : null;
-        }, processWait)
-        .toBe(threadId);
+        })
+        .toBe(1);
 
       await rpc.call("viber.session.cancel", scope);
       await settled("cancelled");
@@ -630,20 +629,23 @@ it.each(["missing", "unavailable"])(
 
       await settled("failed");
       expect(requests).toHaveLength(3);
-      expect(requests[2].conversation).toMatchObject({ threadId, confirmResume: true });
 
-      if (loadFailure === "missing") {
-        expect(detail()).toMatchObject({ native_session_lost: true, continuable_message_id: null });
+      expect(requests[2]).toMatchObject({
+        conversation: { threadId, confirmResume: true },
+        prompt: "Continue where you left off.",
+      });
+
+      expect(
+        engine.db.all("SELECT conversation_id FROM utility_runs WHERE id=?", requests[2].runId),
+      ).toEqual([{ conversation_id: null }]);
+
+      if (loadFailure !== "unavailable") {
         expect(thread()).toBeNull();
-
-        const instruction = "Read the current files";
-        await send(instruction);
+        await send("Start a fresh ACP conversation", { acknowledge_uncertain: true });
         await settled("completed");
         expect(requests).toHaveLength(4);
         expect(requests[3].conversation).toEqual({ protocol: "acp" });
-        expect(requests[3].prompt).toContain("User: Original request to resume [Stopped]");
-        expect(requests[3].prompt).toContain(`"content": "${instruction}"`);
-        expect(detail().native_session_lost).toBeUndefined();
+        expect(requests[3].prompt).toContain("Start a fresh ACP conversation");
         expect(thread()?.thread_id).toBe(requests[3].runId);
         expect(await log()).toContain('"text":"First"');
 
@@ -658,18 +660,19 @@ it.each(["missing", "unavailable"])(
         await send("Ordinary follow-up");
         await settled("completed");
         expect(requests).toHaveLength(6);
-        expect(requests[4].conversation).toEqual({ threadId: missingThread, protocol: "acp" });
+
+        expect(requests[4].conversation).toEqual({
+          threadId: missingThread,
+          confirmResume: true,
+          protocol: "acp",
+        });
+
         expect(requests[5].conversation).toEqual({ protocol: "acp" });
         expect(requests[5].prompt).toContain("Original request to resume");
         expect(requests[5].prompt).toContain("Ordinary follow-up");
         expect(thread()?.thread_id).toBe(requests[5].runId);
       } else {
-        expect(detail().native_session_lost).toBeUndefined();
         expect(thread()?.thread_id).toBe(threadId);
-
-        expect(
-          engine.db.all("SELECT conversation_id FROM utility_runs WHERE id=?", requests[2].runId),
-        ).toEqual([{ conversation_id: null }]);
 
         await send("Ordinary follow-up", { acknowledge_uncertain: true });
         await settled("failed");
@@ -684,7 +687,6 @@ it.each(["missing", "unavailable"])(
       await rm(directory, { recursive: true, force: true });
     }
   },
-  30_000,
 );
 
 it("authorizes only registered native tools for the active ACP turn", () => {
