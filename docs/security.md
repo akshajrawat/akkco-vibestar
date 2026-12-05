@@ -39,6 +39,25 @@ that boundary. Vibestar does not read, deserialize or copy OAuth credentials, an
 not claim complete credential isolation from a malicious provider executable. Provider
 sandboxes and official account restrictions remain separate requirements.
 
+OpenCode V2 stores credentials and conversation transcripts in the same native
+database. Foreground sandboxes write directly to the CLI's live data directory,
+including its SQLite journal. A sandbox can read and modify credentials and other
+OpenCode sessions in that directory. OpenCode keeps the transcript across turns
+and cancellations. Config, cache and state writes remain temporary. Discovery uses
+temporary mounts for all four directories and sends no prompts or MCP servers.
+Provider directories must resolve outside Vibestar’s managed data root. Viber
+sessions use their private workspace as the session directory and attach Shared
+Computer files only when granted. `/clear` drops the Vibestar session reference.
+Old exports are left on disk and are no longer read. If the native session is
+missing, Vibestar uses its existing recovery path to start a fresh session with
+saved chat history.
+
+OpenCode supports plain reminders. Detached instruction schedules are blocked
+because the foreground store contains credentials and chat history. ACP allows a
+one-time permission only for an attached, registered Vibestar tool during the active
+prompt for the confirmed session. Bubblewrap enforces filesystem and process
+isolation.
+
 ## Filesystem and saved authority
 
 Managed paths are bound to the canonical startup root, with no-follow parent/file

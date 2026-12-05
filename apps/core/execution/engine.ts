@@ -16,12 +16,14 @@ import { RepositoryOperations } from "./engine/repositories";
 import { EngineScheduling } from "./engine/scheduling";
 import { ExecutionState } from "./engine/state";
 import { processIdentity, terminateGroup } from "./runtime/process";
-import { AntigravityProvider } from "./providers/antigravity";
-import { CodexProvider } from "./providers/codex";
+import { createProvider, detectProviders } from "./providers/registry";
 import type { AgentProvider } from "./providers/contracts";
+import type { ProviderId } from "../domain";
 import { ViberSessions } from "./engine/viber-sessions";
 import { ViberStore } from "../vibers/store";
 import { Computers } from "../computers/service";
+import { TeamExecution } from "../teams/execution";
+import { ViberDelegations } from "../delegations/execution";
 import { ViberSchedules } from "../runtime/scheduler/schedules";
 
 export class Engine extends EventEmitter {
@@ -38,6 +40,10 @@ export class Engine extends EventEmitter {
   readonly repositoryIndex: RepositoryIndex;
 
   readonly viberSessions: ViberSessions;
+
+  readonly teams: TeamExecution;
+
+  readonly delegations: ViberDelegations;
 
   readonly vibers: ViberStore;
 
@@ -64,6 +70,7 @@ export class Engine extends EventEmitter {
       return await this.scheduling.withStorageMaintenance(operation, drainingSignal);
     } finally {
       this.schedules.wake();
+      this.delegations.dispatch();
     }
   };
 
@@ -100,7 +107,7 @@ export class Engine extends EventEmitter {
     readonly root: string,
     private readonly release: () => Promise<void>,
     database: Database,
-    providers?: (stage: number, provider?: "codex" | "antigravity") => AgentProvider,
+    providers?: (stage: number, provider?: ProviderId) => AgentProvider,
     gitTransport?: (url: string) => string,
   ) {
     super();
@@ -126,9 +133,7 @@ export class Engine extends EventEmitter {
       this.db,
       this.git,
       this.publish,
-      providers ??
-        ((_stage, provider) =>
-          provider === "antigravity" ? new AntigravityProvider() : new CodexProvider()),
+      providers ?? ((_stage, provider) => createProvider(provider ?? "codex")),
     );
 
     this.repositories = new RepositoryOperations(
@@ -140,6 +145,19 @@ export class Engine extends EventEmitter {
     this.scheduling = new EngineScheduling(this, this.state);
 
     this.computers = new Computers(this);
+
+    this.teams = new TeamExecution(
+      this,
+      this.runner,
+      this.scheduling,
+      this.state.repositoryController.signal,
+    );
+
+    this.delegations = new ViberDelegations(
+      this,
+      this.scheduling,
+      this.state.repositoryController.signal,
+    );
 
     this.schedules = new ViberSchedules(
       database,
@@ -161,7 +179,7 @@ export class Engine extends EventEmitter {
 
   static create = async (
     root: string,
-    providers?: (stage: number, provider?: "codex" | "antigravity") => AgentProvider,
+    providers?: (stage: number, provider?: ProviderId) => AgentProvider,
     gitTransport?: (url: string) => string,
   ) => {
     root = await createLayout(root);
@@ -201,8 +219,13 @@ export class Engine extends EventEmitter {
       );
 
       engine.db.recover();
-      engine.memory.queueIndex();
+
+      await engine.teams.finishRemovals().catch((error: unknown) => {
+        console.error(`Could not finish removing a team workspace: ${String(error)}`);
+      });
+
       engine.schedules.start();
+      engine.delegations.dispatch();
       return engine;
     } catch (error) {
       database?.close();
@@ -276,6 +299,8 @@ export class Engine extends EventEmitter {
 
         const closed = await Promise.allSettled([
           this.memory.close(),
+          this.teams.close(),
+          this.delegations.close(),
           this.schedules
             .close()
             .finally(this.viberSessions.userActions.close)
@@ -296,11 +321,10 @@ export class Engine extends EventEmitter {
       }
     })());
 
+  clearProviderDetection = () => this.runner.clearProviderDetection();
+
   providers = async () => {
     this.runner.clearProviderDetection();
-    return Promise.all([
-      new AntigravityProvider().detect(this.root),
-      new CodexProvider().detect(this.root),
-    ]);
+    return detectProviders(this.root);
   };
 }

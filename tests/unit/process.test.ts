@@ -1,5 +1,7 @@
 import { it, expect, vi } from "vitest";
 
+import { z } from "zod";
+import { ClaudeProvider } from "../../apps/core/execution/providers/claude";
 import { tmpdir } from "node:os";
 
 import { execute, cleanEnvironment, redact } from "../../apps/core/execution/runtime/process";
@@ -55,6 +57,96 @@ it("streams stdout and stderr independently with exit status", async () => {
   expect(lines).toContain("stderr:err");
 });
 
+it.each(["another private value", "\\u0061nother private value"])(
+  "preserves JSON worker frames while masking quoted credentials (%s)",
+  async (encodedValue) => {
+    const frame = {
+      type: "tool",
+      input: {
+        command: String.raw`echo "C:\\workspace"; api_key = "sample\"private\\value"; echo done`,
+        api_key: "another private value",
+        ghp_abcdefghijklmnopqrstuvwxyz123456: "secret in a key",
+      },
+      count: 2,
+    };
+
+    const wire = JSON.stringify(frame).replace("another private value", encodedValue);
+
+    const expected = {
+      ...frame,
+      input: {
+        command: String.raw`echo "C:\\workspace"; api_key = "[REDACTED]"; echo done`,
+        api_key: "[REDACTED]",
+        "[REDACTED]": "secret in a key",
+      },
+    };
+
+    const validate = vi.fn((line: string) => {
+      expect(JSON.parse(line)).toEqual(expected);
+    });
+
+    const receive = vi.fn();
+    const onLine = vi.fn();
+
+    const output = await execute({
+      program: process.execPath,
+      args: ["-e", "process.stdout.write(process.argv[1])", wire + "\n"],
+      cwd: tmpdir(),
+      inputProtocol: { stdoutFormat: "jsonl", start: () => {}, validate, receive },
+      onLine,
+    });
+
+    const safe = JSON.stringify(expected);
+    expect(validate).toHaveBeenCalledExactlyOnceWith(safe);
+    expect(receive).toHaveBeenCalledExactlyOnceWith(safe);
+    expect(onLine).toHaveBeenCalledExactlyOnceWith("stdout", safe);
+    expect(output.stdout).toBe(safe + "\n");
+  },
+);
+
+it("validates typed Claude results and masks synthetic credentials before exposing worker output", async () => {
+  const frame = {
+    type: "complete",
+    structured_output: {
+      authorization: false,
+      count: 2,
+      access_token: "synthetic-private-value",
+      nested: { cookie: ["synthetic-private-cookie", null] },
+    },
+  };
+
+  const onLine = vi.fn();
+
+  const output = await execute({
+    program: process.execPath,
+    args: ["-e", "console.log(process.argv[1])", JSON.stringify(frame)],
+    cwd: tmpdir(),
+    inputProtocol: { stdoutFormat: "jsonl", start: (_send, end) => end(), receive: () => {} },
+    onLine,
+  });
+
+  const schema = z.object({
+    authorization: z.boolean(),
+    count: z.number(),
+    access_token: z.string(),
+    nested: z.object({ cookie: z.array(z.string().nullable()) }),
+  });
+
+  const provider = new ClaudeProvider();
+  const safe = JSON.parse(output.stdout);
+
+  expect(schema.parse(provider.result(safe))).toEqual({
+    authorization: false,
+    count: 2,
+    access_token: "[REDACTED]",
+    nested: { cookie: ["[REDACTED]", null] },
+  });
+
+  expect(provider.normalize(safe)).toEqual([{ kind: "run.completed", data: null }]);
+  expect(onLine).toHaveBeenCalledExactlyOnceWith("stdout", output.stdout.trim());
+  expect(output.stdout).not.toContain("synthetic-private");
+});
+
 it("cancels process groups without waiting for full timeout", async () => {
   const controller = new AbortController();
 
@@ -67,6 +159,44 @@ it("cancels process groups without waiting for full timeout", async () => {
   });
 
   await expect(run).rejects.toThrow("cancelled");
+});
+
+it("allows a provider to finish persisting its turn after cancellation", async () => {
+  const controller = new AbortController();
+  const acknowledged = vi.fn();
+  let endInput: () => void = () => {};
+
+  await expect(
+    execute({
+      program: process.execPath,
+      args: [
+        "-e",
+        `process.stdin.once("data", () => setTimeout(() => console.log("saved"), 700));
+         console.log("ready");`,
+      ],
+      cwd: tmpdir(),
+      signal: controller.signal,
+      timeoutMs: 4000,
+      inputProtocol: {
+        start: (_send, end) => {
+          endInput = end;
+        },
+        receive: (line) => {
+          if (line === "ready") {
+            controller.abort();
+          }
+        },
+        cancel: (send) => send({ method: "cancel" }),
+        cancelGraceMs: 3000,
+        receiveCancellation: (line) => {
+          acknowledged(line);
+          endInput();
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ kind: "cancelled" });
+
+  expect(acknowledged).toHaveBeenCalledExactlyOnceWith("saved");
 });
 
 it("preserves UTF-8 split across independent stdout/stderr chunks before redaction", async () => {
@@ -147,3 +277,47 @@ it.each([
     }
   },
 );
+
+it("masks longer credential fields before emitting or returning process output", async () => {
+  const seen: string[] = [];
+
+  const result = await execute({
+    program: process.execPath,
+    cwd: process.cwd(),
+    args: [
+      "-e",
+      `console.log("ANTHROPIC_API_KEY:\\n  fakeCredential123");
+      console.error("upstreamOAuthToken: 'fakeQuoted value'");`,
+    ],
+    onLine: (_stream, line) => seen.push(line),
+  });
+
+  expect(seen.join("\n")).toContain("ANTHROPIC_API_KEY:\n  [REDACTED]");
+  expect(result.stdout).toContain("ANTHROPIC_API_KEY:\n  [REDACTED]");
+  expect(result.stderr).toContain("upstreamOAuthToken: '[REDACTED]'");
+  expect(seen.join("\n")).not.toMatch(/fakeCredential123|fakeQuoted value/);
+});
+
+it("masks credential fields with prefixes and suffixes in JSON protocol frames", async () => {
+  const frame = {
+    vendorAccessTokenValue: "fakeCredential123",
+    text: "api_key: \n 'fakeQuoted value'",
+  };
+
+  const seen: unknown[] = [];
+
+  await execute({
+    program: process.execPath,
+    cwd: process.cwd(),
+    args: ["-e", "console.log(process.argv[1])", JSON.stringify(frame)],
+    inputProtocol: {
+      stdoutFormat: "jsonl",
+      start: (_send, end) => end(),
+      receive: (line) => seen.push(JSON.parse(line)),
+    },
+  });
+
+  expect(seen).toEqual([
+    { vendorAccessTokenValue: "[REDACTED]", text: "api_key: \n '[REDACTED]'" },
+  ]);
+});

@@ -130,87 +130,101 @@ export const migrateDataRoot = async (source: string, target: string) => {
     }
 
     let db: Database | undefined = await Database.open(stagedDbPath);
-    if (
-      db.all(
-        "SELECT id FROM viber_sessions WHERE workspace IS NOT NULL AND json_extract(workspace,'$.worktree_path')<>''",
-      ).length
-    ) {
-      throw new AdeError(
-        "migration",
-        "Owned Viber workspaces require keeping the old location. Choose Use old location to preserve native threads and files safely.",
+    try {
+      if (
+        db.all(
+          `SELECT id FROM viber_sessions WHERE json_extract(workspace,'$.worktree_path')<>''
+           UNION ALL
+           SELECT team_id FROM viber_team_participants WHERE json_extract(workspace,'$.worktree_path')<>''
+           UNION ALL
+           SELECT team_id FROM viber_team_removals WHERE json_extract(workspace,'$.worktree_path')<>''`,
+        ).length
+      ) {
+        throw new AdeError(
+          "migration",
+          "Owned Viber workspaces require keeping the old location. Choose Use old location to preserve native threads and files safely.",
+        );
+      }
+
+      const translated = (path: string) =>
+        inside(source, path) ? join(target, relative(source, path)) : path;
+
+      for (const repo of db.repositories()) {
+        if (repo.source === "imported") {
+          continue;
+        }
+
+        if (!inside(join(source, "repos"), repo.path)) {
+          throw new AdeError("migration", "Repository path is outside the old managed root");
+        }
+
+        db.saveRepository({ ...repo, path: translated(repo.path) });
+      }
+
+      const viberSessions = db.all<{ id: string; workspace: string }>(
+        "SELECT id, workspace FROM viber_sessions WHERE workspace IS NOT NULL",
       );
-    }
 
-    const translated = (path: string) =>
-      inside(source, path) ? join(target, relative(source, path)) : path;
+      for (const session of viberSessions) {
+        try {
+          const ws = JSON.parse(session.workspace);
+          if (ws.worktree_path) {
+            ws.worktree_path = translated(ws.worktree_path);
+          }
 
-    for (const repo of db.repositories()) {
-      if (repo.source === "imported") {
-        continue;
-      }
+          if (ws.workspace_checkpoint?.git_common_dir) {
+            ws.workspace_checkpoint.git_common_dir = translated(
+              ws.workspace_checkpoint.git_common_dir,
+            );
+          }
 
-      if (!inside(join(source, "repos"), repo.path)) {
-        throw new AdeError("migration", "Repository path is outside the old managed root");
-      }
-
-      db.saveRepository({ ...repo, path: translated(repo.path) });
-    }
-
-    const viberSessions = db.all<{ id: string; workspace: string }>(
-      "SELECT id, workspace FROM viber_sessions WHERE workspace IS NOT NULL",
-    );
-
-    for (const session of viberSessions) {
-      try {
-        const ws = JSON.parse(session.workspace);
-        if (ws.worktree_path) {
-          ws.worktree_path = translated(ws.worktree_path);
-        }
-
-        if (ws.workspace_checkpoint?.git_common_dir) {
-          ws.workspace_checkpoint.git_common_dir = translated(
-            ws.workspace_checkpoint.git_common_dir,
+          db.run(
+            "UPDATE viber_sessions SET workspace=? WHERE id=?",
+            JSON.stringify(ws),
+            session.id,
           );
+        } catch {
+          // ignore malformed session workspace JSON
+        }
+      }
+
+      // Rewrite every copied worktree registration
+      for (const repo of db.repositories().filter((r) => r.source !== "imported")) {
+        const admin = join(staging, relative(target, repo.path), ".git", "worktrees");
+        await managedPath(staging, admin);
+        if (!(await exists(admin))) {
+          continue;
         }
 
-        db.run("UPDATE viber_sessions SET workspace=? WHERE id=?", JSON.stringify(ws), session.id);
-      } catch {
-        // ignore malformed session workspace JSON
+        for (const name of await readdir(admin)) {
+          const file = await managedPath(staging, join(admin, name, "gitdir"));
+          const path = (await readFile(file, "utf8")).trim();
+          if (
+            !inside(join(source, "worktrees"), path) &&
+            !inside(join(target, "worktrees"), path)
+          ) {
+            throw new AdeError(
+              "migration",
+              "A managed clone contains an external worktree. Use the old location to preserve its metadata.",
+            );
+          }
+
+          const newPath = translated(path);
+          await writeFile(file, newPath + "\n");
+          const worktreeGitfile = await managedPath(staging, relative(target, newPath));
+          if (await exists(worktreeGitfile)) {
+            await writeFile(
+              worktreeGitfile,
+              `gitdir: ${join(repo.path, ".git", "worktrees", name)}\n`,
+            );
+          }
+        }
       }
+    } finally {
+      db.close();
+      db = undefined;
     }
 
-    // Rewrite every copied worktree registration
-    for (const repo of db.repositories().filter((r) => r.source !== "imported")) {
-      const admin = join(staging, relative(target, repo.path), ".git", "worktrees");
-      await managedPath(staging, admin);
-      if (!(await exists(admin))) {
-        continue;
-      }
-
-      for (const name of await readdir(admin)) {
-        const file = await managedPath(staging, join(admin, name, "gitdir"));
-        const path = (await readFile(file, "utf8")).trim();
-        if (!inside(join(source, "worktrees"), path) && !inside(join(target, "worktrees"), path)) {
-          throw new AdeError(
-            "migration",
-            "A managed clone contains an external worktree. Use the old location to preserve its metadata.",
-          );
-        }
-
-        const newPath = translated(path);
-        await writeFile(file, newPath + "\n");
-        const worktreeGitfile = await managedPath(staging, relative(target, newPath));
-        if (await exists(worktreeGitfile)) {
-          await writeFile(
-            worktreeGitfile,
-            `gitdir: ${join(repo.path, ".git", "worktrees", name)}\n`,
-          );
-        }
-      }
-    }
-
-    db.close();
-    db = undefined;
     for (const dir of promotedDirectories) {
       if ((await readdir(join(target, dir))).length) {
         throw new AdeError(

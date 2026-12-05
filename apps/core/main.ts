@@ -5,10 +5,12 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 
 import { Engine } from "./execution/engine";
+import { runClaudeToolPolicy, runClaudeWorker } from "./execution/providers/claude-worker";
 import { Rpc } from "./rpc";
 import { AdeError, defaultSettings } from "./domain";
 import { dataRootChoice, chooseDataRoot } from "./storage/bootstrap";
 import { redact } from "./execution/runtime/process";
+import { rpcLineMaxBytes } from "./rpc/validation";
 
 const main = async () => {
   const build = createHash("sha256")
@@ -68,7 +70,7 @@ const main = async () => {
   });
 
   lines.on("line", (line) => {
-    if (line.length > 1024 * 1024) {
+    if (Buffer.byteLength(line, "utf8") > rpcLineMaxBytes) {
       return;
     }
 
@@ -83,6 +85,7 @@ const main = async () => {
             protocol: 3,
             viber_conversations: 1,
             viber_sessions: 3,
+            viber_teams: 2,
             shared_computer: 1,
             runtime_restart: 1,
             notification_preferences: 1,
@@ -139,7 +142,24 @@ const main = async () => {
   lines.on("close", () => void stop());
 };
 
-void main().catch((e) => {
-  process.stderr.write(`${redact(String(e))}\n`);
-  process.exit(1);
+const claudeWorker = process.argv[2] === "--claude-agent";
+const claudeToolPolicy = process.argv[2] === "--claude-tool-policy";
+const start = claudeToolPolicy ? runClaudeToolPolicy : claudeWorker ? runClaudeWorker : main;
+
+void start().catch((e) => {
+  const claudeDiagnostic =
+    e instanceof AdeError &&
+    (e.kind === "provider_unavailable" || e.kind === "authentication" || e.kind === "output_limit")
+      ? e.message
+      : "Claude Code could not complete the request.";
+
+  process.stderr.write(
+    claudeToolPolicy
+      ? "Claude Code tool policy could not validate the request.\n"
+      : claudeWorker
+        ? `${claudeDiagnostic}\n`
+        : `${redact(String(e))}\n`,
+  );
+
+  process.exit(claudeToolPolicy ? 2 : 1);
 });

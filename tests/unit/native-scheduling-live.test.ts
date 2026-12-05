@@ -7,8 +7,8 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import { Engine } from "../../apps/core/execution/engine";
-import { CodexProvider } from "../../apps/core/execution/providers/codex";
-import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity";
+import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
+import { AntigravityProvider } from "../../apps/core/execution/providers/antigravity/antigravity";
 import { viberProfile } from "../helpers/viber-fixtures";
 
 const execute = promisify(execFile);

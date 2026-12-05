@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
-import { cleanEnvironment, terminateGroup } from "../runtime/process";
-import { OutputBudget } from "../output/bounded-output";
-import { object, type ProviderDetection } from "./contracts";
+import { cleanEnvironment, terminateGroup } from "../../runtime/process";
+import { OutputBudget } from "../../output/bounded-output";
+import { object, type ProviderDetection } from "../contracts";
 
 // Official app-server model/list is discovery only: no thread or model turn is started.
 export const discoverCodexModels = (cwd: string, signal?: AbortSignal) =>

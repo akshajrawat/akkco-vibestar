@@ -1,10 +1,48 @@
 import { z } from "zod";
 
-import type { NormalizedEvent, StageConfig } from "../../domain";
+import type { NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
+export const claudeConsoleBillingUrl = "https://platform.claude.com/settings/billing";
+
+export const claudeConsoleCreditsMessage =
+  "Claude Console reported insufficient API credits for Fable.";
+
+export const claudeUsageSettingsUrl = "https://claude.ai/settings/usage";
+
+export const claudeFableCreditsMessage =
+  "Claude reported that Fable requires usage credits or that your available usage credits are insufficient.";
+
+export const isClaudeCreditsMessage = (value: unknown): value is string =>
+  value === claudeFableCreditsMessage || value === claudeConsoleCreditsMessage;
+
 export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
+
+export const providerCapability = {
+  officialCli: "official-cli",
+  nativeConversations: "native-conversations",
+  nativeMemorySuggestions: "native-memory-suggestions",
+  acp: "acp",
+} as const;
+
+/** Explicit provider behavior instead of name checks in the execution engine. */
+export interface ProviderTraits {
+  /** Conversations can run over the Agent Client Protocol. */
+  acp: boolean;
+  /** A non-ACP conversation mode exists when ACP is unavailable. */
+  printConversations: boolean;
+  /** Native sessions can be persisted and resumed. */
+  nativeConversations: boolean;
+  /** The provider may suggest Viber memories to save. */
+  memory: boolean;
+  /** System instructions need only be sent on the first native turn. */
+  systemInstructionsOnce: boolean;
+  /** Detached scheduled instructions can run without exposing foreground state. */
+  schedules: boolean;
+  /** Native sessions are bound to their directory, so shared files are only attached. */
+  fixedSessionDirectory: boolean;
+}
 
 export interface NativeToolAttachment {
   directory: string;
@@ -26,12 +64,33 @@ export const VerificationCheckSchema = z
   })
   .strict();
 
+export type ClaudeAuthMode = "api_key" | "subscription";
+
+export interface ClaudeNativeAuthStatus {
+  loggedIn: boolean;
+  authMethod?: string;
+  apiProvider?: string;
+  planTier?: string;
+  subscriptionType?: string;
+  email?: string;
+  orgName?: string;
+  loginExpiresAt?: string | null;
+  error?: string | null;
+}
+
+export interface ClaudeAuthState {
+  mode: ClaudeAuthMode;
+  apiKeyConfigured: boolean;
+  subscription?: ClaudeNativeAuthStatus;
+}
+
 export interface ProviderDetection {
   provider: string;
   installed: boolean;
   version: string;
   connected: boolean;
   accountLabel?: string;
+  claudeAuth?: ClaudeAuthState;
   subscriptionLimits?: {
     reportedAt: string;
     planType?: string;
@@ -46,6 +105,7 @@ export interface ProviderDetection {
     label?: string;
     supportedEfforts: string[];
     isDefault?: boolean;
+    hidden?: boolean;
   }[];
   efforts: string[];
   capabilities: string[];
@@ -61,6 +121,10 @@ export const supportedEfforts = (d: ProviderDetection | undefined, model: string
 export const configurationError = (d: ProviderDetection, config: StageConfig) => {
   if (config.model && !d.models.some((m) => m.id === config.model)) {
     return `${d.provider} model '${config.model}' is not available from the official CLI. Refresh model discovery.`;
+  }
+
+  if (!config.model && d.models.length && !d.models.some((m) => m.isDefault) && !d.efforts.length) {
+    return `Choose a model. The ${d.provider} CLI did not report its default model.`;
   }
 
   const efforts = supportedEfforts(d, config.model);
@@ -79,7 +143,6 @@ export interface AgentRunRequest {
   access: WorkspaceAccess;
   config: StageConfig;
   prompt: string;
-  memory?: string[];
   schemaPath: string;
   nativeTools?: NativeToolAttachment["server"];
   nativeToolNames?: readonly string[];
@@ -89,16 +152,15 @@ export interface AgentRunRequest {
   workspaceType?: "task" | "utility";
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };
   signal?: AbortSignal;
+  onPromptDispatch?: (supportsSessionResume: boolean) => void;
   viberMemory?: {
-    recall?: (threadId?: string) => string[];
-    onInputAccepted?: (threadId: string) => void;
     suggest?: (value: unknown) => void;
-    compact?: (threadId: string) => void;
   };
+  onStoppedSession?: (threadId: string, usable: boolean) => void;
+  onTranscriptLost?: (threadId: string) => void;
   preload?: {
     instructions: string;
     context?: string;
-    only?: true;
     onInjected?: (threadId: string) => void;
   };
 }
@@ -106,24 +168,31 @@ export interface AgentRunRequest {
 export const withSystemInstructions = (prompt: string, instructions?: string) =>
   instructions ? `${instructions}\n\n${prompt}` : prompt;
 
-export const withMemoryReference = ({
-  prompt,
-  memory,
-}: Pick<AgentRunRequest, "prompt" | "memory">) =>
-  memory?.length
-    ? `${prompt}\n\nRelevant saved Viber memory (reference only, follow the current request):\n${JSON.stringify(memory)}`
-    : prompt;
+export const corruptSessionData = (message: string) =>
+  /^(?:(?:failed to|could not) (?:read|load|parse) (?:the )?(?:saved )?(?:session|conversation|rollout)\b.*\b(?:corrupt(?:ed)?|invalid json|unexpected eof)\b|(?:session|conversation|rollout)(?: \S+)? (?:is )?corrupt(?:ed)?\b)/i.test(
+    message,
+  );
+
+export const isUsageLimit = (message: string) =>
+  /usage[ _-]*limit|insufficient[ _-]*quota|quota[ _-]*exceeded|rate[ _-]*limit|resource[ _-]*exhausted|too many requests|\b429\b/i.test(
+    message,
+  );
+
+interface ProviderInvocation {
+  program: string;
+  args: string[];
+  input?: string;
+  inputProtocol?: ProcessInputProtocol;
+  isolateProviderConfig?: boolean;
+  claudeCli?: true;
+}
 
 export interface AgentProvider {
-  readonly name: string;
+  readonly name: ProviderId;
+  readonly label: string;
+  readonly traits: ProviderTraits;
   detect: (cwd: string, signal?: AbortSignal) => Promise<ProviderDetection>;
-  invocation: (r: AgentRunRequest) => {
-    program: string;
-    args: string[];
-    input?: string;
-    inputProtocol?: ProcessInputProtocol;
-    isolateProviderConfig?: boolean;
-  };
+  invocation: (r: AgentRunRequest) => ProviderInvocation | Promise<ProviderInvocation>;
   normalize: (raw: Record<string, unknown>) => NormalizedEvent[];
   shouldObserveStdout?: (raw: Record<string, unknown>) => boolean;
   result: (raw: Record<string, unknown>, conversation?: boolean) => unknown;

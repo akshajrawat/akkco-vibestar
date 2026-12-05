@@ -1,13 +1,24 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   baselineSchema,
+  openCodeCompatibilitySchema,
+  openCodeRollbackRepair,
+  openCodeSessionMigration,
+  openCodeThreadReconciliation,
   schemaVersion,
   sharedComputerSchema,
   viberSchedulesSchema,
 } from "./schema";
 import BetterSqlite3 from "better-sqlite3";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, open, rename, rm } from "node:fs/promises";
 import { exists } from "../workspace/paths";
+import { ConversationOutputSchema } from "../execution/contracts";
+import { redact } from "../execution/runtime/process";
+import { teamAssignments } from "../teams/context";
+import { teamSchema } from "../teams/schema";
+import { delegationColumns, delegationSchema, delegationIndexes } from "../delegations/schema";
+import { DelegationStore } from "../delegations/store";
 import { PersistedRecords } from "./records";
 import { RepositoryRecordSchema, sqliteFilePaths } from "./contracts";
 import { ViberSnapshots, loadViberSnapshotKey, viberSnapshotKeyPath } from "./viber-snapshots";
@@ -20,6 +31,21 @@ import {
   type Settings,
 } from "../domain";
 
+/** Records saved before memory recall was removed still carry its settings. */
+const withoutRecallSettings = (value: unknown) => {
+  const memory = (value as { viber_memory?: unknown } | null)?.viber_memory;
+  if (!memory || typeof memory !== "object") {
+    return value;
+  }
+
+  const current = { ...(memory as Record<string, unknown>) };
+  for (const key of ["recall", "share_with", "embedding_model"]) {
+    delete current[key];
+  }
+
+  return { ...(value as object), viber_memory: current };
+};
+
 export class Database {
   private readonly connection: BetterSqlite3.Database;
 
@@ -27,8 +53,15 @@ export class Database {
 
   readonly viberSnapshots: ViberSnapshots;
 
-  private static backupLegacySchedules = async (source: BetterSqlite3.Database, path: string) => {
-    const backup = `${path}.before-generic-schedules`;
+  private static backupBeforeMigration = async (
+    source: BetterSqlite3.Database,
+    path: string,
+    suffix: string,
+    label: string,
+    verify?: (copy: BetterSqlite3.Database) => void,
+    current?: (copy: BetterSqlite3.Database) => boolean,
+  ) => {
+    let backup = `${path}${suffix}`;
     const staged = `${backup}.partial`;
 
     const privateFile = async (file: string) => {
@@ -45,7 +78,7 @@ export class Database {
           (stat.mode & 0o777) !== 0o600 ||
           stat.uid !== process.getuid?.())
       ) {
-        throw new AdeError("backup", `Schedule backup ${file} must be an owner-only regular file.`);
+        throw new AdeError("backup", `${label} backup ${file} must be an owner-only regular file.`);
       }
 
       return Boolean(stat);
@@ -57,9 +90,12 @@ export class Database {
         if (copy.pragma("quick_check", { simple: true }) !== "ok") {
           throw new AdeError(
             "backup",
-            "The pre-upgrade schedule backup did not pass SQLite validation.",
+            `The pre-upgrade ${label.toLowerCase()} backup did not pass SQLite validation.`,
           );
         }
+
+        verify?.(copy);
+        return current?.(copy) ?? true;
       } finally {
         copy.close();
       }
@@ -75,9 +111,13 @@ export class Database {
 
     await removeStaged();
 
-    if (await privateFile(backup)) {
-      validate(backup);
-      return;
+    // A stale backup may hold the only copy of older data, so a fresh one gets its own name.
+    for (let copy = 2; await privateFile(backup); copy++) {
+      if (validate(backup)) {
+        return;
+      }
+
+      backup = `${path}${suffix}-${copy}`;
     }
 
     const file = await open(staged, "wx", 0o600);
@@ -92,7 +132,10 @@ export class Database {
         copy.close();
       }
 
-      validate(staged);
+      if (!validate(staged)) {
+        throw new AdeError("backup", `${label} data changed while it was being backed up.`);
+      }
+
       await rename(staged, backup);
     } finally {
       await removeStaged();
@@ -102,6 +145,7 @@ export class Database {
   static open = async (path: string) => {
     let initialize = true;
     let hasSealedSnapshots = false;
+    let legacyTeams = false;
     if (path !== ":memory:") {
       for (const file of sqliteFilePaths(path)) {
         try {
@@ -136,10 +180,20 @@ export class Database {
 
         initialize = objects.length === 0;
 
+        legacyTeams =
+          versions.join(",") === "0,45,46,47,48,49" &&
+          [
+            "viber_teams",
+            "viber_team_members",
+            "viber_team_handoffs",
+            "viber_memory_private_runs",
+          ].every((table) => objects.includes(table));
+
         // The previous schema also started at 0, before introducing private memory runs.
         if (
           userVersion !== schemaVersion ||
           (!initialize &&
+            !legacyTeams &&
             (versions.length !== 1 ||
               versions[0] !== schemaVersion ||
               !objects.includes("viber_memory_private_runs")))
@@ -174,7 +228,37 @@ export class Database {
             source.prepare("SELECT 1 FROM settings WHERE key='github_schedule_account'").get()
           ) {
             // SQLite's backup includes committed WAL data before the conversion overwrites it.
-            await this.backupLegacySchedules(source, path);
+            await this.backupBeforeMigration(source, path, ".before-generic-schedules", "Schedule");
+          }
+
+          if (legacyTeams) {
+            await this.backupBeforeMigration(
+              source,
+              path,
+              ".before-teams-draft",
+              "Teams draft",
+              (copy) => {
+                const tables = copy
+                  .prepare(
+                    "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('viber_team_members','viber_team_handoffs')",
+                  )
+                  .all() as { name: string }[];
+
+                if (tables.length !== 2) {
+                  throw new AdeError(
+                    "backup",
+                    "The Teams draft backup is missing its membership or handoff data.",
+                  );
+                }
+              },
+              (copy) =>
+                ["viber_team_members", "viber_team_handoffs"].every((table) => {
+                  const rows = (database: BetterSqlite3.Database) =>
+                    database.prepare(`SELECT * FROM ${table}`).all();
+
+                  return isDeepStrictEqual(rows(copy), rows(source));
+                }),
+            );
           }
         }
       } finally {
@@ -187,7 +271,7 @@ export class Database {
         ? undefined
         : await loadViberSnapshotKey(viberSnapshotKeyPath(path), !hasSealedSnapshots);
 
-    return new Database(path, initialize, key);
+    return new Database(path, initialize, legacyTeams, key);
   };
 
   private upgradeOptionalSchema = () => {
@@ -324,7 +408,7 @@ export class Database {
     }
   };
 
-  private constructor(path: string, initialize: boolean, key?: Buffer) {
+  private constructor(path: string, initialize: boolean, legacyTeams: boolean, key?: Buffer) {
     this.viberSnapshots = new ViberSnapshots(path === ":memory:" ? randomBytes(32) : key);
     this.connection = new BetterSqlite3(path);
     try {
@@ -342,6 +426,78 @@ export class Database {
         // Early schema-0 data roots predate these features.
         this.transaction(this.upgradeOptionalSchema);
       }
+
+      this.transaction(() => {
+        this.connection.exec(teamSchema);
+        this.connection.exec(delegationSchema);
+        for (const [column, definition] of Object.entries(delegationColumns)) {
+          if (
+            !this.connection
+              .prepare("SELECT 1 FROM pragma_table_info('viber_delegations') WHERE name=?")
+              .get(column)
+          ) {
+            this.connection.exec(
+              `ALTER TABLE viber_delegations ADD COLUMN ${column} ${definition}`,
+            );
+          }
+        }
+
+        this.connection.exec(delegationIndexes);
+
+        if (
+          !this.connection
+            .prepare("SELECT 1 FROM pragma_table_info('viber_teams') WHERE name='logo'")
+            .get()
+        ) {
+          this.connection.exec("ALTER TABLE viber_teams ADD COLUMN logo TEXT");
+        }
+
+        if (
+          !this.connection
+            .prepare("SELECT 1 FROM pragma_table_info('viber_teams') WHERE name='chief_id'")
+            .get()
+        ) {
+          this.connection.exec("ALTER TABLE viber_teams ADD COLUMN chief_id TEXT");
+        }
+
+        if (
+          !this.connection
+            .prepare("SELECT 1 FROM pragma_table_info('viber_team_threads') WHERE name='omitted'")
+            .get()
+        ) {
+          this.connection.exec(
+            "ALTER TABLE viber_team_threads ADD COLUMN omitted TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(omitted))",
+          );
+        }
+
+        // The old handoff tables recorded private-chat snapshots and predefined membership.
+        this.connection.exec(
+          "DROP TABLE IF EXISTS viber_team_handoffs; DROP TABLE IF EXISTS viber_team_members;",
+        );
+
+        if (legacyTeams) {
+          if (this.all("PRAGMA foreign_key_check").length) {
+            throw new AdeError("migration", "Legacy Teams data failed foreign key verification.");
+          }
+
+          this.run("DELETE FROM schema_migrations WHERE version<>?", schemaVersion);
+        }
+      });
+
+      this.transaction(() => {
+        this.connection.exec(openCodeCompatibilitySchema);
+        if (
+          !this.all(
+            "SELECT 1 FROM pragma_table_info('viber_sessions') WHERE name='opencode_selection'",
+          ).length
+        ) {
+          this.connection.exec(openCodeSessionMigration);
+        } else {
+          this.connection.exec(openCodeRollbackRepair);
+        }
+
+        this.connection.exec(openCodeThreadReconciliation);
+      });
 
       this.records.initialize();
     } catch (error) {
@@ -411,17 +567,20 @@ export class Database {
 
   settings = () => {
     const row = this.all<{ value: string }>("SELECT value FROM settings WHERE key='pipeline'")[0];
-    return row
-      ? this.records.decode(
-          {
-            table: "settings",
-            id: "pipeline",
-            column: "value",
-            source: row.value,
-          },
-          SettingsSchema.parse,
-        )
-      : structuredClone(defaultSettings);
+
+    if (!row) {
+      return structuredClone(defaultSettings);
+    }
+
+    return this.records.decode(
+      {
+        table: "settings",
+        id: "pipeline",
+        column: "value",
+        source: row.value,
+      },
+      (value) => SettingsSchema.parse(withoutRecallSettings(value)),
+    );
   };
 
   displaySettings = () => {
@@ -444,9 +603,108 @@ export class Database {
 
   recover = () => {
     this.connection.transaction(() => {
+      const timestamp = now();
+
+      const completed = this.all<{
+        id: string;
+        team_id: string;
+        profile_id: string;
+        provider: string;
+        conversation_id: string | null;
+        output: string;
+        roster: string;
+        source_order: number | null;
+      }>(
+        `SELECT m.id,m.team_id,m.profile_id,r.provider,r.conversation_id,r.output,
+           COALESCE(json_extract(r.execution,'$.team_roster'),'[]') AS roster,
+           s.published_order AS source_order
+         FROM viber_team_messages m
+         JOIN utility_runs r ON r.id=m.run_id
+         LEFT JOIN viber_team_messages s ON s.team_id=m.team_id AND s.id=m.reply_to_id
+         WHERE m.status IN ('queued','running') AND r.status='completed' AND r.output IS NOT NULL
+         ORDER BY COALESCE(r.ended_at,r.started_at),r.rowid`,
+      );
+
+      let nextPublication = this.all<{ next: number }>(
+        "SELECT COALESCE(MAX(published_order),0)+1 AS next FROM viber_team_messages",
+      )[0].next;
+
+      for (const message of completed) {
+        let summary: string;
+        try {
+          summary = ConversationOutputSchema.parse(JSON.parse(message.output)).summary;
+        } catch {
+          continue;
+        }
+
+        const roster = JSON.parse(message.roster) as { id: string; handle: string }[];
+
+        const active = new Set(
+          this.all<{ profile_id: string }>(
+            `SELECT profile_id FROM viber_team_participants WHERE team_id=?
+               AND profile_id NOT IN (SELECT profile_id FROM retired_viber_profiles)`,
+            message.team_id,
+          ).map(({ profile_id }) => profile_id),
+        );
+
+        const content = redact(summary);
+
+        const mentions = teamAssignments(
+          content,
+          roster.filter(({ id }) => active.has(id)),
+        );
+
+        const updated = this.run(
+          `UPDATE viber_team_messages SET status='completed',content=?,mentions=?,error=NULL,
+             published_order=?,created_at=? WHERE team_id=? AND id=? AND status IN ('queued','running')`,
+          content,
+          JSON.stringify(mentions),
+          nextPublication,
+          timestamp,
+          message.team_id,
+          message.id,
+        );
+
+        if (!updated.changes) {
+          continue;
+        }
+
+        nextPublication += 1;
+        this.run("UPDATE viber_teams SET updated_at=? WHERE id=?", timestamp, message.team_id);
+
+        // Assigned work is never started here. The sweep below interrupts it with the other queued replies.
+        for (const profileId of new Set(mentions.map(({ profile_id }) => profile_id))) {
+          this.run(
+            `INSERT INTO viber_team_messages(id,team_id,profile_id,sender_name,content,reply_to_id,status,created_at)
+             SELECT ?,?,p.id,json_extract(r.data,'$.name'),'',?,'queued',?
+             FROM agent_profiles p
+             JOIN agent_profile_revisions r ON r.profile_id=p.id AND r.revision=p.current_revision
+             WHERE p.id=?`,
+            randomUUID(),
+            message.team_id,
+            message.id,
+            timestamp,
+            profileId,
+          );
+        }
+
+        if (message.source_order !== null) {
+          this.run(
+            `UPDATE viber_team_threads SET received_through=?,status='ready'
+             WHERE team_id=? AND profile_id=? AND provider=? AND (? IS NULL OR thread_id=?)`,
+            message.source_order,
+            message.team_id,
+            message.profile_id,
+            message.provider,
+            message.conversation_id,
+            message.conversation_id,
+          );
+        }
+      }
+
       this.run(
         "UPDATE utility_runs SET status='interrupted',ended_at=? WHERE status='running'",
-        now(),
+        timestamp,
       );
 
       this.run(
@@ -454,8 +712,24 @@ export class Database {
       );
 
       this.run(
-        "UPDATE viber_messages SET status='interrupted',error='Execution core stopped; send a new message to retry' WHERE status='pending'",
+        `UPDATE viber_sessions
+         SET opencode_active_thread=json_set(opencode_active_thread,'$.status','uncertain'),
+             opencode_thread=CASE
+               WHEN json_extract(opencode_thread,'$.thread_id')=json_extract(opencode_active_thread,'$.thread_id')
+               THEN json_set(opencode_thread,'$.status','uncertain') ELSE opencode_thread END
+         WHERE opencode_active_thread IS NOT NULL AND id IN
+           (SELECT session_id FROM viber_messages WHERE status='pending' AND effects<>'none')`,
       );
+
+      this.run(
+        "UPDATE viber_messages SET status='interrupted',error='Execution core stopped before the turn finished.' WHERE status='pending'",
+      );
+
+      this.run(
+        "UPDATE viber_team_messages SET status='interrupted',error='Execution core stopped. Send a new message to continue.' WHERE status IN ('running','queued')",
+      );
+
+      new DelegationStore(this).recover();
 
       this.run(
         "UPDATE ai_usage SET status='interrupted',ended_at=?,duration_ms=CAST((julianday(?) - julianday(started_at))*86400000 AS INTEGER) WHERE status='running'",

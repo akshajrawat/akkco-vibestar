@@ -102,10 +102,14 @@ export const useProviders = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const refresh = useCallback(async (force = true) => {
+  const refresh = useCallback(async (force = true, afterPending = false) => {
     try {
       if (force || Date.now() - detectedAt >= 60000 || detecting) {
         setLoading(true);
+
+        if (afterPending) {
+          await detecting?.catch(() => {});
+        }
 
         detecting ||= rpc<Detection[]>("providers.detect")
           .then((result) => {

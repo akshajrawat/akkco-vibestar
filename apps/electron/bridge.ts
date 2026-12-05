@@ -69,6 +69,8 @@ export class CoreBridge extends EventEmitter {
 
   private viberSessionsAvailable = false;
 
+  private viberTeamsAvailable = false;
+
   private computersAvailable = false;
 
   private pending = new Map<
@@ -99,6 +101,7 @@ export class CoreBridge extends EventEmitter {
     this.notificationPreferencesAvailable = false;
     this.viberConversationsAvailable = false;
     this.viberSessionsAvailable = false;
+    this.viberTeamsAvailable = false;
     this.computersAvailable = false;
 
     this.checking = this.launch()
@@ -301,6 +304,7 @@ export class CoreBridge extends EventEmitter {
         build: string;
         viber_conversations?: number;
         viber_sessions?: number;
+        viber_teams?: number;
         shared_computer?: number;
         runtime_restart?: number;
         notification_preferences?: number;
@@ -311,6 +315,7 @@ export class CoreBridge extends EventEmitter {
         this.notificationPreferencesAvailable = info.notification_preferences === 1;
         this.viberConversationsAvailable = info.viber_conversations === 1;
         this.viberSessionsAvailable = info.viber_sessions === 3;
+        this.viberTeamsAvailable = info.viber_teams === 2;
         this.computersAvailable = info.shared_computer === 1;
 
         this.warning = !this.viberSessionsAvailable
@@ -364,8 +369,13 @@ export class CoreBridge extends EventEmitter {
       throw new Error("Update the execution helper before using standalone Viber sessions.");
     }
 
+    if (!this.viberTeamsAvailable && method.startsWith("viber.team.")) {
+      throw new Error("Update the execution helper before using Team conversations.");
+    }
+
     if (
       !this.viberConversationsAvailable &&
+      !method.startsWith("viber.team.") &&
       !method.startsWith("viber.session.") &&
       method.startsWith("viber.")
     ) {
@@ -405,6 +415,7 @@ export class CoreBridge extends EventEmitter {
           capabilities: {
             ...(this.viberConversationsAvailable ? { viber_conversations: 1 } : {}),
             ...(this.viberSessionsAvailable ? { viber_sessions: 3 } : {}),
+            ...(this.viberTeamsAvailable ? { viber_teams: 2 } : {}),
             ...(this.computersAvailable ? { shared_computer: 1 } : {}),
           },
           ...(this.warning ? { warning: this.warning } : {}),

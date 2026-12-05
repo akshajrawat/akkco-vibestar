@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 
+import { Select } from "../../apps/desktop/components/ui/Select";
 import { ViberModelPicker } from "../../apps/desktop/features/vibers/ViberModelPicker";
 import { useProviders } from "../../apps/desktop/hooks/useWorkspace";
 import { viberProfile } from "../helpers/viber-fixtures";
@@ -41,6 +42,23 @@ vi.mock("../../apps/desktop/hooks/useWorkspace", () => ({
           { id: "oss-120b-medium", label: "OSS 120B (Medium)", supportedEfforts: ["medium"] },
         ],
         efforts: ["low", "medium", "high", "xhigh"],
+      },
+      {
+        provider: "opencode",
+        models: [
+          {
+            id: "opencode-go/step-5",
+            label: "OpenCode Go / Step 5",
+            supportedEfforts: ["default"],
+            isDefault: true,
+          },
+          {
+            id: "opencode-go/deepseek-v4.1-flash",
+            label: "OpenCode Go / DeepSeek V4.1 Flash 1017",
+            supportedEfforts: ["low", "high", "max"],
+          },
+        ],
+        efforts: ["low", "high", "max"],
       },
     ],
   })),
@@ -226,8 +244,10 @@ it("maps grouped reasoning choices to discovered CLI IDs and supports models wit
   fireEvent.click(screen.getByRole("option", { name: "Claude Sonnet 4.6 (Thinking)" }));
   expect(screen.queryByRole("button", { name: "High" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Extra High" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Automatic" }));
+  expect(screen.queryByRole("button", { name: "Automatic" })).toBeNull();
+  expect(screen.getByText("No adjustable reasoning.")).toBeTruthy();
   fireEvent.click(trigger);
+  expect(trigger.textContent).toBe("Claude Sonnet 4.6 (Thinking)");
 
   expect(change).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -340,3 +360,129 @@ it.each([
     expect(change).not.toHaveBeenCalled();
   },
 );
+
+it("selects an exact OpenCode Go model and reasoning effort", () => {
+  const change = vi.fn();
+  render(<Harness change={change} />);
+  const trigger = screen.getByRole("combobox", { name: "Model" });
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "OpenCode" }));
+
+  const model = screen.getByRole("option", { name: /DeepSeek V4.1 Flash 1017/ });
+  fireEvent.click(model);
+  const reasoning = screen.getByRole("region", { name: "Reasoning effort" });
+
+  expect(
+    within(reasoning)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Low", "High", "Max"]);
+
+  fireEvent.click(within(reasoning).getByRole("button", { name: "High" }));
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
+
+  expect(change).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      provider: "opencode",
+      model: "opencode-go/deepseek-v4.1-flash",
+      effort: "high",
+    }),
+  );
+});
+
+it("shows the first four models until the list is expanded or searched", () => {
+  const models = [
+    ...["Opus 5.5", "Sonnet 5.5", "Fable 5.2", "Haiku 5.5", "Opus 4.8", "Haiku 4.5"].map(
+      (name) => ({
+        id: `claude-${name.toLowerCase().replaceAll(/[ .]/g, "-")}`,
+        label: `Claude ${name}`,
+        supportedEfforts: ["low", "high", "default"],
+      }),
+    ),
+    { id: "opus", label: "Opus", supportedEfforts: ["default"], hidden: true },
+  ];
+
+  vi.mocked(useProviders).mockReturnValue({
+    providers: [{ provider: "claude", models, efforts: ["low", "high"] }],
+  } as unknown as ReturnType<typeof useProviders>);
+
+  render(
+    <Harness
+      change={vi.fn()}
+      initial={{
+        ...viberProfile.execution,
+        provider: "claude",
+        model: "claude-haiku-4-5",
+        effort: "low",
+      }}
+    />,
+  );
+
+  const optionNames = () => screen.getAllByRole("option").map((option) => option.textContent);
+  fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+
+  expect(optionNames()).toEqual([
+    "Claude Opus 5.5",
+    "Claude Sonnet 5.5",
+    "Claude Fable 5.2",
+    "Claude Haiku 5.5",
+    "Claude Haiku 4.5",
+  ]);
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Search model" }), {
+    target: { value: "4.8" },
+  });
+
+  expect(optionNames()).toEqual(["Claude Opus 4.8"]);
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Search model" }), {
+    target: { value: "" },
+  });
+
+  const showMore = screen.getByRole("button", { name: "Show more" });
+  expect(screen.getByRole("listbox", { name: "Model" }).contains(showMore)).toBe(false);
+  showMore.focus();
+  fireEvent.click(showMore);
+
+  expect(optionNames()).toHaveLength(6);
+  expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search model" }));
+  expect(screen.queryByRole("button", { name: "Automatic" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+
+  const trigger = screen.getByRole("combobox", { name: "Model" });
+  const search = () => screen.getByRole("combobox", { name: "Search model" });
+  fireEvent.click(screen.getByRole("option", { name: "Claude Opus 5.5" }));
+  fireEvent.keyDown(search(), { key: "Escape" });
+  expect(trigger.getAttribute("data-value")).toBe("claude:claude-opus-5-5");
+
+  fireEvent.keyDown(trigger, { key: "End" });
+  const last = screen.getByRole("option", { name: "Claude Haiku 4.5" });
+  expect(search().getAttribute("aria-activedescendant")).toBe(last.id);
+  fireEvent.keyDown(search(), { key: "Enter" });
+  expect(trigger.getAttribute("data-value")).toBe("claude:claude-haiku-4-5");
+});
+
+it("keeps a plain collapsed select open when tabbing to Show more", () => {
+  render(
+    <Select
+      label="Model"
+      value="first"
+      options={[
+        { value: "first", label: "First model" },
+        { value: "second", label: "Second model" },
+      ]}
+      collapsedCount={1}
+      onChange={vi.fn()}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+  const listbox = screen.getByRole("listbox", { name: "Model" });
+  fireEvent.keyDown(listbox, { key: "Tab" });
+  const showMore = screen.getByRole("button", { name: "Show more" });
+  showMore.focus();
+
+  fireEvent.click(showMore);
+  expect(screen.getByRole("option", { name: "Second model" })).toBeTruthy();
+  expect(document.activeElement).toBe(listbox);
+});

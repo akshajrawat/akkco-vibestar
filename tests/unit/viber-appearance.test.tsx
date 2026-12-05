@@ -4,20 +4,15 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 
 import {
   appearanceAccent,
+  avatarExpression,
   defaultAppearance,
-  PixelAppearanceSchema,
-  pixelAppearance,
+  resolveAppearance,
   ViberAppearanceSchema,
-  type PixelAppearance,
-  type ViberAppearance,
 } from "../../apps/core/vibers/appearance";
 import { AgentProfileSchema } from "../../apps/core/vibers/contracts";
-import {
-  avatarGridSize,
-  paintAvatar,
-  type AvatarSample,
-} from "../../apps/desktop/features/vibers/avatar-sprites";
+import { AvatarShowcase } from "../../apps/desktop/features/vibers/AvatarShowcase";
 import { CreateViberDialog } from "../../apps/desktop/features/vibers/CreateViberDialog";
+import { ViberAvatar } from "../../apps/desktop/features/vibers/ViberAvatar";
 import { viberProfile } from "../helpers/viber-fixtures";
 import { mockDialog } from "../helpers/dialog";
 
@@ -32,7 +27,7 @@ const legacyAppearance = {
   eyebrows: "sharp",
   glasses: "oversized",
   accessory: "headphones",
-} satisfies ViberAppearance;
+};
 
 const atlasAppearance = {
   version: 2,
@@ -48,7 +43,7 @@ const atlasAppearance = {
   headwear: "red-headset",
   neckwear: "striped-scarf",
   effect: "sparkles",
-} satisfies ViberAppearance;
+};
 
 beforeEach(() => {
   mockDialog();
@@ -62,115 +57,132 @@ afterEach(() => {
   rpc.mockReset();
 });
 
-it("validates the current appearance and reads both older profile formats", () => {
+const pixelAppearance = {
+  version: 3,
+  shape: "cloud",
+  color: "#28ac97",
+  eyes: "happy",
+  nose: "button",
+  mouth: "grin",
+  headwear: "none",
+  eyewear: "square",
+  neckwear: "scarf",
+  extra: "none",
+};
+
+const loadAppearance = (appearance: unknown) =>
+  AgentProfileSchema.parse({ ...viberProfile, appearance }).appearance;
+
+it("validates appearances and defaults to no accessory", () => {
   const base = defaultAppearance();
   for (const input of [
-    { version: 4 },
-    { shape: "unrecognized" },
-    { nose: "unrecognized" },
-    { color: "bad input" },
-    { colors: { eyes: "bad input" } },
-    { colors: { nonAvatarSlot: "#f3c3ff" } },
+    { version: 5 },
+    { shape: "robot" },
+    { accessory: "visor" },
+    { colors: { body: "bad input" } },
+    { colors: { ...base.colors, nonAvatarSlot: "#f3c3ff" } },
     { extra: true },
   ]) {
     expect(ViberAppearanceSchema.safeParse({ ...base, ...input }).success).toBe(false);
   }
 
-  expect(ViberAppearanceSchema.parse(legacyAppearance)).toEqual(legacyAppearance);
+  const { accessory, ...withoutAccessory } = base;
+  expect(accessory).toBe("none");
+  expect(ViberAppearanceSchema.parse(withoutAccessory).accessory).toBe("none");
+  expect(appearanceAccent(base)).toBe(base.colors.body);
 
-  expect(pixelAppearance(legacyAppearance)).toMatchObject({
-    shape: "bean",
-    eyes: "wink",
-    eyewear: "headset",
-    color: "#123aBc",
+  expect(avatarExpression({ mood: "joyful", mouth: "none" })).toEqual({
+    eyes: "happy",
+    mouth: "none",
+    brows: "none",
   });
 
-  expect(ViberAppearanceSchema.parse(atlasAppearance)).toEqual(atlasAppearance);
-
-  expect(pixelAppearance(atlasAppearance)).toMatchObject({
-    shape: "droplet",
-    eyes: "wide",
-    mouth: "smile",
-    eyewear: "headset",
-    neckwear: "scarf",
-    extra: "sparkles",
-    color: "#34B98f",
-  });
-
-  expect(
-    pixelAppearance({
-      ...atlasAppearance,
-      eyes: "squeezed",
-      mouth: "small-frown",
-      headwear: "rainbow-beanie",
-      effect: "little-hearts",
-    }),
-  ).toMatchObject({ eyes: "happy", mouth: "frown", headwear: "beanie", extra: "heart" });
-
-  expect(
-    pixelAppearance({ ...atlasAppearance, headwear: "vr-visor", effect: "none", detail: "glint" }),
-  ).toMatchObject({ eyewear: "visor", extra: "sparkles" });
-
-  expect(appearanceAccent(legacyAppearance)).toBe(legacyAppearance.color);
-  expect(appearanceAccent(atlasAppearance)).toBe(atlasAppearance.customColor);
-  expect(appearanceAccent(base)).toBe(base.color);
-  expect(AgentProfileSchema.parse(viberProfile)).toEqual(viberProfile);
-
-  expect(ViberAppearanceSchema.parse({ ...base, nose: "button" })).toEqual({
-    ...base,
-    nose: "button",
-  });
-
-  expect(pixelAppearance({ ...base, nose: "button" })).toEqual(base);
-
-  expect(pixelAppearance(undefined, viberProfile.id)).toEqual(
-    pixelAppearance(undefined, viberProfile.id),
+  expect(resolveAppearance(undefined, viberProfile.id)).toEqual(
+    resolveAppearance(undefined, viberProfile.id),
   );
 });
 
-it("creates a Viber from a custom color, face parts and accessories chosen on separate tabs", async () => {
+it("upgrades profiles saved by every retired avatar system when they are read", () => {
+  expect(loadAppearance(legacyAppearance)).toEqual({
+    version: 4,
+    shape: "blob",
+    mood: "playful",
+    colors: { body: "#123aBc" },
+    accessory: "glasses",
+  });
+
+  expect(loadAppearance(atlasAppearance)).toEqual({
+    version: 4,
+    shape: "flame",
+    mood: "curious",
+    colors: { body: "#34B98f" },
+    accessory: "none",
+  });
+
+  expect(loadAppearance({ ...defaultAppearance(), accessory: "headphones" })).toEqual(
+    defaultAppearance(),
+  );
+
+  const { customColor: _customColor, ...paletteOnly } = atlasAppearance;
+  expect(loadAppearance(paletteOnly)?.colors).toEqual({ body: "#63d97a" });
+
+  expect(loadAppearance(pixelAppearance)).toEqual({
+    version: 4,
+    shape: "cloud",
+    mood: "playful",
+    colors: { body: "#28ac97" },
+    accessory: "glasses",
+  });
+
+  expect(() => loadAppearance({ ...pixelAppearance, color: "bad input" })).toThrow();
+  expect(() => loadAppearance({ ...pixelAppearance, version: 9 })).toThrow();
+});
+
+it("creates a Viber from colors, face parts and an accessory chosen on separate tabs", async () => {
   const saved = vi.fn();
 
   render(
-    <CreateViberDialog profile={{ ...viberProfile, revision: 0 }} saved={saved} close={vi.fn()} />,
+    <CreateViberDialog
+      profiles={[viberProfile]}
+      profile={{ ...viberProfile, revision: 0, appearance: defaultAppearance() }}
+      saved={saved}
+      close={vi.fn()}
+    />,
   );
 
   expect(screen.getByRole("tab", { name: "Shapes" }).getAttribute("aria-selected")).toBe("true");
 
-  const shapes = within(screen.getByRole("region", { name: "Base shapes" }));
-  expect(shapes.getAllByRole("button")).toHaveLength(8);
-  fireEvent.click(shapes.getByRole("button", { name: "Cloud" }));
+  const region = (name: string) => within(screen.getByRole("region", { name }));
+  expect(region("Base shapes").getAllByRole("button")).toHaveLength(6);
+  fireEvent.click(region("Base shapes").getByRole("button", { name: "Cat" }));
   fireEvent.change(screen.getByLabelText("Custom color"), { target: { value: "#a7238f" } });
-  fireEvent.click(shapes.getByRole("button", { name: "Droplet" }));
-  expect((screen.getByLabelText("Custom color") as HTMLInputElement).value).toBe("#a7238f");
+  expect(screen.queryByRole("button", { name: "Reset shade color" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Glow color"), { target: { value: "#00ff00" } });
+  fireEvent.change(screen.getByLabelText("Shade color"), { target: { value: "#aabbcc" } });
+  fireEvent.click(screen.getByRole("button", { name: "Reset shade color" }));
 
   fireEvent.click(screen.getByRole("tab", { name: "Face" }));
-  expect(screen.queryByRole("region", { name: "Nose" })).toBeNull();
+  fireEvent.click(region("Eyes").getByRole("button", { name: "Sleepy" }));
+  fireEvent.click(region("Mood").getByRole("button", { name: "Curious" }));
 
-  fireEvent.click(
-    within(screen.getByRole("region", { name: "Eyes" })).getByRole("button", { name: "Sparkle" }),
+  expect(region("Eyes").getByRole("button", { name: "Round" }).getAttribute("aria-pressed")).toBe(
+    "true",
   );
 
-  fireEvent.change(screen.getByLabelText("Eyes color"), { target: { value: "#09f3bb" } });
-
-  fireEvent.click(
-    within(screen.getByRole("region", { name: "Mouth" })).getByRole("button", { name: "Smile" }),
-  );
-
-  fireEvent.change(screen.getByLabelText("Mouth color"), { target: { value: "#a0b0f0" } });
+  fireEvent.click(region("Mouth").getByRole("button", { name: "Cat" }));
+  fireEvent.click(region("Brows").getByRole("button", { name: "Soft" }));
 
   fireEvent.click(screen.getByRole("tab", { name: "Accessories" }));
-  fireEvent.click(screen.getByRole("button", { name: "Crown" }));
-  fireEvent.change(screen.getByLabelText("Head color"), { target: { value: "#fd0033" } });
-  fireEvent.click(screen.getByRole("button", { name: "Round" }));
-  fireEvent.click(screen.getByRole("button", { name: "Scarf" }));
-  fireEvent.change(screen.getByLabelText("Neck color"), { target: { value: "#aabbcc" } });
-  fireEvent.click(screen.getByRole("button", { name: "Reset neck color" }));
-  fireEvent.click(screen.getByRole("button", { name: "Sparkles" }));
-  fireEvent.click(screen.getByRole("tab", { name: "Shapes" }));
-  expect(screen.getByRole("button", { name: "Droplet" }).getAttribute("aria-pressed")).toBe("true");
+
+  expect(
+    region("Accessory").getByRole("button", { name: "None" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+
+  fireEvent.click(region("Accessory").getByRole("button", { name: "Crown" }));
 
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New Viber" } });
+  fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Reviews code" } });
+  expect(screen.queryByLabelText("Instructions")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Create Viber" }));
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
 
@@ -179,17 +191,15 @@ it("creates a Viber from a custom color, face parts and accessories chosen on se
     profile: {
       ...viberProfile,
       name: "New Viber",
+      description: "Reviews code",
       appearance: {
-        ...pixelAppearance(undefined, viberProfile.id),
-        shape: "droplet",
-        color: "#a7238f",
-        eyes: "sparkle",
-        mouth: "smile",
-        headwear: "crown",
-        eyewear: "round",
-        neckwear: "scarf",
-        extra: "sparkles",
-        colors: { eyes: "#09f3bb", mouth: "#a0b0f0", headwear: "#fd0033" },
+        version: 4,
+        shape: "cat",
+        mood: "curious",
+        mouth: "cat",
+        brows: "soft",
+        colors: { body: "#a7238f", glow: "#00ff00" },
+        accessory: "crown",
       },
     },
   });
@@ -198,32 +208,32 @@ it("creates a Viber from a custom color, face parts and accessories chosen on se
 it("randomizes the appearance from below the name without changing the name or submitting", () => {
   vi.spyOn(Math, "random").mockReturnValue(0.5);
 
-  const profile = {
-    ...viberProfile,
-    name: "My Viber",
-    revision: 0,
-    appearance: defaultAppearance(),
-  };
-
-  render(<CreateViberDialog profile={profile} saved={vi.fn()} close={vi.fn()} />);
+  render(
+    <CreateViberDialog
+      profiles={[viberProfile]}
+      profile={{
+        ...viberProfile,
+        name: "My Viber",
+        revision: 0,
+        appearance: defaultAppearance(),
+      }}
+      saved={vi.fn()}
+      close={vi.fn()}
+    />,
+  );
 
   const name = screen.getByRole("textbox", { name: "Name" });
   const random = screen.getByRole("button", { name: "Random" });
   expect(name.closest("label")?.nextElementSibling).toBe(random);
   fireEvent.click(random);
 
-  expect(screen.getByRole("img", { name: /#ffca58 droplet/ })).toBeTruthy();
+  expect(screen.getByRole("img", { name: /^#b8f0d8 cat, relaxed mood/ })).toBeTruthy();
   expect((name as HTMLInputElement).value).toBe("My Viber");
   expect(rpc).not.toHaveBeenCalled();
 });
 
 it.each([
-  { kind: "a version 1 appearance", appearance: legacyAppearance },
-  { kind: "a version 2 appearance", appearance: atlasAppearance },
-  {
-    kind: "an older version 3 appearance",
-    appearance: { ...defaultAppearance(), nose: "button" } as const,
-  },
+  { kind: "a saved appearance", appearance: { ...defaultAppearance(), mood: "fierce" as const } },
   { kind: "an absent appearance", appearance: undefined },
 ])(
   "preserves $kind on ordinary edit and saves the chosen parts on appearance edit",
@@ -231,7 +241,15 @@ it.each([
     const original = { ...viberProfile, appearance, description: "Existing profile summary" };
     const saved = vi.fn();
     const close = vi.fn();
-    const dialog = render(<CreateViberDialog profile={original} saved={saved} close={close} />);
+
+    const dialog = render(
+      <CreateViberDialog
+        profiles={[viberProfile]}
+        profile={original}
+        saved={saved}
+        close={close}
+      />,
+    );
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed Viber" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -239,8 +257,17 @@ it.each([
     expect(saved.mock.calls[0][0]).toEqual({ ...original, revision: 2, name: "Renamed Viber" });
 
     dialog.unmount();
-    render(<CreateViberDialog profile={saved.mock.calls[0][0]} saved={saved} close={close} />);
-    fireEvent.click(screen.getByRole("button", { name: "Tall" }));
+
+    render(
+      <CreateViberDialog
+        profiles={[viberProfile]}
+        profile={saved.mock.calls[0][0]}
+        saved={saved}
+        close={close}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Star" }));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
 
@@ -248,7 +275,7 @@ it.each([
       ...original,
       name: "Renamed Viber",
       revision: 3,
-      appearance: { ...pixelAppearance(appearance, original.id), shape: "tall" },
+      appearance: { ...resolveAppearance(appearance, original.id), shape: "star" },
     });
   },
 );
@@ -257,7 +284,14 @@ it("uses keyboard tab navigation and protects appearance edits after save failur
   rpc.mockRejectedValue(new Error("Profile changed. Reload before saving."));
   const close = vi.fn();
 
-  render(<CreateViberDialog profile={viberProfile} saved={vi.fn()} close={close} />);
+  render(
+    <CreateViberDialog
+      profiles={[viberProfile]}
+      profile={viberProfile}
+      saved={vi.fn()}
+      close={close}
+    />,
+  );
 
   const shape = screen.getByRole("tab", { name: "Shapes" });
   fireEvent.keyDown(shape, { key: "ArrowLeft" });
@@ -267,7 +301,7 @@ it("uses keyboard tab navigation and protects appearance edits after save failur
   expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Face" }));
 
   fireEvent.click(
-    within(screen.getByRole("region", { name: "Eyes" })).getByRole("button", { name: "Wink" }),
+    within(screen.getByRole("region", { name: "Eyes" })).getByRole("button", { name: "Sleepy" }),
   );
 
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -277,77 +311,61 @@ it("uses keyboard tab navigation and protects appearance edits after save failur
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await screen.findByText("Profile changed. Reload before saving.");
   expect(close).not.toHaveBeenCalled();
-  expect(screen.getByRole("img", { name: /wink eyes/ })).toBeTruthy();
+  expect(screen.getByRole("img", { name: /sleepy eyes/ })).toBeTruthy();
 });
 
-const drawnPixels = (appearance: PixelAppearance, sample?: AvatarSample) => {
-  const pixels = new Map<string, string>();
+const { shape, eyes, mouth, brows, accessory } = ViberAppearanceSchema.shape;
 
-  const context = {
-    fillStyle: "",
-    clearRect: vi.fn(),
-    fillRect(x: number, y: number, width: number, height: number) {
-      expect([x, y, width, height].every(Number.isInteger)).toBe(true);
-
-      expect(x >= 0 && y >= 0 && x + width <= avatarGridSize && y + height <= avatarGridSize).toBe(
-        true,
-      );
-
-      for (let row = y; row < y + height; row++) {
-        for (let column = x; column < x + width; column++) {
-          pixels.set(`${column},${row}`, this.fillStyle);
-        }
-      }
-    },
+it.each(shape.options)("draws every %s variation as distinct vector art", (value) => {
+  const markup = (props: Parameters<typeof ViberAvatar>[0]) => {
+    const { container, unmount } = render(<ViberAvatar shape={value} {...props} />);
+    const svg = container.querySelector("svg.viber-avatar")!.innerHTML;
+    unmount();
+    return svg.replaceAll(/_r_\w+_/g, "id");
   };
 
-  paintAvatar(context as unknown as CanvasRenderingContext2D, appearance, sample);
-  expect(context.clearRect).toHaveBeenCalledExactlyOnceWith(0, 0, avatarGridSize, avatarGridSize);
-  return pixels;
-};
+  const variations = [
+    eyes.unwrap().options.map((option) => markup({ eyes: option })),
+    mouth.unwrap().options.map((option) => markup({ mouth: option })),
+    brows.unwrap().options.map((option) => markup({ brows: option })),
+    accessory.unwrap().options.map((option) => markup({ accessory: option })),
+    [markup({ variant: "icon" }), markup({ variant: "hero" })],
+  ];
 
-it.each(PixelAppearanceSchema.shape.shape.options)(
-  "renders every face part and accessory for the %s shape and keeps facial features within its outline",
-  (shape) => {
-    const appearance = {
-      ...defaultAppearance(),
-      shape,
-      color: "#28ac97",
-      eyes: "none",
-      mouth: "none",
-    } as const;
+  for (const drawn of variations) {
+    expect(new Set(drawn).size).toBe(drawn.length);
+  }
 
-    const base = drawnPixels(appearance);
-    expect([...base.values()]).toContain(appearance.color);
-    expect(drawnPixels({ ...appearance, eyes: "wink" }, "shape")).toEqual(base);
+  expect(markup({})).toBe(markup({ accessory: "none" }));
+  expect(markup({ variant: "icon" })).not.toContain("<filter");
+});
 
-    for (const part of ["eyes", "mouth", "headwear", "eyewear", "neckwear", "extra"] as const) {
-      for (const value of PixelAppearanceSchema.shape[part].options) {
-        if (value === "none") {
-          continue;
-        }
+it("keeps gradient references separate between avatars and keeps features legible on dark bodies", () => {
+  const { container } = render(
+    <>
+      <ViberAvatar />
+      <ViberAvatar colors={{ body: "#101020" }} eyes="bars" />
+    </>,
+  );
 
-        const selected = { ...appearance, [part]: value };
-        const image = drawnPixels(selected);
-        const changed = [...image.keys()].filter((pixel) => image.get(pixel) !== base.get(pixel));
-        expect(changed.length).toBeGreaterThan(0);
-        expect(drawnPixels(selected, part).size).toBeGreaterThan(0);
+  const ids = [...container.querySelectorAll("[id]")].map((element) => element.id);
+  expect(new Set(ids).size).toBe(ids.length);
 
-        if (part === "eyes" || part === "mouth") {
-          expect(changed.every((pixel) => base.has(pixel) && base.get(pixel) !== "#120b1c")).toBe(
-            true,
-          );
-        }
-      }
-    }
-  },
-);
+  const inks = [...container.querySelectorAll("rect")].map((rect) => rect.getAttribute("fill"));
+  expect(inks).toEqual(["#12121f", "#12121f", "#f1efff", "#f1efff"]);
+});
 
-it("preserves the two lobes and the gap beneath the double blob", () => {
-  const base = drawnPixels({ ...defaultAppearance(), shape: "double-blob" }, "shape");
-  expect(base.has("9,10")).toBe(true);
-  expect(base.has("22,10")).toBe(true);
-  expect(base.has("16,10")).toBe(false);
-  expect(base.has("16,25")).toBe(false);
-  expect(base.has("16,20")).toBe(true);
+it("shows two heroes, one mascot per shape and the design system", () => {
+  render(<AvatarShowcase />);
+
+  expect(screen.getByRole("img", { name: "Cheerful lilac blob mascot" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "Determined ember flame mascot" })).toBeTruthy();
+
+  const items = (name: string, role: string) =>
+    within(screen.getByRole("region", { name })).getAllByRole(role);
+
+  expect(items("Mascot family", "img")).toHaveLength(shape.options.length);
+  expect(items("Shapes", "listitem")).toHaveLength(shape.options.length);
+  expect(items("Eyes", "listitem")).toHaveLength(eyes.unwrap().options.length);
+  expect(items("Mouths", "listitem")).toHaveLength(mouth.unwrap().options.length - 1);
 });

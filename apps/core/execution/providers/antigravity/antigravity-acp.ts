@@ -1,14 +1,14 @@
 import { dirname } from "node:path";
-import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
-import { AdeError, type NormalizedEvent } from "../../domain";
-import type { ProcessInputProtocol } from "../runtime/process";
+import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
+import { AdeError, type NormalizedEvent } from "../../../domain";
+import type { ProcessInputProtocol } from "../../runtime/process";
 import {
+  corruptSessionData,
   object,
   parseLine,
-  withMemoryReference,
   withSystemInstructions,
   type AgentRunRequest,
-} from "./contracts";
+} from "../contracts";
 
 export const antigravitySharedDirectories = (
   request: Pick<AgentRunRequest, "sharedComputer" | "access">,
@@ -66,15 +66,15 @@ const requireResult = (raw: Record<string, unknown>, action: string) => {
 /**
  * Executes a conversational turn against the official Antigravity ACP stdio server.
  * Manages protocol v1 negotiation, scoped session permissions, verified thread resume,
- * private memory recall gating, prompt cancellation, and streamed output events.
+ * prompt cancellation, and streamed output events.
  */
 export const antigravityAcpConversation = (request: AgentRunRequest) => {
   let send: (message: unknown) => void;
   let end: () => void;
   let phase: AcpPhase = "initialize";
   let threadId = request.conversation?.threadId;
-  let inputAccepted = false;
   let cancelled = false;
+  let supportsSessionResume = false;
 
   const tools = new Map<unknown, { name: unknown; kind: unknown }>();
 
@@ -88,12 +88,13 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
       typeof error.code === "number" &&
       typeof error.message === "string" &&
       ((error.code === -32002 && object(error.data).sessionId === threadId) ||
+        corruptSessionData(error.message) ||
         /^(?:ACP )?session (?:not found|does not exist)(?:$|[:.])/i.test(error.message) ||
         error.message === `Session ${threadId} not found` ||
         (error.message.startsWith(`Failed to read session ${threadId}:`) &&
           /:\s*(?:file not found\b|ENOENT\b|no such file or directory\b)/i.test(error.message)))
     ) {
-      throw new AdeError("thread_resume_rejected", "Antigravity could not find the saved thread.");
+      throw new AdeError("thread_resume_rejected", "Antigravity could not load the saved thread.");
     }
 
     const result = requireResult(raw, "session setup");
@@ -103,7 +104,10 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
     }
 
     if (threadId && returnedId !== threadId) {
-      throw new AdeError("provider_failed", "Antigravity returned a different session identity.");
+      throw new AdeError(
+        "thread_resume_rejected",
+        "Antigravity returned a different session identity.",
+      );
     }
 
     return returnedId;
@@ -243,9 +247,10 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
 
         send({ jsonrpc: "2.0", method: "notifications/initialized", params: {} });
 
-        if (threadId && !supportsResume && !supportsLoad) {
+        supportsSessionResume = supportsResume || supportsLoad;
+        if (threadId && !supportsSessionResume) {
           throw new AdeError(
-            "provider_unavailable",
+            "thread_resume_rejected",
             "Antigravity ACP server does not advertise session resume or load.",
           );
         }
@@ -269,17 +274,10 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
       }
 
       const proceedToPrompt = () => {
-        // Saved native thread is now strictly confirmed. Recall facts safely:
-        const memory = request.viberMemory?.recall
-          ? request.viberMemory.recall(threadId)
-          : request.memory;
-
-        const promptText = withMemoryReference({
-          prompt: withSystemInstructions(request.prompt, request.systemInstructions),
-          memory,
-        });
+        const promptText = withSystemInstructions(request.prompt, request.systemInstructions);
 
         phase = "turn_active";
+        request.onPromptDispatch?.(supportsSessionResume);
 
         send({
           jsonrpc: "2.0",
@@ -362,35 +360,12 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
 
       // Handle streaming updates
       if (response.method === "session/update") {
-        if (!matchesActiveSession(response)) {
-          return;
-        }
-
-        const update = object(object(response.params).update);
-        const updateType = String(update.sessionUpdate || "");
-
-        // Acknowledge input exactly once upon the first active turn prompt-related update
-        const isPromptActivity =
-          updateType === "agent_message_chunk" ||
-          updateType === "agent_thought_chunk" ||
-          updateType === "tool_call" ||
-          updateType === "tool_call_update";
-
-        if (!inputAccepted && threadId && !cancelled && isPromptActivity) {
-          inputAccepted = true;
-          request.viberMemory?.onInputAccepted?.(threadId);
-        }
-
         return;
       }
 
       // Handle prompt turn resolution
       if (response.id === 6 && phase === "turn_active") {
-        const res = requireResult(response, "prompt");
-        if (!inputAccepted && threadId && !cancelled && res.stopReason === "end_turn") {
-          inputAccepted = true;
-          request.viberMemory?.onInputAccepted?.(threadId);
-        }
+        requireResult(response, "prompt");
 
         phase = "finished";
         end();
@@ -422,7 +397,7 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
 /**
  * Normalizes ACP JSON-RPC notifications and results into unified Vibestar NormalizedEvents.
  */
-export const antigravityAcpNormalize = (
+export const acpNormalize = (
   raw: Record<string, unknown>,
   tools = new Map<unknown, { name: unknown; kind: unknown }>(),
 ): NormalizedEvent[] => {
@@ -504,7 +479,7 @@ export const antigravityAcpNormalize = (
         kind = "file.changed";
       } else if (
         kindName === "execute" ||
-        ["run_command", "send_command_input", "Bash"].includes(toolName)
+        ["run_command", "send_command_input", "Bash", "shell", "execute"].includes(toolName)
       ) {
         status = reportedStatus ?? (type === "tool_call" ? "pending" : undefined);
 
@@ -518,6 +493,7 @@ export const antigravityAcpNormalize = (
       }
 
       const args = object(update.args ?? update.rawInput ?? update.raw_input);
+      const location = Array.isArray(update.locations) ? object(update.locations[0]) : {};
 
       const contentText = Array.isArray(update.content)
         ? update.content
@@ -542,7 +518,13 @@ export const antigravityAcpNormalize = (
             tool: toolName,
             arguments: args,
             command: args.CommandLine ?? args.command,
-            path: args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.file_path,
+            path:
+              args.Path ??
+              args.AbsolutePath ??
+              args.TargetFile ??
+              args.file_path ??
+              location.path ??
+              args.path,
             status: status === "failed" || status === "ERROR" ? "failed" : status,
             exit_code: update.exitCode ?? update.exit_code,
             stdout:
@@ -570,3 +552,6 @@ export const antigravityAcpNormalize = (
     ? [{ kind: "run.completed", data: result }]
     : [{ kind: "run.failed", data: { stopReason: result.stopReason ?? "missing stop reason" } }];
 };
+
+/** Historical name retained for the Antigravity adapter and its tests. */
+export const antigravityAcpNormalize = acpNormalize;

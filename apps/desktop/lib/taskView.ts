@@ -1,3 +1,4 @@
+import type { ProviderId } from "../../core/domain";
 import { useSyncExternalStore } from "react";
 
 interface ContextAttachment {
@@ -6,13 +7,21 @@ interface ContextAttachment {
   text: string;
 }
 
+export interface TaskMention {
+  id: string;
+  label: string;
+  start: number;
+  end: number;
+}
+
 interface TaskView {
   draft: string;
   draftContext: ContextAttachment[];
+  draftMentions: TaskMention[];
   messageRequest: { id: string; signature: string } | null;
   chatScroll: number;
   chatFollow: boolean;
-  followupProvider: "codex" | "antigravity" | null;
+  followupProvider: ProviderId | null;
   followupModel: string | null;
   followupEffort: string | null;
   persistenceError: string | null;
@@ -60,6 +69,25 @@ const savedLayout = (id: string): Partial<TaskView> => {
             )
             .slice(0, 6)
         : [],
+      draftMentions: Array.isArray(saved.draftMentions)
+        ? saved.draftMentions
+            .filter(
+              (entry): entry is TaskMention =>
+                !!entry &&
+                typeof entry === "object" &&
+                typeof entry.id === "string" &&
+                entry.id.length > 0 &&
+                entry.id.length <= 100 &&
+                typeof entry.label === "string" &&
+                entry.label.length > 0 &&
+                entry.label.length <= 100 &&
+                Number.isInteger(entry.start) &&
+                Number.isInteger(entry.end) &&
+                (entry.start as number) >= 0 &&
+                (entry.end as number) > (entry.start as number),
+            )
+            .slice(0, 160)
+        : [],
       messageRequest:
         saved.messageRequest &&
         typeof saved.messageRequest === "object" &&
@@ -71,7 +99,10 @@ const savedLayout = (id: string): Partial<TaskView> => {
       chatScroll: bounded(saved.chatScroll, 0, 0, Number.MAX_SAFE_INTEGER),
       chatFollow: saved.chatFollow !== false,
       followupProvider:
-        saved.followupProvider === "antigravity" || saved.followupProvider === "codex"
+        saved.followupProvider === "antigravity" ||
+        saved.followupProvider === "codex" ||
+        saved.followupProvider === "opencode" ||
+        saved.followupProvider === "claude"
           ? saved.followupProvider
           : null,
       followupModel: typeof saved.followupModel === "string" ? saved.followupModel : null,
@@ -88,6 +119,7 @@ const state = (id: string): TaskView => {
     value = {
       draft: read(`vibestar.draft.${id}`) || "",
       draftContext: [],
+      draftMentions: [],
       messageRequest: null,
       chatScroll: 0,
       chatFollow: true,

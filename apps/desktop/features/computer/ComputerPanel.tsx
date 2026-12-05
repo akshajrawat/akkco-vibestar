@@ -152,7 +152,7 @@ export const ComputerPanel = ({
       ) : (
         <div className="aspect-[8/5] rounded-xl border border-border-default bg-surface-hover" />
       )}
-      {profileId && <ViberSchedules key={profileId} profileId={profileId} revision={revision} />}
+      {profileId && <ViberSchedules key={profileId} profileIds={[profileId]} revision={revision} />}
     </aside>
   );
 };

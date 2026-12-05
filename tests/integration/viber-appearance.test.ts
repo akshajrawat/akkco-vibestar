@@ -22,18 +22,34 @@ it("round-trips appearance and description through profile RPC and database reop
       ...fixture,
       id: randomUUID(),
       appearance: {
-        version: 1,
-        shape: "capsule",
-        color: "#123aBc",
-        device: "laptop",
-        eyes: "wink",
-        eyebrows: "sharp",
-        glasses: "oversized",
-        accessory: "headphones",
+        ...defaultAppearance(),
+        mood: "playful",
+        colors: { body: "#123aBc" },
+        accessory: "glasses",
       },
     };
 
     await rpc.call("profile.save", { profile: original, expected_revision: null });
+
+    // Saving writes the current format, so store the bytes a retired release left behind.
+    engine.db.run(
+      "UPDATE agent_profile_revisions SET data=? WHERE profile_id=? AND revision=1",
+      JSON.stringify({
+        ...original,
+        appearance: {
+          version: 1,
+          shape: "capsule",
+          color: "#123aBc",
+          device: "laptop",
+          eyes: "wink",
+          eyebrows: "sharp",
+          glasses: "oversized",
+          accessory: "headphones",
+        },
+      }),
+      original.id,
+    );
+
     const scope = { session_id: randomUUID(), profile_id: original.id };
 
     await rpc.call("viber.session.create", {
@@ -63,12 +79,10 @@ it("round-trips appearance and description through profile RPC and database reop
 
     const appearance = {
       ...defaultAppearance(),
-      shape: "double-blob" as const,
-      color: "#ba33c9",
-      headwear: "crown" as const,
-      neckwear: "scarf" as const,
-      extra: "sparkles" as const,
-      colors: { eyes: "#000000", headwear: "#f19e00", neckwear: "#ffffff", extra: "#30d8d0" },
+      shape: "cat" as const,
+      mouth: "grin" as const,
+      colors: { body: "#ba33c9", glow: "#30d8d0", features: "#000000" },
+      accessory: "crown" as const,
     };
 
     const profile = { ...original, id: randomUUID(), appearance, description: "Fixture avatar" };

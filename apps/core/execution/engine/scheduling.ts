@@ -18,7 +18,7 @@ export class EngineScheduling {
   private readonly resourceOwners = new Map<string, string>();
 
   constructor(
-    private readonly host: Pick<Engine, "changed" | "db">,
+    private readonly host: Pick<Engine, "changed" | "db" | "delegations">,
     private readonly state: ExecutionState,
   ) {}
 
@@ -117,10 +117,17 @@ export class EngineScheduling {
   trackActivity = (blocker: ActivityBlocker, stop: () => Promise<void>) => {
     this.assertAvailable();
     this.state.activities.set(blocker.id, { blocker, stop });
-    this.host.changed();
-    return () => {
-      this.state.activities.delete(blocker.id);
+    try {
       this.host.changed();
+    } catch (error) {
+      this.state.activities.delete(blocker.id);
+      throw error;
+    }
+
+    return () => {
+      if (this.state.activities.delete(blocker.id)) {
+        this.host.changed();
+      }
     };
   };
 
@@ -157,6 +164,8 @@ export class EngineScheduling {
 
   private resourceReady = (resource?: ExecutionResource) =>
     !resource || (resource.ready() && !this.resourceOwners.has(resource.id));
+
+  hasExecutionSlot = (key: string) => this.available(key);
 
   assertExecutionSlot = (key: string) => {
     this.assertAvailable();
@@ -312,6 +321,9 @@ export class EngineScheduling {
 
         release?.();
         this.startWaiting();
+        // Queued user messages claim the freed slot first; Viber messages wait for what remains.
+        this.host.delegations.dispatch();
+
         this.host.changed();
       });
 

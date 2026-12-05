@@ -22,6 +22,9 @@ const visibleLimit = 4;
 
 const isActiveStatus = (status: ScheduleStatus) => status === "active";
 
+const finished = ({ status }: ViberSchedule) =>
+  Number(status === "completed" || status === "cancelled");
+
 const statusStyle: Record<ScheduleStatus, string> = {
   pending: "bg-surface-hover text-ink-secondary",
   active: "bg-accent-green/12 text-accent-green",
@@ -53,7 +56,7 @@ const ScheduleIcon = ({ schedule }: { schedule: ViberSchedule }) => {
         <RefreshCw
           size={13}
           aria-hidden="true"
-          className="animate-spin [animation-duration:4s] [@media(prefers-reduced-motion:reduce)]:animate-none"
+          className="animate-spin [animation-duration:4s] motion-reduce:animate-none"
         />
       );
     case "blocked_sign_in":
@@ -73,28 +76,46 @@ const ScheduleIcon = ({ schedule }: { schedule: ViberSchedule }) => {
   }
 };
 
+type OwnedSchedule = ViberSchedule & { profile_id: string };
+
 export const ViberSchedules = ({
-  profileId,
+  profileIds,
+  ownerNames,
+  emptyLabel = "Ask this Viber in chat to set a reminder, recurring check, or scheduled task.",
   revision,
 }: {
-  profileId: string;
+  profileIds: string[];
+  /** Names the Viber behind each schedule when the list combines several. */
+  ownerNames?: Map<string, string>;
+  emptyLabel?: string;
   revision: number;
 }) => {
-  const [schedules, setSchedules] = useState<ViberSchedule[]>();
+  const [loaded, setLoaded] = useState<{ profileKey: string; schedules: OwnedSchedule[] }>();
   const [error, setError] = useState("");
   const [approvalError, setApprovalError] = useState<{ id: string; message: string }>();
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
   const sectionId = useId();
   const [open, setOpen] = useState(true);
+  const profileKey = profileIds.join(",");
+  const schedules = loaded?.profileKey === profileKey ? loaded.schedules : undefined;
 
   useEffect(() => {
     let alive = true;
 
-    void rpc<ViberSchedule[]>("viber.schedule.list", { profile_id: profileId })
+    void Promise.all(
+      profileKey.split(",").map(async (profile_id) => {
+        const rows = await rpc<ViberSchedule[]>("viber.schedule.list", { profile_id });
+        return rows.map((row) => ({ ...row, profile_id }));
+      }),
+    )
       .then((rows) => {
         if (alive) {
-          setSchedules(rows);
+          setLoaded({
+            profileKey,
+            schedules: rows.flat().sort((left, right) => finished(left) - finished(right)),
+          });
+
           setError("");
         }
       })
@@ -107,7 +128,7 @@ export const ViberSchedules = ({
     return () => {
       alive = false;
     };
-  }, [profileId, revision]);
+  }, [profileKey, revision]);
 
   const activeCount = schedules?.filter(({ status }) => isActiveStatus(status)).length ?? 0;
 
@@ -147,9 +168,7 @@ export const ViberSchedules = ({
             Loading schedules…
           </p>
         ) : !schedules.length ? (
-          <p className="mt-2 px-3 py-2.5 text-xs text-ink-secondary">
-            Ask this Viber in chat to set a reminder, recurring check, or scheduled task.
-          </p>
+          <p className="mt-2 px-3 py-2.5 text-xs text-ink-secondary">{emptyLabel}</p>
         ) : (
           <div className="mt-2.5">
             <ul id={listId} className="m-0 grid list-none p-0">
@@ -166,7 +185,7 @@ export const ViberSchedules = ({
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-2">
-                      <span className="min-w-0 break-words text-[13px] font-medium leading-snug text-foreground">
+                      <span className="min-w-0 wrap-break-word text-[13px] font-medium leading-snug text-foreground">
                         {schedule.name}
                       </span>
                       <span
@@ -190,6 +209,7 @@ export const ViberSchedules = ({
                     </div>
 
                     <p className="mb-0 mt-0.5 text-xs text-ink-secondary">
+                      {ownerNames && `${ownerNames.get(schedule.profile_id)} · `}
                       {scheduleCadenceLabel(schedule)} · {schedule.timezone}
                       {!schedule.running && schedule.next_run_at !== null && (
                         <>
@@ -214,7 +234,7 @@ export const ViberSchedules = ({
                     {schedule.status !== "cancelled" && (
                       <details className="mt-1 text-xs text-ink-secondary">
                         <summary className="cursor-pointer">Instructions</summary>
-                        <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words">
+                        <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap wrap-break-word">
                           {schedule.instructions}
                         </p>
                       </details>
@@ -239,13 +259,21 @@ export const ViberSchedules = ({
                               setApprovalError(undefined);
 
                               void rpc<ViberSchedule>("viber.schedule.approveBrowser", {
-                                profile_id: profileId,
+                                profile_id: schedule.profile_id,
                                 schedule_id: schedule.id,
                                 revision: schedule.browser_approval_revision,
                               })
                                 .then((approved) => {
-                                  setSchedules((rows) =>
-                                    rows?.map((row) => (row.id === approved.id ? approved : row)),
+                                  setLoaded(
+                                    (current) =>
+                                      current && {
+                                        ...current,
+                                        schedules: current.schedules.map((row) =>
+                                          row.id === approved.id
+                                            ? { ...approved, profile_id: row.profile_id }
+                                            : row,
+                                        ),
+                                      },
                                   );
                                 })
                                 .catch((reason: unknown) =>
@@ -270,7 +298,7 @@ export const ViberSchedules = ({
                     {schedule.last_result && schedule.last_result !== schedule.error && (
                       <details className="mt-1 text-xs text-ink-secondary">
                         <summary className="cursor-pointer">Last result</summary>
-                        <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words">
+                        <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap wrap-break-word">
                           {schedule.last_result}
                         </p>
                       </details>

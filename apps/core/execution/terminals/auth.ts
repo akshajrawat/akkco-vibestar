@@ -5,6 +5,7 @@ import { spawn, type IPty } from "node-pty";
 import { AdeError, type CoreEvent } from "../../domain";
 import { cleanEnvironment, terminateGroup } from "../runtime/process";
 import { StreamRedactor } from "../output/stream-redactor";
+import { claudeLoginDirectory, readClaudeAuthMode } from "../providers/claude";
 import { OutputBudget } from "../output/bounded-output";
 
 export class AuthSessions {
@@ -15,18 +16,34 @@ export class AuthSessions {
     private readonly emit: (e: CoreEvent) => void,
   ) {}
 
-  connect = (provider: string) => {
+  connect = async (provider: string) => {
     const program =
       provider === "codex"
         ? "codex"
         : provider === "antigravity"
           ? "agy"
-          : provider === "github"
-            ? "gh"
-            : null;
+          : provider === "opencode"
+            ? "opencode"
+            : provider === "claude"
+              ? "claude"
+              : provider === "github"
+                ? "gh"
+                : null;
 
     if (!program) {
       throw new AdeError("invalid_input", "Unknown provider");
+    }
+
+    const env = cleanEnvironment();
+    if (program === "claude") {
+      if ((await readClaudeAuthMode()) !== "subscription") {
+        throw new AdeError(
+          "invalid_state",
+          "Switch Claude authentication to Claude Code subscription before starting native CLI sign-in.",
+        );
+      }
+
+      env.CLAUDE_CONFIG_DIR = await claudeLoginDirectory(true);
     }
 
     if (this.sessions.size >= 4) {
@@ -42,12 +59,14 @@ export class AuthSessions {
       program,
       program === "codex"
         ? ["login"]
-        : program === "gh"
-          ? ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https"]
-          : [],
+        : program === "opencode" || program === "claude"
+          ? ["auth", "login"]
+          : program === "gh"
+            ? ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https"]
+            : [],
       {
         cwd: this.cwd,
-        env: cleanEnvironment() as Record<string, string>,
+        env: env as Record<string, string>,
         name: "xterm-256color",
         cols: 110,
         rows: 28,
