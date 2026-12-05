@@ -136,3 +136,22 @@
 .chat-input textarea {
   @apply block bg-transparent [border:0] p-[4px_1px_9px] resize-none min-h-15.5 max-h-[180px] text-[13px];
 }
+
+.viber-context-handoff {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.viber-context-handoff::before,
+.viber-context-handoff::after {
+  content: "";
+  flex: 1 0 0.5rem;
+  border-top: 1px solid var(--border);
+}

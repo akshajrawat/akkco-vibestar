@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Engine } from "../../apps/core/execution/engine";
 import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
@@ -75,6 +75,11 @@ class DelegationProvider extends CodexProvider {
       log({ type: "thread.started", thread_id: ${JSON.stringify(request.conversation?.threadId ?? request.runId)} });`;
 
     const delivered = request.prompt.includes(deliveredMarker);
+
+    const continuesHeldTask =
+      request.prompt === continueLabel &&
+      this.children.at(-1)?.prompt.includes("Hold until released.");
+
     (delivered ? this.children : this.turns).push(request);
 
     const body = delivered
@@ -91,7 +96,7 @@ class DelegationProvider extends CodexProvider {
         }[this.child]
       : request.prompt.includes(resumedMarker)
         ? `reply("Resumed.");`
-        : request.prompt.includes("Hold")
+        : continuesHeldTask || request.prompt.includes("Hold")
           ? `const until = () => fs.existsSync("release") ? reply("Held.") : setTimeout(until, 20);
            process.on('SIGTERM', () => process.exit(0));
            until();`
@@ -519,18 +524,21 @@ it("lets a user message waiting for the same Viber run before the queued Viber m
 });
 
 it("stops a delivered message from the other Viber's chat as usual and continues it in the sender's checkout", async () => {
+  // Continue resumes the stopped turn in the Reviewer's existing native session.
+  const chat = createSession(target);
+  await settled(sendTo(chat, "Say hello."));
+
   provider.child = "wait";
   provider.script = [delegate()];
   await settled(send("Ask the Reviewer."));
   await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
   await invoked();
 
-  const chat = chatOf(target);
   await engine.viberSessions.cancel(chat.id, target);
   await finished("cancelled");
 
   expect(engine.delegations.store.get(delegationRows()[0].id).result).toBeNull();
-  const [stopped] = messages(chat);
+  const stopped = messages(chat).at(-1)!;
   expect(stopped).toMatchObject({ status: "cancelled", sent_by: "Implementer" });
   expect(transcript(session)).toContain(checkoutWarning("was stopped"));
 
@@ -545,6 +553,8 @@ it("stops a delivered message from the other Viber's chat as usual and continues
       acknowledge_uncertain: true,
     }),
   );
+
+  expect(provider.turns.at(-1)?.prompt).toBe(continueLabel);
 
   expect(provider.turns.at(-1)!.cwd).toBe(
     engine.viberSessions.store.workspace(session.id).worktree_path,
@@ -774,7 +784,7 @@ it("stops waiting when the sender is stopped and keeps the accepted message runn
   expect(transcript(session).some((line) => line.includes("may have changed files"))).toBe(false);
 });
 
-it("sends a message queued behind the user's recovery choice once the chat is cleared", async () => {
+it("sends a queued message once the user stops the turn it waited behind", async () => {
   const chat = createSession(target);
   const hold = sendTo(chat, "Hold until released.");
   await expect.poll(() => provider.turns.length, { timeout: 15000 }).toBe(1);
@@ -783,20 +793,10 @@ it("sends a message queued behind the user's recovery choice once the chat is cl
   await settled(send("Ask the Reviewer."));
   expect(results()[0].result).toMatchObject({ status: "queued" });
 
-  // The stopped turn may have changed files, so the chat waits for the user's choice.
+  // An intentional Stop needs no review, so the queued message runs without a user choice.
   await engine.viberSessions.cancel(chat.id, target);
   await settled(hold, "cancelled");
   engine.delegations.dispatch();
-  expect(delegationRows()[0].status).toBe("queued");
-  expect(provider.children).toEqual([]);
-
-  engine.viberSessions.send({
-    session_id: chat.id,
-    profile_id: target,
-    request_id: randomUUID(),
-    content: "/clear",
-    history_ids: [],
-  });
 
   await expect.poll(() => delegationRows()[0].status, { timeout: 15000 }).toBe("completed");
   expect(provider.children).toHaveLength(1);
@@ -970,46 +970,70 @@ it("runs parallel requests one at a time in the sender's checkout and resumes th
   expect(provider.turns.filter(({ prompt }) => prompt.includes(resumedMarker))).toHaveLength(1);
 });
 
-it("warns the sender when a Continue in its checkout stops after it may have changed files", async () => {
-  provider.child = "wait";
-  provider.script = [delegate({ task: "Hold until released." })];
-  await settled(send("Ask the Reviewer."));
-  await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
-  await invoked();
+it.each([false, true])(
+  "settles a stopped Continue through checkout cleanup (cleanup fails: %s)",
+  async (cleanupFails) => {
+    // Continue resumes the stopped turn in the Reviewer's existing native session.
+    const chat = createSession(target);
+    await settled(sendTo(chat, "Say hello."));
 
-  const chat = chatOf(target);
-  await engine.viberSessions.cancel(chat.id, target);
-  await finished("cancelled");
-  const [stopped] = messages(chat);
+    provider.child = "wait";
+    provider.script = [delegate({ task: "Hold until released." })];
+    await settled(send("Ask the Reviewer."));
+    await expect.poll(() => provider.children.length, { timeout: 15000 }).toBe(1);
+    await invoked();
 
-  const continued = engine.viberSessions.send({
-    session_id: chat.id,
-    profile_id: target,
-    request_id: randomUUID(),
-    content: continueLabel,
-    history_ids: [],
-    continue_message_id: stopped.id,
-    acknowledge_uncertain: true,
-  });
+    await engine.viberSessions.cancel(chat.id, target);
+    await finished("cancelled");
+    const stopped = messages(chat).at(-1)!;
 
-  await expect
-    .poll(
-      () =>
-        engine.db.all<{ effects: string }>(
-          "SELECT effects FROM viber_messages WHERE id=?",
-          continued.id,
-        )[0]?.effects,
-      { timeout: 15000 },
-    )
-    .toBe("possible");
+    const continued = engine.viberSessions.send({
+      session_id: chat.id,
+      profile_id: target,
+      request_id: randomUUID(),
+      content: continueLabel,
+      history_ids: [],
+      continue_message_id: stopped.id,
+      acknowledge_uncertain: true,
+    });
 
-  await engine.viberSessions.cancel(chat.id, target);
-  await settled(continued, "cancelled");
+    await expect
+      .poll(
+        () =>
+          engine.db.all<{ effects: string }>(
+            "SELECT effects FROM viber_messages WHERE id=?",
+            continued.id,
+          )[0]?.effects,
+        { timeout: 15000 },
+      )
+      .toBe("possible");
 
-  expect(
-    transcript(session).filter((line) => line === checkoutWarning("was stopped")),
-  ).toHaveLength(2);
-});
+    const warnings = () =>
+      transcript(session).filter((line) => line === checkoutWarning("was stopped"));
+
+    if (cleanupFails) {
+      const warn = vi
+        .spyOn(engine.delegations.store, "warnContinuation")
+        .mockImplementationOnce(() => {
+          throw new Error("Could not record the checkout warning");
+        });
+
+      try {
+        await expect(engine.viberSessions.cancel(chat.id, target)).rejects.toThrow(
+          "Could not record the checkout warning",
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    } else {
+      await engine.viberSessions.cancel(chat.id, target);
+      expect(warnings()).toHaveLength(2);
+    }
+
+    expect(messages(chat).at(-1)).toMatchObject({ id: continued.id, status: "cancelled" });
+    await settled(send("Use my checkout again."));
+  },
+);
 
 it("queues the task behind the busy Viber's own work and resumes the waiting sender afterwards", async () => {
   const chat = createSession(target);
@@ -1137,7 +1161,7 @@ it("stops waiting when the sender's suspended turn was interrupted by a restart"
   await finished("completed");
   engine.delegations.dispatch();
   expect(waitingFor()).toEqual([]);
-  expect(engine.viberSessions.detail(session.id, source).recovery_required).toBe(true);
+  expect(engine.viberSessions.store.requiresRecovery(session.id, source)).toBe(true);
   expect(provider.turns.some(({ prompt }) => prompt.includes(resumedMarker))).toBe(false);
 });
 

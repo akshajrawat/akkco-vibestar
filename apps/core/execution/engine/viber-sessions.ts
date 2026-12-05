@@ -13,10 +13,8 @@ import type { AgentRunner } from "../agents/agent-runner";
 import type { EngineScheduling } from "./scheduling";
 import type { ExecutionState } from "./state";
 import { ViberSessionStore, ViberStore } from "../../vibers/store";
-import {
-  ViberSessionSendSchema,
-  type ViberContinuationPrepareSchema,
-} from "../../vibers/contracts";
+import { ViberSessionSendSchema } from "../../vibers/contracts";
+import { historyInstructions } from "../../vibers/handoff";
 import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
@@ -43,7 +41,8 @@ export class ViberSessions {
 
   readonly userActions: UserActions;
 
-  private readonly preparing = new Set<string>();
+  /** Settles after each session's latest turn records its final status and releases its checkout. */
+  private readonly turns = new Map<string, Promise<unknown>>();
 
   /** Sessions whose checkout a turn in another Viber's chat is using. */
   private readonly lentCheckouts = new Set<string>();
@@ -103,71 +102,6 @@ export class ViberSessions {
     return this.host.git.assertOwnedTask(assignment);
   };
 
-  prepareContinuation = async (input: z.output<typeof ViberContinuationPrepareSchema>) => {
-    const key = `viber:${input.session_id}`;
-    if (this.preparing.has(key) || this.operations.isQueued(key)) {
-      throw new AdeError("busy", "This Viber is already preparing or handling a message.");
-    }
-
-    this.preparing.add(key);
-
-    try {
-      await this.operations.withExecutionSlot(
-        key,
-        "Prepare Viber continuation",
-        this.state.repositoryController.signal,
-        async (signal) => {
-          let preparation = this.store.continuationPreparation(input);
-          if (!preparation || preparation.execution.provider === "claude") {
-            this.store.finishContinuationPreparation(input);
-            return;
-          }
-
-          if (preparation.execution.provider !== "codex") {
-            throw new AdeError(
-              "context",
-              "This provider cannot prepare a stopped turn without starting one. Continue with the original provider, or start a new instruction with the selected provider.",
-            );
-          }
-
-          const workspace = await this.prepareWorkspace(input.session_id, input.profile_id, signal);
-
-          const preload = (plan: NonNullable<typeof preparation>) =>
-            this.runner.preloadViberThread(input.session_id, workspace, plan, signal);
-
-          let prepared;
-          try {
-            prepared = await preload(preparation);
-          } catch (error) {
-            if (
-              !preparation.thread ||
-              !(error instanceof AdeError) ||
-              error.kind !== "thread_resume_rejected"
-            ) {
-              throw error;
-            }
-
-            // The selected target is missing. Prepare a replacement without starting a turn.
-            preparation = this.store.continuationPreparation(input, true);
-            if (!preparation) {
-              throw error;
-            }
-
-            prepared = await preload(preparation);
-          }
-
-          signal.throwIfAborted();
-          this.store.finishContinuationPreparation(input, { ...preparation, ...prepared });
-        },
-      );
-    } finally {
-      this.preparing.delete(key);
-    }
-
-    this.host.changed();
-    return this.detail(input.session_id, input.profile_id);
-  };
-
   send = (raw: z.input<typeof ViberSessionSendSchema>) => {
     const input = ViberSessionSendSchema.parse(raw);
     this.host.assertAvailable();
@@ -195,13 +129,7 @@ export class ViberSessions {
       return cleared;
     }
 
-    const turn = this.sendTurn(input);
-
-    void turn.done.catch((error: unknown) => {
-      process.stderr.write(`Could not finish a Viber turn: ${redact(String(error))}\n`);
-    });
-
-    return turn.message;
+    return this.sendTurn(input).message;
   };
 
   deliver = (raw: z.input<typeof ViberSessionSendSchema>, delivered: DeliveredMessage) => {
@@ -430,11 +358,14 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
   private sendTurn = (input: SendRequest, delivered?: DeliveredMessage) => {
     const key = `viber:${input.session_id}`;
-    if (this.preparing.has(key) || this.operations.isQueued(key)) {
-      throw new AdeError("busy", "This Viber is already preparing or handling a queued message.");
+    if (this.operations.isQueued(key)) {
+      throw new AdeError("busy", "This Viber is already handling a queued message.");
     }
 
     this.state.repositoryController.signal.throwIfAborted();
+    if (input.continue_message_id && this.userActions.list(input.session_id).length) {
+      throw new AdeError("busy", "Resolve the pending user action before continuing.");
+    }
 
     const shareWorkspace =
       input.shared_computer && this.host.db.settings().allow_viber_communication;
@@ -456,7 +387,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       if (
         this.lentCheckouts.has(checkout.sessionId) ||
         this.host.isActive(senderKey) ||
-        this.preparing.has(senderKey) ||
         this.operations.isQueued(senderKey)
       ) {
         throw new AdeError("busy", "The sender's checkout is in use. Try again when it is free.");
@@ -548,6 +478,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
             const tools = [
               skillTool,
+              this.store.historyTool(input.session_id, input.request_id),
               evidence.tool,
               ...schedulingTools(
                 this.host.schedules,
@@ -683,6 +614,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                           .filter(Boolean)
                           .join("\n\n")
                       : systemInstructions,
+                  turnInstructions: historyInstructions(input.continue_message_id),
                   conversation: snapshot.conversation,
                   originalPrompt: snapshot.originalPrompt,
                   viberSession: {
@@ -738,7 +670,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             input.request_id,
             signal.aborted ? (this.state.closed ? "interrupted" : "cancelled") : "failed",
             undefined,
-            signal.aborted ? undefined : String(error),
+            signal.aborted ? undefined : error instanceof AdeError ? error : String(error),
           );
         } finally {
           this.host.changed();
@@ -765,11 +697,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       this.host.changed();
     });
 
-    if (checkout) {
-      this.lentCheckouts.add(checkout.sessionId);
-    }
-
-    const done = checkout
+    const cleanedUp = checkout
       ? finished.finally(() => {
           this.lentCheckouts.delete(checkout.sessionId);
           // A delivered message warns its sender through its delegation; a Continue warns here.
@@ -782,6 +710,23 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           }
         })
       : finished;
+
+    const done = cleanedUp.finally(() => {
+      if (this.turns.get(key) === done) {
+        this.turns.delete(key);
+      }
+    });
+
+    this.turns.set(key, done);
+    if (checkout) {
+      this.lentCheckouts.add(checkout.sessionId);
+    }
+
+    if (!delivered) {
+      void done.catch((error: unknown) => {
+        process.stderr.write(`Could not finish a Viber turn: ${redact(String(error))}\n`);
+      });
+    }
 
     this.host.changed();
     return { message: this.store.previous(input)!, done };
@@ -796,7 +741,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
       queued: this.operations.isQueued(`viber:${sessionId}`),
       waiting_for: this.host.delegations.store.waitingFor(sessionId),
       runs: this.host.db.all(
-        "SELECT * FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
+        "SELECT *,json_extract(execution,'$.contextRecovery') AS context_recovery FROM utility_runs WHERE viber_session_id=? ORDER BY rowid",
         sessionId,
       ),
       events: this.host.db.all(
@@ -811,7 +756,9 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
     this.store.session(sessionId, profileId);
     this.host.delegations.store.dropWait(sessionId);
 
+    const stopped = this.turns.get(`viber:${sessionId}`);
     await this.operations.stopActivity(`run:viber:${sessionId}`);
+    await stopped;
 
     // The stopped turn may have suspended itself before it ended.
     this.host.delegations.store.dropWait(sessionId);

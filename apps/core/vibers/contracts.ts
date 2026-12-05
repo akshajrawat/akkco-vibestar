@@ -119,11 +119,6 @@ export const ViberSessionSendSchema = ViberSessionScopeSchema.extend({
 
 export const continueLabel = "Continue where you left off.";
 
-export const ViberContinuationPrepareSchema = ViberSessionScopeSchema.extend({
-  continue_message_id: identity,
-  selection: ConversationSelectionSchema,
-}).strict();
-
 export const ViberThreadSchema = z.object({
   thread_id: z.string().min(1).max(500),
   provider: AgentExecutionSchema.shape.provider,
@@ -132,7 +127,7 @@ export const ViberThreadSchema = z.object({
   configuration: z.string(),
   status: z.enum(["ready", "uncertain"]),
   history_rowid: z.number().int().positive().optional(),
-  prepared_for: identity.optional(),
+  history_after_rowid: z.number().int().nonnegative().optional(),
 });
 
 export const ViberSessionSchema = z.object({
@@ -160,8 +155,10 @@ export const ViberMessageSnapshotSchema = z.object({
     })
     .default({}),
   originalPrompt: z.string().optional(),
-  referenceOnly: z.literal(true).optional(),
+  originalHistoryIds: ViberSessionSendSchema.shape.history_ids.optional(),
+  nativeContinuation: z.literal(true).optional(),
   historyRowid: z.number().int().positive().optional(),
+  historyAfterRowid: z.number().int().positive().optional(),
 });
 
 export const ViberMessageSchema = z.object({
@@ -222,7 +219,9 @@ export interface ViberNavigation {
 export interface ViberSessionDetail {
   session: ViberSession;
   messages: ViberMessage[];
-  recovery_required: boolean;
+  continuable_message_id: string | null;
+  continuation_provider?: ViberSession["selection"]["provider"];
+  native_session_lost?: true;
   claude_can_continue?: boolean;
   claude_session_lost?: true;
   queued?: boolean;

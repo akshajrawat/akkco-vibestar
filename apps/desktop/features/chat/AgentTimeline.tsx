@@ -294,6 +294,7 @@ export const AgentTimeline = ({
             style={message.role === "user" ? from?.style : undefined}
           >
             {message.status === "cancelled" && <small className="subtle">cancelled</small>}
+            {message.status === "interrupted" && <small className="subtle">interrupted</small>}
             {message.role === "assistant" && message.status === "failed" && (
               <small className="subtle">failed</small>
             )}

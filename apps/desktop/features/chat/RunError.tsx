@@ -58,6 +58,7 @@ export const RunError = ({ error, run }: { error: string; run?: Run }) => {
 
   const cancelled =
     run?.status === "cancelled" ||
+    run?.status === "interrupted" ||
     (!run && !guidance && /cancelled|stopped|interrupt/i.test(reason));
 
   const title = cancelled ? "Response stopped." : (guidance ?? "The response couldn't finish.");

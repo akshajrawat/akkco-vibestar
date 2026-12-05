@@ -524,6 +524,8 @@ export const runClaudeWorker = async (
     void closed.catch(() => {});
     child.stdin.on("error", () => child.kill());
 
+    emit({ type: "prompt_dispatched" });
+
     child.stdin.end(
       JSON.stringify({
         type: "user",

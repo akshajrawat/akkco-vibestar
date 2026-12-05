@@ -207,7 +207,11 @@ it.each([false, true])(
           expect(emit).not.toHaveBeenCalledWith({ type: "resume_missing" });
         } else {
           await running;
-          expect(emit.mock.calls).toEqual([[{ type: "resume_missing" }]]);
+
+          expect(emit.mock.calls).toEqual([
+            [{ type: "prompt_dispatched" }],
+            [{ type: "resume_missing" }],
+          ]);
         }
       },
       turn.resume,
@@ -222,7 +226,7 @@ it("forwards reconnect guidance for a CLI authentication failure on stdout", asy
     process.exitCode = 1;`,
     async (running, emit) => {
       await expect(running).rejects.toThrow();
-      const [failure] = emit.mock.calls[0];
+      const [failure] = emit.mock.calls.filter(([frame]) => frame.type === "failure")[0];
 
       expect(new ClaudeProvider().normalize(failure)).toEqual([
         { kind: "run.failed", data: { message: claudeApiKeyInstructions } },
@@ -315,6 +319,7 @@ it("reports other structured startup failures without trying to resume", async (
       await expect(running).rejects.toThrow("did not finish the turn");
 
       expect(emit.mock.calls).toEqual([
+        [{ type: "prompt_dispatched" }],
         [
           {
             type: "failure",
@@ -974,7 +979,9 @@ it.each(["unaccepted", "missing", "lost", "usable"] as const)(
 
         expect(evidence).toHaveLength(state === "usable" ? 1 : 0);
         if (state === "usable") {
-          expect(evidence[0][0].session_id).toBe(emit.mock.calls[0][0].session_id);
+          expect(evidence[0][0].session_id).toBe(
+            emit.mock.calls.find(([frame]) => frame.type === "session")?.[0].session_id,
+          );
         }
 
         expect(emit.mock.calls.some(([frame]) => frame.type === "failure")).toBe(false);

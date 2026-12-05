@@ -638,7 +638,6 @@ export class ClaudeProvider implements AgentProvider {
     acp: false,
     printConversations: false,
     nativeConversations: true,
-    preload: false,
     memory: false,
     systemInstructionsOnce: false,
     schedules: true,
@@ -743,6 +742,10 @@ export class ClaudeProvider implements AgentProvider {
 
     const receive = (line: string) => {
       const raw = object(JSON.parse(line));
+      if (raw.type === "prompt_dispatched") {
+        request.onPromptDispatch?.(true);
+      }
+
       if (raw.type === "accepted" && typeof raw.session_id === "string" && !accepted) {
         accepted = true;
         request.preload?.onInjected?.(raw.session_id);
@@ -800,7 +803,9 @@ export class ClaudeProvider implements AgentProvider {
         receive,
         receiveCancellation: (line: string) => {
           const raw = object(JSON.parse(line));
-          if (raw.type === "stopped_session" && typeof raw.session_id === "string") {
+          if (raw.type === "prompt_dispatched") {
+            request.onPromptDispatch?.(true);
+          } else if (raw.type === "stopped_session" && typeof raw.session_id === "string") {
             request.onStoppedSession?.(raw.session_id, raw.usable === true);
           }
         },
