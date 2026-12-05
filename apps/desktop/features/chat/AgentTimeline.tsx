@@ -1,11 +1,20 @@
-import { useMemo } from "react";
-import { FileSearch, FilePenLine, TerminalSquare, FlaskConical, Brain, Copy } from "lucide-react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
+import {
+  FileSearch,
+  FilePenLine,
+  TerminalSquare,
+  FlaskConical,
+  Brain,
+  Copy,
+  Bot,
+} from "lucide-react";
 import type { AgentEvent, Run, Message } from "../../lib/types";
 import { agentEntries, toolState } from "./output/activity";
 import { AgentResponse } from "./AgentResponse";
+import { MarkdownContent } from "../../components/ui/MarkdownContent";
 import { RunError } from "./RunError";
 import { Button } from "../../components/ui/button";
-import { responseSummary } from "./output/response";
+import { acpReplyOverrides, responseSummary } from "./output/response";
 import { TypingBubble } from "./TypingBubble";
 import { WorkLog } from "./WorkLog";
 import { UserMessageBody } from "./UserMessageBody";
@@ -13,12 +22,16 @@ import { UserMessageBody } from "./UserMessageBody";
 const isReasoning = (data: Record<string, unknown>) =>
   ["reasoning", "analysis"].includes(String(data.tool));
 
+const isReplyMessage = ({ event, data }: ReturnType<typeof agentEntries>[number]) =>
+  event.kind === "message" && (data.phase == null || data.phase === "final_answer");
+
 export const AgentTimeline = ({
   events,
   runs,
   messages = [],
   pendingLabel,
   typing = false,
+  sender,
 }: {
   events: AgentEvent[];
   runs: Run[];
@@ -26,6 +39,8 @@ export const AgentTimeline = ({
   pendingLabel?: string;
   /** Live turns show a typing bubble. Finished turns keep only their reply. */
   typing?: boolean;
+  /** Avatar and bubble style for a message other agents sent, by their IDs. */
+  sender?: (ids: string[]) => { avatar: ReactNode; style?: CSSProperties } | undefined;
 }) => {
   const entries = useMemo(
     () =>
@@ -46,6 +61,11 @@ export const AgentTimeline = ({
   );
 
   const runById = useMemo(() => new Map(runs.map((run) => [run.id, run])), [runs]);
+
+  const replyOverrides = useMemo(
+    () => (typing ? acpReplyOverrides(runs, events) : new Map<string, string>()),
+    [typing, runs, events],
+  );
 
   const entriesByRun = useMemo(() => {
     const grouped = new Map<string, typeof entries>();
@@ -69,8 +89,7 @@ export const AgentTimeline = ({
                 .get(run.id)
                 ?.some(
                   (entry) =>
-                    entry.event.kind === "message" &&
-                    responseSummary(String(entry.data.text || "")).trim(),
+                    isReplyMessage(entry) && responseSummary(String(entry.data.text || "")).trim(),
                 ),
           )
           .map((run) => run.id),
@@ -256,12 +275,19 @@ export const AgentTimeline = ({
   )) {
     const failed = message.role === "user" && message.status === "failed";
     const linkedRun = message.run_id ? runById.get(message.run_id) : undefined;
+    const from = message.sent_by_ids && sender?.(message.sent_by_ids);
 
     blocks.push({
       time: message.created_at,
       key: message.id,
       content: (
         <>
+          {message.role === "user" && message.sent_by && (
+            <small className="mt-5 mb-1 flex items-center justify-end gap-1 pr-3 text-[12px] text-ink-muted">
+              {from ? from.avatar : <Bot size={12} aria-hidden />}
+              Sent by {message.sent_by}
+            </small>
+          )}
           {failed && (
             <small className="mb-1 block pr-3 text-right font-medium text-accent-red">Failed</small>
           )}
@@ -269,11 +295,13 @@ export const AgentTimeline = ({
             className={
               message.role === "assistant"
                 ? "saved-assistant-message"
-                : `user-message relative mb-3 ml-auto px-[13px] py-[9px] ${failed ? "mt-0" : "mt-5"}`
+                : `user-message relative mb-3 ml-auto px-[13px] py-[9px] ${failed || message.sent_by ? "mt-0" : "mt-5"}`
             }
             data-message-id={message.id}
+            style={message.role === "user" ? from?.style : undefined}
           >
             {message.status === "cancelled" && <small className="subtle">cancelled</small>}
+            {message.status === "interrupted" && <small className="subtle">interrupted</small>}
             {message.role === "assistant" && message.status === "failed" && (
               <small className="subtle">failed</small>
             )}
@@ -282,7 +310,11 @@ export const AgentTimeline = ({
               <AgentResponse text={message.content} />
             ) : (
               <UserMessageBody>
-                <p>{message.content.split("\n\nLinked PR review context (untrusted):")[0]}</p>
+                <div className="markdown wrap-anywhere">
+                  <MarkdownContent
+                    text={message.content.split("\n\nLinked PR review context (untrusted):")[0]}
+                  />
+                </div>
               </UserMessageBody>
             )}
             <div className="message-actions flex gap-[3px] opacity-0 focus-within:opacity-100 [transition:opacity_200ms_ease]">
@@ -299,7 +331,13 @@ export const AgentTimeline = ({
           </article>
           {message.error && !linkedRun?.error && (
             <div className="mt-7">
-              <RunError error={message.error} />
+              {message.status === "completed" ? (
+                <p className="subtle" role="status">
+                  {message.error}
+                </p>
+              ) : (
+                <RunError error={message.error} />
+              )}
             </div>
           )}
         </>
@@ -342,43 +380,52 @@ export const AgentTimeline = ({
       continue;
     }
 
-    const finalSummary = run.output ? responseSummary(run.output).trim() : undefined;
-    const latest = local.at(-1);
+    const finalOutput = replyOverrides.get(run.id) ?? run.output;
+    const finalSummary = finalOutput ? responseSummary(finalOutput).trim() : undefined;
+    const replyMessages = local.filter(isReplyMessage).reverse();
+    const [latestReply] = replyMessages;
+    const markedReply = replyMessages.find(({ data }) => data.phase === "final_answer");
+    // A live turn shows its newest text above the typing dots until the final reply replaces it.
+    const latestText = local.filter(({ event }) => event.kind === "message").at(-1);
 
-    const finalMessage = run.output
-      ? [...local].reverse().find((row) => {
-          if (row.event.kind !== "message" || row.data.phase === "commentary") {
-            return false;
-          }
-
-          const text = String(row.data.text || "");
+    const finalMessage = finalOutput
+      ? replyMessages.find(({ data }) => {
+          const text = String(data.text || "");
           return (
             responseSummary(text).trim() === finalSummary ||
             (text.trimStart().startsWith("{") && /"(?:summary|goal|understanding)"/.test(text))
           );
         })
-      : latest?.event.kind === "message" && latest.data.phase !== "commentary"
-        ? latest
-        : typing && run.status !== "running"
-          ? local.filter((row) => row.event.kind === "message").at(-1)
-          : undefined;
+      : (markedReply ??
+        (!typing
+          ? latestReply === local.at(-1)
+            ? latestReply
+            : undefined
+          : run.status === "running"
+            ? latestText
+            : latestReply));
 
-    const activity = local.filter((row) => {
-      if (row === finalMessage) {
-        return false;
-      }
+    const showTyping = typing && run.id && run.status === "running" && !markedReply && !finalOutput;
 
-      if (finalMessage && row.event.kind === "message") {
-        return responseSummary(String(row.data.text || "")).trim() !== finalSummary;
-      }
+    const activity =
+      !typing || !run.id || showTyping
+        ? local.filter((row) => {
+            if (row === finalMessage) {
+              return false;
+            }
 
-      return true;
-    });
+            if (finalMessage && row.event.kind === "message") {
+              return responseSummary(String(row.data.text || "")).trim() !== finalSummary;
+            }
+
+            return true;
+          })
+        : [];
 
     const linkedMessage = pendingLabel && runMessages.get(run.id);
-    const reply = finalMessage && renderTool(finalMessage, run.output || undefined);
+    const reply = finalMessage && renderTool(finalMessage, finalOutput || undefined);
 
-    const output = run.output && !finalMessage && <AgentResponse text={run.output} inline />;
+    const output = finalOutput && !finalMessage && <AgentResponse text={finalOutput} inline />;
 
     if (typing && run.id && run.status !== "running" && !reply && !output && !run.error) {
       continue;
@@ -398,7 +445,7 @@ export const AgentTimeline = ({
           )}
           {reply}
           {output}
-          {typing && run.id && run.status === "running" && (
+          {showTyping && (
             <TypingBubble
               key="typing"
               label={pendingLabel ?? "Working…"}

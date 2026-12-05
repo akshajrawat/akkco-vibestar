@@ -7,7 +7,6 @@ import anthropic from "../../assets/brands/anthropic.svg";
 import gemini from "../../assets/brands/gemini.svg";
 import github from "../../assets/brands/github.svg";
 
-/** Product identity stays distinct from the model vendor reported by its CLI. */
 export const ProviderIcon = ({
   provider,
   model = "",
@@ -17,19 +16,20 @@ export const ProviderIcon = ({
   model?: string;
   size?: number;
 }) => {
-  const brand = /^gemini(?:-|$)/i.test(model)
-    ? { source: gemini, name: "gemini" }
-    : /^claude(?:-|$)/i.test(model)
+  const brand =
+    provider === "claude" || /^claude(?:-|$)/i.test(model)
       ? { source: anthropic, name: "anthropic" }
-      : provider === "codex"
-        ? { source: openai, name: "openai" }
-        : provider === "antigravity"
-          ? { source: antigravity, name: "antigravity" }
-          : provider === "opencode"
-            ? { source: opencode, name: "opencode" }
-            : provider === "github"
-              ? { source: github, name: "github" }
-              : null;
+      : /^gemini(?:-|$)/i.test(model)
+        ? { source: gemini, name: "gemini" }
+        : provider === "codex"
+          ? { source: openai, name: "openai" }
+          : provider === "antigravity"
+            ? { source: antigravity, name: "antigravity" }
+            : provider === "opencode"
+              ? { source: opencode, name: "opencode" }
+              : provider === "github"
+                ? { source: github, name: "github" }
+                : null;
 
   return brand ? (
     <img

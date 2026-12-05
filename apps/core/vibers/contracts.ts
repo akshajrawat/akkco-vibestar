@@ -119,11 +119,6 @@ export const ViberSessionSendSchema = ViberSessionScopeSchema.extend({
 
 export const continueLabel = "Continue where you left off.";
 
-export const ViberContinuationPrepareSchema = ViberSessionScopeSchema.extend({
-  continue_message_id: identity,
-  selection: ConversationSelectionSchema,
-}).strict();
-
 /** The latest provider-reported context reading for one native thread and model. */
 export const ContextUsageSchema = z.object({
   model: z.string().min(1),
@@ -142,7 +137,7 @@ export const ViberThreadSchema = z.object({
   configuration: z.string(),
   status: z.enum(["ready", "uncertain"]),
   history_rowid: z.number().int().positive().optional(),
-  prepared_for: identity.optional(),
+  history_after_rowid: z.number().int().nonnegative().optional(),
   context: ContextUsageSchema.optional(),
 });
 
@@ -177,8 +172,10 @@ export const ViberMessageSnapshotSchema = z.object({
     })
     .default({}),
   originalPrompt: z.string().optional(),
-  referenceOnly: z.literal(true).optional(),
+  originalHistoryIds: ViberSessionSendSchema.shape.history_ids.optional(),
+  nativeContinuation: z.literal(true).optional(),
   historyRowid: z.number().int().positive().optional(),
+  historyAfterRowid: z.number().int().positive().optional(),
 });
 
 export const ViberMessageSchema = z.object({
@@ -196,6 +193,13 @@ export const ViberMessageSchema = z.object({
     z.literal(true).optional(),
   ),
   continue_message_id: z.preprocess((value) => value ?? undefined, identity.optional()),
+  /** The Viber that sent this message on the user's behalf, or whose awaited results it carries. */
+  sent_by: z.preprocess((value) => value ?? undefined, z.string().optional()),
+  /** Profile IDs behind `sent_by`, in the same order. */
+  sent_by_ids: z.preprocess(
+    (value) => (typeof value === "string" ? JSON.parse(value) : undefined),
+    z.array(identity).optional(),
+  ),
 });
 
 export type ViberSession = z.infer<typeof ViberSessionSchema>;
@@ -232,8 +236,14 @@ export interface ViberNavigation {
 export interface ViberSessionDetail {
   session: ViberSession;
   messages: ViberMessage[];
-  recovery_required: boolean;
+  continuable_message_id: string | null;
+  continuation_provider?: ViberSession["selection"]["provider"];
+  native_session_lost?: true;
+  claude_can_continue?: boolean;
+  claude_session_lost?: true;
   queued?: boolean;
+  /** Vibers this chat suspended itself for; it resumes with their results. */
+  waiting_for?: string[];
 }
 
 export const agentPrompt = (instructions: unknown, inputs: unknown) =>

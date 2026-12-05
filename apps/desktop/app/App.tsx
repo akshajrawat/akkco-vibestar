@@ -23,6 +23,7 @@ import { ToolOverlay } from "./ToolOverlay";
 import { ComputerPanel } from "../features/computer/ComputerPanel";
 import { Button } from "../components/ui/button";
 import { WorkspaceOverlay } from "../components/ui/WorkspaceOverlay";
+import { TitleBarSlot } from "../components/ui/TitleBarSlot";
 import { errorMessage, rpc } from "../lib/api";
 import { useComputer } from "../features/computer/useComputer";
 
@@ -72,6 +73,7 @@ export const App = () => {
 
   const [membersOpen, setMembersOpen] = useState(false);
   const [teamActivity, setTeamActivity] = useState<string>();
+  const [titleBarSlot, setTitleBarSlot] = useState<HTMLElement | null>(null);
 
   const [computerOpen, setComputerOpen] = useState(false);
   const [runtimePhase, setRuntimePhase] = useState<string>();
@@ -429,6 +431,7 @@ export const App = () => {
             teamProfiles={profiles}
             activity={activeTeam ? teamActivity : undefined}
             computerOpen={activeTeam ? membersOpen : computerOpen}
+            slotRef={setTitleBarSlot}
             onToggleComputer={() => {
               if (activeTeam) {
                 setMembersOpen((open) => !open);
@@ -462,16 +465,20 @@ export const App = () => {
                   computerSupported={computerSupported}
                   computerStatus={computer.status}
                   computerReset={computer.reset}
+                  providerPreferences={snapshot?.settings}
                 />
               ) : chatProfile ? (
-                <ViberChat
-                  key={chatProfile.id}
-                  profile={chatProfile}
-                  revision={revision}
-                  computerSupported={computerSupported}
-                  settings={snapshot?.settings}
-                  openComputer={() => setComputerOpen(true)}
-                />
+                <TitleBarSlot.Provider value={titleBarSlot}>
+                  <ViberChat
+                    key={chatProfile.id}
+                    profile={chatProfile}
+                    profiles={profiles}
+                    revision={revision}
+                    computerSupported={computerSupported}
+                    settings={snapshot?.settings}
+                    openComputer={() => setComputerOpen(true)}
+                  />
+                </TitleBarSlot.Provider>
               ) : (
                 <ViberWelcome
                   create={createViber}

@@ -1,5 +1,6 @@
 import { capture, checked, type ProcessInputProtocol } from "../../runtime/process";
 import {
+  corruptSessionData,
   object,
   parseLine,
   providerCapability,
@@ -29,7 +30,6 @@ export class AntigravityProvider implements AgentProvider {
     acp: true,
     printConversations: true,
     nativeConversations: true,
-    preload: false,
     memory: true,
     systemInstructionsOnce: true,
     schedules: true,
@@ -161,6 +161,7 @@ export class AntigravityProvider implements AgentProvider {
       start: (send, end) => {
         dispatch = () => {
           dispatch = undefined;
+          r.onPromptDispatch?.(true);
           send(message());
           end();
         };
@@ -198,11 +199,12 @@ export class AntigravityProvider implements AgentProvider {
           code > 0 &&
           stderr
             .split("\n")
-            .some((line) => line.trim().replace(/^(?:warning|error):\s*/i, "") === missing)
+            .map((line) => line.trim().replace(/^(?:warning|error):\s*/i, ""))
+            .some((line) => line === missing || corruptSessionData(line))
         ) {
           throw new AdeError(
             "thread_resume_rejected",
-            "Antigravity could not find the saved thread.",
+            "Antigravity could not load the saved thread.",
           );
         }
       },
@@ -273,7 +275,7 @@ export class AntigravityProvider implements AgentProvider {
           kind,
           data: {
             call_id: step.step_index,
-            text: step.text ?? step.thinking,
+            text: step.text ?? (kind === "analysis.status" ? step.thinking : undefined),
             text_delta: step.text_delta,
             command: params.CommandLine,
             stdout: info.stdout ?? info.output,

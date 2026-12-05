@@ -6,6 +6,7 @@ import type { ProcessInputProtocol } from "../../runtime/process";
 import {
   contextReading,
   contextReset,
+  corruptSessionData,
   object,
   type AgentRunRequest,
   type ContextTelemetry,
@@ -39,24 +40,19 @@ export const codexMemoryEvent = (raw: Record<string, unknown>) => {
   );
 };
 
-/** Append reference context or dispatch one authorized turn, then close the owned process. */
+/** Dispatch one authorized turn, then close the owned process. */
 export const codexConversation = (request: AgentRunRequest) => {
   const writable = request.access === "workspace-write";
   let send: (message: unknown) => void;
   let end: () => void;
-  let phase: "initialize" | "thread" | "inject" | "turn" | "finished" = "initialize";
+  let phase: "initialize" | "thread" | "turn" | "finished" = "initialize";
   let threadId = request.conversation?.threadId;
   let turnId: string | undefined;
   const registerMemoryTool = !threadId && !!request.viberMemory?.suggest;
 
   const dispatch = () => {
-    if (request.preload?.only) {
-      phase = "finished";
-      end();
-      return;
-    }
-
     phase = "turn";
+    request.onPromptDispatch?.(true);
 
     send({
       id: 2,
@@ -97,11 +93,26 @@ export const codexConversation = (request: AgentRunRequest) => {
         method: "initialize",
         params: {
           clientInfo: { name: "vibestar", title: "Akkco Vibestar", version: "0.1.0" },
-          ...(request.preload?.context || registerMemoryTool
-            ? { capabilities: { experimentalApi: true } }
-            : {}),
+          ...(registerMemoryTool ? { capabilities: { experimentalApi: true } } : {}),
         },
       });
+    },
+    cancel: (write) => {
+      if (phase === "turn" && threadId && turnId) {
+        write({ id: 3, method: "turn/interrupt", params: { threadId, turnId } });
+      }
+    },
+    receiveCancellation: (line) => {
+      const response = object(JSON.parse(line));
+      const params = object(response.params);
+      if (
+        response.method === "turn/completed" &&
+        params.threadId === threadId &&
+        object(params.turn).id === turnId
+      ) {
+        phase = "finished";
+        end();
+      }
     },
     validate: request.conversation?.confirmResume
       ? (line) => {
@@ -111,14 +122,17 @@ export const codexConversation = (request: AgentRunRequest) => {
           }
 
           const thread = object(object(response.result).thread);
+          const error = object(response.error);
+          const message = typeof error.message === "string" ? error.message : "";
 
-          const missing =
-            object(response.error).message === `no rollout found for thread id ${threadId}`;
+          const rejected =
+            message.endsWith(`no rollout found for thread id ${threadId}`) ||
+            corruptSessionData(message);
 
           const unusable =
             typeof thread.id === "string" && thread.id !== "" && thread.id !== threadId;
 
-          if (missing || unusable) {
+          if (rejected || unusable) {
             throw new AdeError(
               "thread_resume_rejected",
               "Codex could not confirm the saved thread.",
@@ -127,16 +141,6 @@ export const codexConversation = (request: AgentRunRequest) => {
 
           if (object(thread.status).type === "active") {
             throw new AdeError("provider_failed", "Codex reported the saved thread is active.");
-          }
-        }
-      : undefined,
-    validateExit: request.preload?.only
-      ? () => {
-          if (phase !== "finished") {
-            throw new AdeError(
-              "provider_failed",
-              "Codex exited without confirming context preload.",
-            );
           }
         }
       : undefined,
@@ -203,10 +207,7 @@ export const codexConversation = (request: AgentRunRequest) => {
             model: request.config.model || null,
             approvalPolicy: "never",
             sandbox: writable ? "workspace-write" : "read-only",
-            developerInstructions:
-              [request.systemInstructions, request.preload?.instructions]
-                .filter(Boolean)
-                .join("\n\n") || undefined,
+            developerInstructions: request.systemInstructions,
             ...(request.background ? { ephemeral: true } : {}),
             ...(registerMemoryTool ? { dynamicTools: [saveMemoryTool] } : {}),
             config: { project_doc_max_bytes: 0 },
@@ -227,32 +228,6 @@ export const codexConversation = (request: AgentRunRequest) => {
 
         threadId = returnedId;
 
-        if (request.preload?.context) {
-          phase = "inject";
-
-          send({
-            id: 3,
-            method: "thread/inject_items",
-            params: {
-              threadId,
-              items: [
-                {
-                  type: "message",
-                  role: "assistant",
-                  content: [{ type: "output_text", text: request.preload.context }],
-                },
-              ],
-            },
-          });
-        } else {
-          dispatch();
-        }
-      } else if (response.id === 3 && phase === "inject") {
-        if (!response.result || typeof response.result !== "object" || !threadId) {
-          throw new AdeError("provider_failed", "Codex did not confirm context preload.");
-        }
-
-        request.preload?.onInjected?.(threadId);
         dispatch();
       } else if (
         phase === "turn" &&

@@ -17,6 +17,8 @@ import { ConversationOutputSchema } from "../execution/contracts";
 import { redact } from "../execution/runtime/process";
 import { teamAssignments } from "../teams/context";
 import { teamSchema } from "../teams/schema";
+import { delegationColumns, delegationSchema, delegationIndexes } from "../delegations/schema";
+import { DelegationStore } from "../delegations/store";
 import { PersistedRecords } from "./records";
 import { RepositoryRecordSchema, sqliteFilePaths } from "./contracts";
 import { ViberSnapshots, loadViberSnapshotKey, viberSnapshotKeyPath } from "./viber-snapshots";
@@ -427,6 +429,21 @@ export class Database {
 
       this.transaction(() => {
         this.connection.exec(teamSchema);
+        this.connection.exec(delegationSchema);
+        for (const [column, definition] of Object.entries(delegationColumns)) {
+          if (
+            !this.connection
+              .prepare("SELECT 1 FROM pragma_table_info('viber_delegations') WHERE name=?")
+              .get(column)
+          ) {
+            this.connection.exec(
+              `ALTER TABLE viber_delegations ADD COLUMN ${column} ${definition}`,
+            );
+          }
+        }
+
+        this.connection.exec(delegationIndexes);
+
         if (
           !this.connection
             .prepare("SELECT 1 FROM pragma_table_info('viber_teams') WHERE name='logo'")
@@ -705,12 +722,14 @@ export class Database {
       );
 
       this.run(
-        "UPDATE viber_messages SET status='interrupted',error='Execution core stopped; send a new message to retry' WHERE status='pending'",
+        "UPDATE viber_messages SET status='interrupted',error='Execution core stopped before the turn finished.' WHERE status='pending'",
       );
 
       this.run(
         "UPDATE viber_team_messages SET status='interrupted',error='Execution core stopped. Send a new message to continue.' WHERE status IN ('running','queued')",
       );
+
+      new DelegationStore(this).recover();
 
       this.run(
         "UPDATE ai_usage SET status='interrupted',ended_at=?,duration_ms=CAST((julianday(?) - julianday(started_at))*86400000 AS INTEGER) WHERE status='running'",

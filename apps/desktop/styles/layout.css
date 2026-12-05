@@ -27,6 +27,95 @@
   @apply bg-border-default text-foreground;
 }
 
+.context-meter {
+  @apply relative h-full;
+  --context-level: var(--accent-green);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.context-meter-medium {
+  --context-level: var(--accent-amber);
+}
+
+.context-meter-high {
+  --context-level: var(--accent-red);
+}
+
+.context-meter-trigger {
+  @apply w-12 h-full grid place-items-center p-0 bg-transparent text-ink-secondary cursor-pointer [border:0] [border-radius:0];
+}
+
+.context-meter-trigger:is(:hover, [aria-expanded="true"]) {
+  @apply bg-border-default;
+}
+
+.context-meter-trigger svg {
+  @apply -rotate-90;
+}
+
+.context-meter-track,
+.context-meter-fill {
+  @apply fill-none [stroke-width:3];
+}
+
+.context-meter-track {
+  stroke: var(--color-border-default);
+}
+
+.context-meter-fill {
+  stroke: var(--context-level);
+  stroke-linecap: round;
+  transition: stroke-dashoffset var(--motion-enter, 160ms) ease-out;
+}
+
+.context-meter-details {
+  @apply absolute right-0 top-full z-[1500] grid w-72 gap-3 rounded-panel bg-surface-elevated p-4 text-[13px] [box-shadow:0_12px_40px_var(--shadow)] animate-[surface-enter_var(--motion-enter)_ease-out];
+}
+
+.context-meter-details header {
+  @apply grid gap-0.5;
+}
+
+.context-meter-details header span,
+.context-meter-note {
+  @apply truncate text-[12px] text-ink-muted;
+}
+
+.context-meter-note {
+  @apply whitespace-normal;
+}
+
+.context-meter-percent {
+  @apply text-ink-secondary;
+}
+
+.context-meter-percent strong {
+  @apply text-[22px] tabular-nums;
+  color: var(--context-level);
+}
+
+.context-meter-bar {
+  @apply h-1.5 overflow-hidden rounded-full bg-border-default;
+}
+
+.context-meter-bar span {
+  @apply block h-full rounded-full;
+  background: var(--context-level);
+}
+
+.context-meter-details dl {
+  @apply grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 tabular-nums;
+}
+
+.context-meter-details dt {
+  @apply text-ink-muted;
+}
+
+.context-meter-details dd {
+  @apply text-right;
+}
+
 .window-controls {
   @apply h-full;
 }

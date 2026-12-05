@@ -143,7 +143,7 @@ it("follows the bound native session's provider-reported context through switche
 
     // Compaction without a usable value clears the reading until the provider reports again.
     const resumed = await turn("Continue [usage 230000/258400] [compact]", "codex");
-    expect(resumed.conversation).toEqual({ threadId: codexThread });
+    expect(resumed.conversation).toEqual({ threadId: codexThread, confirmResume: true });
     expect(await meter("codex")).toBeNull();
 
     await turn("Continue [compact] [usage 52000/258400]", "codex");

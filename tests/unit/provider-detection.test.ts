@@ -4,8 +4,12 @@ import { AntigravityProvider } from "../../apps/core/execution/providers/antigra
 import { CodexProvider } from "../../apps/core/execution/providers/codex/codex";
 import { capture, checked } from "../../apps/core/execution/runtime/process";
 import { configurationError } from "../../apps/core/execution/providers/contracts";
+import { AgentRunner } from "../../apps/core/execution/agents/agent-runner";
+import { GitWorkspace } from "../../apps/core/workspace/git";
+import { Database } from "../../apps/core/storage/database";
 
-vi.mock("../../apps/core/execution/runtime/process", () => ({
+vi.mock(import("../../apps/core/execution/runtime/process"), async (importOriginal) => ({
+  ...(await importOriginal()),
   capture: vi.fn(),
   checked: vi.fn(),
 }));
@@ -40,6 +44,38 @@ beforeEach(() => {
           : "--mode --sandbox --effort --input-format --output-format --json-schema --conversation",
     stderr: "",
   }));
+});
+
+it("returns a pre-refresh detection to its caller without replacing the refreshed cache", async () => {
+  const db = await Database.open(":memory:");
+  try {
+    const provider = new AntigravityProvider();
+    const runner = new AgentRunner("/tmp", db, new GitWorkspace("/tmp"), vi.fn(), () => provider);
+    const current = await provider.detect("/tmp");
+    const stale = { ...current, version: "stale" };
+    let finish!: (detection: typeof stale) => void;
+
+    const pending = new Promise<typeof stale>((resolve) => {
+      finish = resolve;
+    });
+
+    const detect = vi
+      .spyOn(provider, "detect")
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(current);
+
+    const signal = new AbortController().signal;
+
+    const beforeRefresh = runner["detect"](provider, signal);
+    runner.clearProviderDetection();
+    await expect(runner["detect"](provider, signal)).resolves.toBe(current);
+    finish(stale);
+    await expect(beforeRefresh).resolves.toBe(stale);
+    await expect(runner["detect"](provider, signal)).resolves.toBe(current);
+    expect(detect).toHaveBeenCalledTimes(2);
+  } finally {
+    db.close();
+  }
 });
 
 it("marks authenticated Antigravity connected from official model discovery", async () => {

@@ -23,7 +23,6 @@ export class CodexProvider implements AgentProvider {
     acp: false,
     printConversations: false,
     nativeConversations: true,
-    preload: true,
     memory: true,
     systemInstructionsOnce: false,
     schedules: true,

@@ -1,8 +1,21 @@
 import { z } from "zod";
 
-import type { NormalizedEvent, ProviderId, StageConfig } from "../../domain";
+import type { DisabledModels, NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
+
+export const claudeConsoleBillingUrl = "https://platform.claude.com/settings/billing";
+
+export const claudeConsoleCreditsMessage =
+  "Claude Console reported insufficient API credits for Fable.";
+
+export const claudeUsageSettingsUrl = "https://claude.ai/settings/usage";
+
+export const claudeFableCreditsMessage =
+  "Claude reported that Fable requires usage credits or that your available usage credits are insufficient.";
+
+export const isClaudeCreditsMessage = (value: unknown): value is string =>
+  value === claudeFableCreditsMessage || value === claudeConsoleCreditsMessage;
 
 export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
 
@@ -21,8 +34,6 @@ export interface ProviderTraits {
   printConversations: boolean;
   /** Native sessions can be persisted and resumed. */
   nativeConversations: boolean;
-  /** Conversation history can be preloaded without starting a turn. */
-  preload: boolean;
   /** The provider may suggest Viber memories to save. */
   memory: boolean;
   /** System instructions need only be sent on the first native turn. */
@@ -53,12 +64,33 @@ export const VerificationCheckSchema = z
   })
   .strict();
 
+export type ClaudeAuthMode = "api_key" | "subscription";
+
+export interface ClaudeNativeAuthStatus {
+  loggedIn: boolean;
+  authMethod?: string;
+  apiProvider?: string;
+  planTier?: string;
+  subscriptionType?: string;
+  email?: string;
+  orgName?: string;
+  loginExpiresAt?: string | null;
+  error?: string | null;
+}
+
+export interface ClaudeAuthState {
+  mode: ClaudeAuthMode;
+  apiKeyConfigured: boolean;
+  subscription?: ClaudeNativeAuthStatus;
+}
+
 export interface ProviderDetection {
   provider: string;
   installed: boolean;
   version: string;
   connected: boolean;
   accountLabel?: string;
+  claudeAuth?: ClaudeAuthState;
   subscriptionLimits?: {
     reportedAt: string;
     planType?: string;
@@ -73,6 +105,7 @@ export interface ProviderDetection {
     label?: string;
     supportedEfforts: string[];
     isDefault?: boolean;
+    hidden?: boolean;
   }[];
   efforts: string[];
   capabilities: string[];
@@ -84,6 +117,77 @@ export const supportedEfforts = (d: ProviderDetection | undefined, model: string
     ?.supportedEfforts ||
   (!model ? d?.efforts : []) ||
   [];
+
+export const providerNames: Record<ProviderId, string> = {
+  codex: "Codex",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  claude: "Claude Code",
+};
+
+export const providerDisabledError = (
+  provider: ProviderId,
+  disabled: readonly ProviderId[] = [],
+) =>
+  disabled.includes(provider)
+    ? `${providerNames[provider]} is disabled. Enable it in Settings → AI Providers, or choose another provider.`
+    : null;
+
+const disabledFor = (d: ProviderDetection, disabled: DisabledModels) =>
+  disabled[d.provider as ProviderId] ?? [];
+
+/** The reported catalog without the models the user disabled in Settings. */
+export const enabledCatalog = (
+  d: ProviderDetection,
+  disabled: DisabledModels = {},
+): ProviderDetection => {
+  const off = disabledFor(d, disabled);
+  return off.length ? { ...d, models: d.models.filter((m) => !off.includes(m.id)) } : d;
+};
+
+/** Refuses a selection that resolves to a disabled model instead of substituting another one. */
+export const modelAvailabilityError = (
+  d: ProviderDetection,
+  model: string,
+  disabled: DisabledModels = {},
+) => {
+  const off = disabledFor(d, disabled);
+  if (!off.length) {
+    return null;
+  }
+
+  const name = providerNames[d.provider as ProviderId] ?? d.provider;
+  const visible = d.models.filter((m) => !m.hidden);
+  if (visible.length && visible.every((m) => off.includes(m.id))) {
+    return `All ${name} models are disabled. Enable one in Settings → AI Providers, or choose another provider.`;
+  }
+
+  const resolved = model || d.models.find((m) => m.isDefault)?.id;
+  if (resolved && off.includes(resolved)) {
+    return `${name} model '${resolved}' is disabled. Choose another model, or enable it in Settings → AI Providers.`;
+  }
+
+  return null;
+};
+
+/** Why a chat cannot send with this selection, checked in the order the user can fix it. */
+export const selectionError = (
+  d: ProviderDetection,
+  config: StageConfig,
+  disabled: DisabledModels = {},
+) => {
+  if (!d.connected) {
+    const name = providerNames[d.provider as ProviderId] ?? d.provider;
+    return d.error || `Connect ${name} in Settings → AI Providers to send messages.`;
+  }
+
+  return (
+    modelAvailabilityError(d, config.model, disabled) ||
+    (!config.model && !d.models.some((m) => m.isDefault)
+      ? "Choose a model before sending a message."
+      : configurationError(d, config))
+  );
+};
 
 export const configurationError = (d: ProviderDetection, config: StageConfig) => {
   if (config.model && !d.models.some((m) => m.id === config.model)) {
@@ -119,13 +223,15 @@ export interface AgentRunRequest {
   workspaceType?: "task" | "utility";
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };
   signal?: AbortSignal;
+  onPromptDispatch?: (supportsSessionResume: boolean) => void;
   viberMemory?: {
     suggest?: (value: unknown) => void;
   };
+  onStoppedSession?: (threadId: string, usable: boolean) => void;
+  onTranscriptLost?: (threadId: string) => void;
   preload?: {
     instructions: string;
     context?: string;
-    only?: true;
     onInjected?: (threadId: string) => void;
   };
 }
@@ -166,20 +272,35 @@ export const contextReading = (
 export const withSystemInstructions = (prompt: string, instructions?: string) =>
   instructions ? `${instructions}\n\n${prompt}` : prompt;
 
+export const corruptSessionData = (message: string) =>
+  /^(?:(?:failed to|could not) (?:read|load|parse) (?:the )?(?:saved )?(?:session|conversation|rollout)\b.*\b(?:corrupt(?:ed)?|invalid json|unexpected eof)\b|(?:session|conversation|rollout)(?: \S+)? (?:is )?corrupt(?:ed)?\b)/i.test(
+    message,
+  );
+
+export const isUsageLimit = (message: string) =>
+  /usage[ _-]*limit|insufficient[ _-]*quota|quota[ _-]*exceeded|rate[ _-]*limit|resource[ _-]*exhausted|too many requests|\b429\b/i.test(
+    message,
+  );
+
+interface ProviderInvocation {
+  program: string;
+  args: string[];
+  input?: string;
+  inputProtocol?: ProcessInputProtocol;
+  isolateProviderConfig?: boolean;
+  claudeCli?: true;
+  claudeSubscription?: true;
+}
+
 export interface AgentProvider {
   readonly name: ProviderId;
   readonly label: string;
   readonly traits: ProviderTraits;
   detect: (cwd: string, signal?: AbortSignal) => Promise<ProviderDetection>;
-  invocation: (r: AgentRunRequest) => {
-    program: string;
-    args: string[];
-    input?: string;
-    inputProtocol?: ProcessInputProtocol;
-    isolateProviderConfig?: boolean;
-    /** The saved native session this invocation resumes, when the sandbox must restore it. */
-  };
+  invocation: (r: AgentRunRequest) => ProviderInvocation | Promise<ProviderInvocation>;
   normalize: (raw: Record<string, unknown>) => NormalizedEvent[];
+  /** Routine startup or resume stderr that belongs in logs, not in the user's activity. */
+  routineDiagnostic?: (stderrLine: string) => boolean;
   shouldObserveStdout?: (raw: Record<string, unknown>) => boolean;
   result: (raw: Record<string, unknown>, conversation?: boolean) => unknown;
   conversationId: (raw: Record<string, unknown>) => string | null;

@@ -374,22 +374,6 @@
   }
 }
 
-.viber-recovery-dialog {
-  @apply w-[min(760px,_calc(100vw_-_32px))] max-h-[calc(100dvh_-_32px)] p-6 overflow-auto;
-}
-
-.viber-recovery-dialog > * + * {
-  @apply mt-3.5;
-}
-
-.viber-recovery-inspection {
-  @apply overflow-auto whitespace-pre-wrap;
-}
-
-.viber-recovery-inspection pre {
-  @apply max-h-[50vh] overflow-auto wrap-anywhere whitespace-pre-wrap;
-}
-
 .viber-chat-page .user-message,
 .viber-chat-page .saved-assistant-message,
 .viber-chat-page .message-event,
@@ -414,11 +398,11 @@
 }
 
 .viber-chat-page .agent-turn {
-  @apply m-0;
+  @apply m-0 flex flex-col gap-2.5;
 }
 
 .viber-chat-page .work-log {
-  @apply mt-0;
+  @apply my-0;
 }
 
 .viber-chat-page .user-message p,
@@ -444,6 +428,15 @@
   @apply opacity-100 pointer-events-auto;
 }
 
+/* A tab on the composer's top edge, so it reads as part of the prompt box. */
+.viber-chat-page .viber-waiting-banner {
+  @apply -mb-2 mx-4 flex items-center gap-3 px-4 py-2.5 rounded-t-[14px] bg-surface-elevated border border-b-0 border-border-default;
+}
+
+.viber-chat-page .viber-waiting-icon {
+  @apply shrink-0 text-ink-secondary motion-safe:animate-[pulse_2s_ease-in-out_infinite];
+}
+
 .viber-chat-page .chat-input {
   @apply flex flex-col gap-2 min-h-25 p-[14px_12px_10px] border-0 rounded-[18px] bg-surface-elevated [box-shadow:0_8px_28px_var(--shadow)];
 }
@@ -458,10 +451,6 @@
 
 .viber-chat-page .composer-model {
   @apply min-w-0 max-w-[calc(100%_-_80px)];
-}
-
-.viber-chat-page .context-meter {
-  @apply truncate text-[12px] text-ink-muted tabular-nums;
 }
 
 .select-trigger-chip {

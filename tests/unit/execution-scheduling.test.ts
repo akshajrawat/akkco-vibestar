@@ -22,7 +22,11 @@ const setup = (concurrency = 2) => {
   const changed = vi.fn();
 
   const scheduling = new EngineScheduling(
-    { changed, db: { settings: () => ({ concurrency }) } } as never,
+    {
+      changed,
+      db: { settings: () => ({ concurrency }) },
+      delegations: { dispatch: vi.fn() },
+    } as never,
     state,
   );
 

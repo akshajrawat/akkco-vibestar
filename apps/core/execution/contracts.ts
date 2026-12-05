@@ -19,7 +19,12 @@ export const AgentExecutionSchema = StageConfigSchema.extend({
   ]),
 }).strict();
 
-export const ConversationOutputSchema = z.object({ summary: z.string() }).strict();
+export const ConversationOutputSchema = z
+  .object({ summary: z.string(), transcriptLost: z.literal(true).optional() })
+  .strict();
+
+export const transcriptLostNotice =
+  "Claude Code could not save its session transcript. Free disk space before continuing. The next Claude turn will start a fresh native session.";
 
 export type WorkspaceAccess = z.infer<typeof WorkspaceAccessSchema>;
 export type AgentExecution = z.infer<typeof AgentExecutionSchema>;
