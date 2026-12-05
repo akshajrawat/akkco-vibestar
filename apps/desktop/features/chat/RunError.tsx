@@ -14,6 +14,10 @@ const conversationError = (error: string) => {
     return "Choose a model before sending a message.";
   }
 
+  if (/model '.*' is disabled\.|models are disabled\./.test(error)) {
+    return "Choose an enabled model before sending.";
+  }
+
   const effort =
     error.match(/does not support ['"]([^'"]+)['"] effort/i) ||
     error.match(/--effort.*?not supported/i);

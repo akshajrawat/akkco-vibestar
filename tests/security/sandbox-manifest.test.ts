@@ -20,7 +20,7 @@ import {
   claudeAuthPath,
   claudeConfig,
   claudeKeyPath,
-  claudeLoginPath,
+  claudeNativePath,
 } from "../../apps/core/execution/providers/claude";
 import type { WorkspaceAssignment } from "../../apps/core/domain";
 import { createFixtureEngine, fixtureRepository, prepareFixtureTask } from "../helpers/fixtures";
@@ -868,9 +868,9 @@ it("stops OpenCode probe preparation at the detection deadline", async () => {
 it("blocks Claude native login and private auth files from execution sandboxes", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-claude-sandbox-"));
   fixture.home = join(dir, "home");
-  const configDir = join(fixture.home, ".config", "akkco-vibestar");
-  await mkdir(join(configDir, "claude-code"), { recursive: true });
-  await writeFile(join(configDir, "claude-code", ".credentials.json"), "NATIVE_SUB_SECRET");
+  await mkdir(join(fixture.home, ".config", "akkco-vibestar"), { recursive: true });
+  await mkdir(claudeNativePath(fixture.home), { recursive: true });
+  await writeFile(join(claudeNativePath(fixture.home), ".credentials.json"), "NATIVE_SUB_SECRET");
   await writeFile(claudeKeyPath(fixture.home), "sk-ant-api03-fixture-secret", { mode: 0o600 });
 
   await writeFile(claudeAuthPath(fixture.home), JSON.stringify({ mode: "api_key" }), {
@@ -888,7 +888,7 @@ it("blocks Claude native login and private auth files from execution sandboxes",
     const task = await prepareFixtureTask(engine, repo, randomUUID());
 
     for (const privatePath of [
-      claudeLoginPath(fixture.home),
+      claudeNativePath(fixture.home),
       claudeKeyPath(fixture.home),
       claudeAuthPath(fixture.home),
     ]) {
@@ -923,9 +923,44 @@ it("blocks Claude native login and private auth files from execution sandboxes",
       "claude",
     );
 
-    expect(invocation.args).not.toContain(claudeLoginPath(fixture.home));
+    expect(invocation.args).not.toContain(claudeNativePath(fixture.home));
     const output = await execute({ ...invocation, cwd: task.worktree_path });
     expect(output.code, output.stderr).toBe(0);
+
+    // Subscription turns share the native CLI login, like Codex, with sessions still per workspace.
+    const subscriptionRuntime = join(dir, "subscription-runtime");
+    await mkdir(join(subscriptionRuntime, "node_modules"), { recursive: true });
+    const subscriptionWorker = join(subscriptionRuntime, "core.cjs");
+
+    await writeFile(
+      subscriptionWorker,
+      `
+      const fs = require("node:fs");
+      if (fs.readFileSync(${JSON.stringify(join(claudeConfig, ".credentials.json"))}, "utf8") !== "NATIVE_SUB_SECRET") process.exit(1);
+      if (fs.existsSync(${JSON.stringify(claudeKeyPath(fixture.home))})) process.exit(2);
+    `,
+    );
+
+    fixture.worker = subscriptionWorker;
+
+    const subscription = await sandboxInvocation(
+      engine.root,
+      engine.db,
+      task,
+      {
+        program: process.execPath,
+        args: [subscriptionWorker],
+        claudeCli: true,
+        claudeSubscription: true,
+      },
+      true,
+      undefined,
+      "claude",
+    );
+
+    const subscriptionOutput = await execute({ ...subscription, cwd: task.worktree_path });
+    expect(subscriptionOutput.code, subscriptionOutput.stderr).toBe(0);
+    fixture.worker = join(runtime, "core.cjs");
 
     // A turn in another session's checkout mounts only its own Claude sessions.
     const projectsSource = (args: string[]) =>

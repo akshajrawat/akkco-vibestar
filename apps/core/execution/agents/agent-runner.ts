@@ -33,6 +33,8 @@ import {
   type AgentRunRequest,
   isUsageLimit,
   configurationError,
+  modelAvailabilityError,
+  providerDisabledError,
   type ProviderDetection,
   type NativeToolAttachment,
 } from "../providers/contracts";
@@ -92,6 +94,11 @@ export class AgentRunner {
 
   private detect = async (provider: AgentProvider, signal: AbortSignal) => {
     signal.throwIfAborted();
+    const disabled = providerDisabledError(provider.name, this.db.settings().disabled_providers);
+    if (disabled) {
+      throw new AdeError("provider_unavailable", disabled);
+    }
+
     const cached = this.detections.get(provider.name);
     if (cached && Date.now() - cached.at < 30000) {
       return cached.value;
@@ -100,6 +107,16 @@ export class AgentRunner {
     const generation = this.detectionGeneration;
     const value = await provider.detect(this.root, signal);
     signal.throwIfAborted();
+
+    const disabledDuringDiscovery = providerDisabledError(
+      provider.name,
+      this.db.settings().disabled_providers,
+    );
+
+    if (disabledDuringDiscovery) {
+      throw new AdeError("provider_unavailable", disabledDuringDiscovery);
+    }
+
     // Cache successful official discovery briefly, never authentication failures or fixture capabilities.
     if (
       value.capabilities.includes(providerCapability.officialCli) &&
@@ -377,7 +394,10 @@ export class AgentRunner {
         );
       }
 
-      const invalid = configurationError(detection, config);
+      const invalid =
+        modelAvailabilityError(detection, config.model, this.db.settings().disabled_models) ||
+        configurationError(detection, config);
+
       if (invalid) {
         throw new AdeError("model", invalid);
       }

@@ -199,7 +199,7 @@ export const AuthDialog = ({
 
         <p className="subtle">
           {provider === "claude"
-            ? "Complete the unmodified Claude Code CLI sign-in. Tokens stay with the CLI; subscription discovery and Vibestar turns remain gated."
+            ? "Complete the Claude Code CLI sign-in. Credentials stay with the CLI and are shared with `claude` in your terminal."
             : "Complete the official CLI login. Credentials stay with the provider."}
         </p>
         <div ref={container} className="auth-terminal overflow-hidden px-0 py-2.5" />

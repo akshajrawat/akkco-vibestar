@@ -2,20 +2,18 @@ import { useState } from "react";
 import { Check } from "lucide-react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
+import { defaultSettings, type ProviderPreferences } from "../../../core/domain";
 import {
+  enabledCatalog,
+  modelAvailabilityError,
+  providerDisabledError,
+  providerNames,
   supportedEfforts,
   type ProviderDetection,
 } from "../../../core/execution/providers/contracts";
 import { useProviders } from "../../hooks/useWorkspace";
 import { Select } from "../../components/ui/Select";
 import { ProviderIcon } from "../../components/ui/ProviderIcon";
-
-export const providerNames = {
-  codex: "Codex",
-  antigravity: "Antigravity",
-  opencode: "OpenCode",
-  claude: "Claude Code",
-} as const;
 
 const effortNames: Record<string, string> = {
   default: "Automatic",
@@ -84,17 +82,49 @@ export const ViberModelPicker = ({
   execution,
   change,
   disabled = false,
+  providerPreferences = defaultSettings,
 }: {
   execution: AgentProfile["execution"];
   change: (execution: AgentProfile["execution"]) => void;
   disabled?: boolean;
+  providerPreferences?: ProviderPreferences;
 }) => {
+  const { disabled_models: disabledModels, disabled_providers: disabledProviders } =
+    providerPreferences;
+
   const { providers, loading, error, refresh } = useProviders();
-  const [browsingProvider, setBrowsingProvider] = useState(execution.provider);
+
+  const enabledProviders = (["codex", "antigravity", "opencode", "claude"] as const).filter(
+    (provider) => !disabledProviders.includes(provider),
+  );
+
+  const initialProvider = (provider: AgentProfile["execution"]["provider"]) =>
+    disabledProviders.includes(provider) ? (enabledProviders[0] ?? provider) : provider;
+
+  const [browsingProvider, setBrowsingProvider] = useState(() =>
+    initialProvider(execution.provider),
+  );
+
   const [draft, setDraft] = useState<AgentProfile["execution"] | null>(null);
   const current = draft || execution;
-  const browsingCatalog = providers.find((item) => item.provider === browsingProvider);
-  const selectedProvider = providers.find((item) => item.provider === current.provider);
+  const reported = (provider: string) => providers.find((item) => item.provider === provider);
+  const reportedBrowsing = reported(browsingProvider);
+  const reportedSelected = reported(current.provider);
+  const browsingDisabled = providerDisabledError(browsingProvider, disabledProviders);
+  const selectedDisabled = providerDisabledError(current.provider, disabledProviders);
+
+  const browsingCatalog = browsingDisabled
+    ? undefined
+    : reportedBrowsing && enabledCatalog(reportedBrowsing, disabledModels);
+
+  const selectedProvider = selectedDisabled
+    ? undefined
+    : reportedSelected && enabledCatalog(reportedSelected, disabledModels);
+
+  const selectionIssue =
+    selectedDisabled ||
+    (reportedSelected?.connected &&
+      modelAvailabilityError(reportedSelected, current.model, disabledModels));
 
   const selectedGroups = groupModels(current.provider, selectedProvider?.models || []);
 
@@ -157,15 +187,36 @@ export const ViberModelPicker = ({
   ) {
     options.push({
       value,
-      label: name,
+      label:
+        selectedDisabled || disabledModels[current.provider]?.includes(current.model)
+          ? `${name} (disabled)`
+          : name,
       icon: <ProviderIcon provider={current.provider} />,
       disabled: true,
     });
   }
 
-  const discoveryMessage = loading
-    ? "Loading models…"
-    : error || browsingCatalog?.error || "Connect a provider to load models.";
+  const browsingName = providerNames[browsingProvider];
+
+  const discoveryMessage =
+    browsingDisabled ||
+    (loading
+      ? "Loading models…"
+      : error ||
+        reportedBrowsing?.error ||
+        (reportedBrowsing && !reportedBrowsing.connected
+          ? `Connect ${browsingName} in Settings → AI Providers to load models.`
+          : reportedBrowsing && modelAvailabilityError(reportedBrowsing, "", disabledModels)) ||
+        (reportedBrowsing
+          ? `${browsingName} reported no models.`
+          : "Connect a provider to load models."));
+
+  const notice =
+    (sameProvider || selectedDisabled) && selectionIssue
+      ? selectionIssue
+      : !groups.length && options.length > 0
+        ? discoveryMessage
+        : null;
 
   return (
     <Select
@@ -178,8 +229,8 @@ export const ViberModelPicker = ({
       onOpenChange={(open) => {
         if (open) {
           setDraft(execution);
-          setBrowsingProvider(execution.provider);
-          if (!loading && !selectedProvider?.models.length) {
+          setBrowsingProvider(initialProvider(execution.provider));
+          if (!loading && !reportedSelected?.models.length) {
             void refresh();
           }
         } else {
@@ -202,10 +253,9 @@ export const ViberModelPicker = ({
         </>
       }
       listNotice={
-        !groups.length &&
-        options.length > 0 && (
+        notice && (
           <p className="viber-model-notice" role="status">
-            {discoveryMessage}
+            {notice}
           </p>
         )
       }
@@ -213,7 +263,7 @@ export const ViberModelPicker = ({
       popoverClassName="viber-model-popover"
       navigation={
         <div className="viber-model-providers" role="group" aria-label="Model providers">
-          {(["codex", "antigravity", "opencode", "claude"] as const).map((provider) => (
+          {enabledProviders.map((provider) => (
             <button
               key={provider}
               type="button"
@@ -231,7 +281,7 @@ export const ViberModelPicker = ({
         <section className="viber-model-reasoning" aria-label="Reasoning effort">
           <header>
             <span>Reasoning</span>
-            <small>{sameProvider ? name : providerNames[browsingProvider]}</small>
+            <small>{sameProvider ? name : browsingName}</small>
           </header>
           {efforts.map((effort) => (
             <button

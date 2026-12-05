@@ -219,6 +219,19 @@ flowchart LR
     Open -->|Settings| SettingsOverlay["Settings overlay"]
     Rail -->|Settings| SettingsOverlay
     SettingsOverlay -->|Click outside| CloseSettings["Save pending changes and close"]
+    SettingsOverlay --> Connections["Connections"]
+    Connections --> SourceControl["Source Control · GitHub sign-in"]
+    Connections --> Repositories["Repositories"]
+    Connections --> AIProviders["AI Providers"]
+    AIProviders --> ProviderSwitches["Provider sidebar · Connect and switch providers on or off"]
+    ProviderSwitches -->|Configure Claude Code| ClaudeAuth["Claude authentication dialog"]
+    ProviderSwitches -->|Select provider| ModelSwitches["Models pane · Search and toggle individual models or the whole list"]
+    ProviderSwitches --> Picker["Viber model picker · Enabled models from enabled providers"]
+    ModelSwitches --> Picker
+    Picker --> SelectionCheck{"Saved provider or model disabled?"}
+    SelectionCheck -->|No| Send["Send with the saved model"]
+    SelectionCheck -->|Yes| Choose["Keep chat and native session · Ask for a new selection before sending"]
+    Choose -->|Re-enable or pick another model| Send
     Open -->|Create Viber| Create["Create Viber dialog · Live avatar preview and name"]
     Create --> Random["Random button below the Viber name · Refreshes the live avatar"]
     Create --> Avatar["Appearance tabs"]
@@ -303,10 +316,10 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Providers["Providers"] --> Probe["Detect Claude Code version in sandbox"]
+    Providers["AI Providers → Configure Claude Code"] --> Probe["Detect Claude Code version in sandbox"]
     Probe --> API["Claude API key"]
-    Probe --> Subscription["Claude Code subscription · native browser sign-in and status"]
-    Subscription --> Gate["Vibestar dispatch requires Anthropic approval"]
+    Probe --> Subscription["Claude Code subscription · shares the claude CLI login"]
+    Subscription --> Picker
     API --> Picker["Choose a Claude model · top four first, Show more for the rest"]
     Picker --> CLI["Stream Viber turns through the installed CLI"]
     CLI --> Transcript

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { NormalizedEvent, ProviderId, StageConfig } from "../../domain";
+import type { DisabledModels, NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
 
@@ -118,6 +118,77 @@ export const supportedEfforts = (d: ProviderDetection | undefined, model: string
   (!model ? d?.efforts : []) ||
   [];
 
+export const providerNames: Record<ProviderId, string> = {
+  codex: "Codex",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  claude: "Claude Code",
+};
+
+export const providerDisabledError = (
+  provider: ProviderId,
+  disabled: readonly ProviderId[] = [],
+) =>
+  disabled.includes(provider)
+    ? `${providerNames[provider]} is disabled. Enable it in Settings → AI Providers, or choose another provider.`
+    : null;
+
+const disabledFor = (d: ProviderDetection, disabled: DisabledModels) =>
+  disabled[d.provider as ProviderId] ?? [];
+
+/** The reported catalog without the models the user disabled in Settings. */
+export const enabledCatalog = (
+  d: ProviderDetection,
+  disabled: DisabledModels = {},
+): ProviderDetection => {
+  const off = disabledFor(d, disabled);
+  return off.length ? { ...d, models: d.models.filter((m) => !off.includes(m.id)) } : d;
+};
+
+/** Refuses a selection that resolves to a disabled model instead of substituting another one. */
+export const modelAvailabilityError = (
+  d: ProviderDetection,
+  model: string,
+  disabled: DisabledModels = {},
+) => {
+  const off = disabledFor(d, disabled);
+  if (!off.length) {
+    return null;
+  }
+
+  const name = providerNames[d.provider as ProviderId] ?? d.provider;
+  const visible = d.models.filter((m) => !m.hidden);
+  if (visible.length && visible.every((m) => off.includes(m.id))) {
+    return `All ${name} models are disabled. Enable one in Settings → AI Providers, or choose another provider.`;
+  }
+
+  const resolved = model || d.models.find((m) => m.isDefault)?.id;
+  if (resolved && off.includes(resolved)) {
+    return `${name} model '${resolved}' is disabled. Choose another model, or enable it in Settings → AI Providers.`;
+  }
+
+  return null;
+};
+
+/** Why a chat cannot send with this selection, checked in the order the user can fix it. */
+export const selectionError = (
+  d: ProviderDetection,
+  config: StageConfig,
+  disabled: DisabledModels = {},
+) => {
+  if (!d.connected) {
+    const name = providerNames[d.provider as ProviderId] ?? d.provider;
+    return d.error || `Connect ${name} in Settings → AI Providers to send messages.`;
+  }
+
+  return (
+    modelAvailabilityError(d, config.model, disabled) ||
+    (!config.model && !d.models.some((m) => m.isDefault)
+      ? "Choose a model before sending a message."
+      : configurationError(d, config))
+  );
+};
+
 export const configurationError = (d: ProviderDetection, config: StageConfig) => {
   if (config.model && !d.models.some((m) => m.id === config.model)) {
     return `${d.provider} model '${config.model}' is not available from the official CLI. Refresh model discovery.`;
@@ -185,6 +256,7 @@ interface ProviderInvocation {
   inputProtocol?: ProcessInputProtocol;
   isolateProviderConfig?: boolean;
   claudeCli?: true;
+  claudeSubscription?: true;
 }
 
 export interface AgentProvider {

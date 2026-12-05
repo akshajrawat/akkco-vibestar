@@ -18,13 +18,17 @@ import { Composer, composerContent } from "../chat/Composer";
 import { ChatSurface } from "../chat/ChatSurface";
 import { AgentTimeline } from "../chat/AgentTimeline";
 import { RunError } from "../chat/RunError";
-import { modelName, providerNames, ViberModelPicker } from "./ViberModelPicker";
+import { modelName, ViberModelPicker } from "./ViberModelPicker";
 import { WaitingBanner } from "./WaitingBanner";
 import { ViberProfileAvatar } from "./ViberAvatar";
 import { viberMessageStyle } from "./messageColor";
 import { SharedWorkspaceDialog } from "./SharedWorkspaceDialog";
 import { useProviders } from "../../hooks/useWorkspace";
-import { configurationError } from "../../../core/execution/providers/contracts";
+import {
+  providerDisabledError,
+  providerNames,
+  selectionError,
+} from "../../../core/execution/providers/contracts";
 
 type SessionDetail = ViberSessionDetail & {
   runs: (Run & { context_recovery?: number | null })[];
@@ -187,11 +191,13 @@ const SessionChat = ({
     );
   };
 
-  const invalid = provider
-    ? !selection.model && !provider.models.some((model) => model.isDefault)
-      ? "Choose a model before sending a message."
-      : configurationError(provider, { ...profile.execution, ...selection })
-    : null;
+  const providerDisabled = providerDisabledError(selection.provider, settings?.disabled_providers);
+
+  const invalid =
+    providerDisabled ||
+    (provider
+      ? selectionError(provider, { ...profile.execution, ...selection }, settings?.disabled_models)
+      : null);
 
   const visibleError =
     error && (!error.requestId || !data?.messages.some((message) => message.id === error.requestId))
@@ -562,6 +568,7 @@ const SessionChat = ({
               <ViberModelPicker
                 execution={{ ...profile.execution, ...selection }}
                 disabled={!!busy || active || stopping}
+                providerPreferences={settings}
                 change={(execution) => void changeModel(execution)}
               />
             }

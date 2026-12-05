@@ -7,7 +7,7 @@ export const PageHeader = ({
   className = "",
 }: {
   title: string;
-  description: string;
+  description?: string;
   actions?: ReactNode;
   className?: string;
 }) => (
@@ -16,7 +16,7 @@ export const PageHeader = ({
   >
     <div className="min-w-[220px] flex-1">
       <h1 className="whitespace-nowrap text-[24px] leading-[1.3] tracking-[-0.7px]">{title}</h1>
-      <p className="mt-1.5 max-w-[680px] text-ink-muted">{description}</p>
+      {description && <p className="mt-1.5 max-w-[680px] text-ink-muted">{description}</p>}
     </div>
     {actions && <div className="flex gap-2 items-center flex-wrap">{actions}</div>}
   </header>
