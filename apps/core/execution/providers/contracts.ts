@@ -17,6 +17,12 @@ export const claudeFableCreditsMessage =
 export const isClaudeCreditsMessage = (value: unknown): value is string =>
   value === claudeFableCreditsMessage || value === claudeConsoleCreditsMessage;
 
+export const usageLimitHeadline = " usage limit reached";
+
+/** Names the provider and model that ran out so the user knows which one to switch away from. */
+export const usageLimitMessage = (provider: string, model: string) =>
+  `${provider}${usageLimitHeadline}${model ? ` for ${model}` : ""}. Choose another provider or model, or wait until ${provider} usage resets.`;
+
 export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
 
 export const providerCapability = {

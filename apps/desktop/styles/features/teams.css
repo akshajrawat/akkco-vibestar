@@ -214,8 +214,9 @@
   padding-bottom: calc(var(--composer-height, 80px) + 4px);
 }
 
+/* Messages share the composer's centered column so they sit directly above it. */
 .team-chat-page .timeline-content {
-  @apply mt-auto w-full shrink-0 gap-0 max-w-none;
+  @apply mx-auto mt-auto w-full max-w-[var(--chat-reading-width)] shrink-0 gap-0;
 }
 
 .team-chat-page .timeline-content:has(> .team-welcome) {
@@ -325,6 +326,10 @@
 
 .team-message-body a[href^="mention:"] .viber-avatar {
   @apply mr-1 inline-block size-[18px] align-[-4px];
+}
+
+.team-message-pending {
+  @apply inline-flex items-center gap-2 py-1 text-[13px] text-ink-muted;
 }
 
 .team-reply-preview {
@@ -474,6 +479,10 @@
 
 .team-member-model {
   @apply min-w-0 pl-[52px];
+}
+
+.team-member-model-source {
+  @apply block px-2 text-[11px] text-ink-muted;
 }
 
 .team-member-model .select-trigger-chip {

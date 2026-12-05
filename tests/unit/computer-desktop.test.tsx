@@ -136,6 +136,35 @@ it("reconnects after an unexpected stream disconnect", async () => {
   expect(screen.getByRole("status").textContent).toContain("Connecting desktop…");
 });
 
+it("releases a pending desktop connection when the viewer closes", async () => {
+  let resolveConnect!: (session: { url: string; password: string }) => void;
+
+  const session = new Promise<{ url: string; password: string }>((resolve) => {
+    resolveConnect = resolve;
+  });
+
+  const rpc = vi.fn<(method: string, scope: unknown) => Promise<unknown>>(async (method) =>
+    method === "computer.desktop.connect" ? session : null,
+  );
+
+  install(rpc);
+  const { unmount } = render(<ComputerDesktop />);
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith("computer.desktop.connect", expect.anything()),
+  );
+
+  const scope = rpc.mock.calls[0]?.[1];
+  unmount();
+  await waitFor(() => expect(rpc).toHaveBeenCalledWith("computer.desktop.release", scope));
+
+  await act(async () => {
+    resolveConnect({ url: "ws://127.0.0.1:4000/token", password: "secret" });
+  });
+
+  expect(viewers()).toHaveLength(0);
+});
+
 it("stops reconnecting when the desktop rejects authentication", async () => {
   const rpc = vi.fn(async (method: string) =>
     method === "computer.desktop.connect"
@@ -206,4 +235,107 @@ it("shows the connection error and reconnects on demand", async () => {
 
   fireEvent.click(screen.getByRole("button", { name: "Reconnect desktop" }));
   await waitFor(() => expect(viewers()).toHaveLength(1));
+});
+
+it("times out a stalled noVNC handshake after 12s and offers manual retry", async () => {
+  vi.useFakeTimers();
+
+  try {
+    let connects = 0;
+
+    const rpc = vi.fn(async (method: string) => {
+      if (method === "computer.desktop.connect") {
+        connects++;
+        return { url: `ws://127.0.0.1:400${connects}/token`, password: "secret" };
+      }
+
+      return null;
+    });
+
+    install(rpc);
+    render(<ComputerDesktop />);
+
+    await act(async () => {});
+    expect(viewers()).toHaveLength(1);
+    expect(screen.getByRole("status").textContent).toContain("Connecting desktop…");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(11_999);
+    });
+
+    expect(viewers()[0].disconnect).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Reconnect desktop" })).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    expect(viewers()[0].disconnect).toHaveBeenCalledOnce();
+    expect(screen.getByRole("alert").textContent).toContain("timed out");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect desktop" }));
+    });
+
+    await act(async () => {});
+
+    expect(viewers()).toHaveLength(2);
+    expect(connects).toBe(2);
+
+    act(() => {
+      viewers()[1].dispatchEvent(new CustomEvent("connect"));
+    });
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reconnect desktop" })).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reconnects after an unexpected clean stream disconnect", async () => {
+  vi.useFakeTimers();
+
+  try {
+    let connects = 0;
+
+    const rpc = vi.fn(async (method: string) => {
+      if (method === "computer.desktop.connect") {
+        connects++;
+        return { url: `ws://127.0.0.1:400${connects}/token`, password: "secret" };
+      }
+
+      return null;
+    });
+
+    install(rpc);
+    render(<ComputerDesktop />);
+
+    await act(async () => {});
+    expect(viewers()).toHaveLength(1);
+
+    act(() => {
+      viewers()[0].dispatchEvent(new CustomEvent("connect"));
+    });
+
+    expect(screen.queryByRole("status")).toBeNull();
+
+    act(() => {
+      viewers()[0].dispatchEvent(new CustomEvent("disconnect", { detail: { clean: true } }));
+    });
+
+    expect(screen.getByRole("alert").textContent).toContain("Reconnecting…");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    await act(async () => {});
+
+    expect(viewers()).toHaveLength(2);
+    expect(connects).toBe(2);
+    expect(screen.getByRole("status").textContent).toContain("Connecting desktop…");
+  } finally {
+    vi.useRealTimers();
+  }
 });

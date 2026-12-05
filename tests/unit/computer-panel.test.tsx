@@ -621,3 +621,92 @@ it("renders schedules, collapses the section and refreshes results when the runt
 
   await waitFor(() => expect(screen.queryByText("Monitor my PRs")).toBeNull());
 });
+
+it("reconciles computer.status and shows the action error when Restart fails", async () => {
+  let statusCalls = 0;
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "computer.status") {
+      statusCalls++;
+      return statusCalls === 1 ? { ...stopped, status: "ready" } : stopped;
+    }
+
+    if (method === "computer.control") {
+      throw new Error("Restart failed.");
+    }
+
+    return {};
+  });
+
+  const PanelHarness = () => {
+    const computer = useComputer(true, true);
+    return <ComputerPanel supported status={computer.status} control={computer.power} />;
+  };
+
+  render(<PanelHarness />);
+  await screen.findByRole("status", { name: "Computer: Ready" });
+
+  fireEvent.click(screen.getByRole("button", { name: /Restart/ }));
+
+  expect((await screen.findByRole("alert")).textContent).toBe("Restart failed.");
+  await screen.findByRole("status", { name: "Computer: Stopped" });
+  expect(rpc.mock.calls.filter(([method]) => method === "computer.status")).toHaveLength(2);
+});
+
+it("does not clobber newer computer.changed updates while reconciling a failed Restart", async () => {
+  let statusCalls = 0;
+  let resolveReconcile!: (status: ComputerStatus) => void;
+
+  rpc.mockImplementation((method: string) => {
+    if (method === "computer.status") {
+      statusCalls++;
+      if (statusCalls === 1) {
+        return Promise.resolve({ ...stopped, status: "ready" });
+      }
+
+      return new Promise<ComputerStatus>((resolve) => {
+        resolveReconcile = resolve;
+      });
+    }
+
+    if (method === "computer.control") {
+      return Promise.reject(new Error("Restart timed out."));
+    }
+
+    return Promise.resolve({});
+  });
+
+  const PanelHarness = () => {
+    const computer = useComputer(true, true);
+    return <ComputerPanel supported status={computer.status} control={computer.power} />;
+  };
+
+  render(<PanelHarness />);
+  await screen.findByRole("status", { name: "Computer: Ready" });
+
+  fireEvent.click(screen.getByRole("button", { name: /Restart/ }));
+
+  await waitFor(() =>
+    expect(rpc.mock.calls.filter(([method]) => method === "computer.status")).toHaveLength(2),
+  );
+
+  await act(async () => {
+    receive({
+      event: "computer.changed",
+      data: {
+        ...stopped,
+        status: "starting",
+        setup_step: "desktop",
+        progress: "Starting the Linux desktop…",
+      },
+    });
+  });
+
+  await act(async () => {
+    resolveReconcile(stopped);
+  });
+
+  expect(screen.getByRole("status", { name: "Computer: Starting" })).toBeTruthy();
+  expect(screen.getByText("Starting the Linux desktop…")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toBe("Restart timed out.");
+});

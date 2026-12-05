@@ -40,3 +40,10 @@ export interface ComputerRpc {
   };
   "computer.desktop.release": { input: { controller_id: string }; output: null };
 }
+
+export interface UserAction {
+  id: string;
+  hostname: string;
+  created_at: string;
+  initiating_hostname?: string;
+}

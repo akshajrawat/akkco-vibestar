@@ -33,6 +33,7 @@ export const ComputerPanel = ({
   control,
   reset,
   profileId,
+  teamId,
   revision = 0,
 }: {
   supported: boolean;
@@ -40,6 +41,7 @@ export const ComputerPanel = ({
   control?: (action: "start" | "stop" | "restart") => Promise<void>;
   reset?: () => Promise<void>;
   profileId?: string;
+  teamId?: string;
   revision?: number;
 }) => {
   const [confirming, setConfirming] = useState(false);
@@ -115,15 +117,16 @@ export const ComputerPanel = ({
               <RotateCw size={13} /> Restart
             </Button>
           ) : null}
-          {actionError ? (
-            <p role="alert" className="basis-full text-xs text-accent-red">
-              {actionError}
-            </p>
-          ) : null}
         </div>
       ) : null}
 
-      {state === "ready" ? (
+      {actionError ? (
+        <p role="alert" className="mb-2.5 text-xs text-accent-red">
+          {actionError}
+        </p>
+      ) : null}
+
+      {state === "ready" && changing !== "stop" && changing !== "restart" ? (
         <ComputerDesktop />
       ) : state === "error" && status?.reset_pending && reset ? (
         <div className="rounded-xl border border-border-default p-4 text-sm">
@@ -206,7 +209,14 @@ export const ComputerPanel = ({
       ) : (
         <div className="aspect-[8/5] rounded-xl border border-border-default bg-surface-hover" />
       )}
-      {profileId && <ViberSchedules key={profileId} profileIds={[profileId]} revision={revision} />}
+      {profileId && (
+        <ViberSchedules
+          key={profileId}
+          profileIds={[profileId]}
+          teamId={teamId}
+          revision={revision}
+        />
+      )}
     </aside>
   );
 };

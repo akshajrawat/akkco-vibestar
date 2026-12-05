@@ -9,7 +9,9 @@ type Phase = "connecting" | "connected" | "disconnected";
 
 type Scope = ComputerRpc["computer.desktop.connect"]["input"];
 
-export const ComputerDesktop = () => {
+const desktopHandshakeMs = 12000;
+
+export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean }) => {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -29,6 +31,7 @@ export const ComputerDesktop = () => {
     let retries = 0;
     let fatal = false;
     let retry: ReturnType<typeof setTimeout>;
+    let handshake: ReturnType<typeof setTimeout>;
 
     const schedule = () => {
       if (!active || fatal) {
@@ -55,12 +58,15 @@ export const ComputerDesktop = () => {
 
       try {
         await released.current;
-        const session = await computerRpc("computer.desktop.connect", scope);
         if (!active || !target) {
           return;
         }
 
-        client.current?.disconnect();
+        const session = await computerRpc("computer.desktop.connect", scope);
+        if (!active) {
+          return;
+        }
+
         target.replaceChildren();
         setError("");
 
@@ -75,42 +81,57 @@ export const ComputerDesktop = () => {
         viewer.focusOnClick = true;
         client.current = viewer;
 
-        viewer.addEventListener("connect", () => {
-          if (!active) {
-            return;
-          }
-
-          retries = 0;
-          fatal = false;
-          setPhase("connected");
-          setError("");
-        });
-
-        viewer.addEventListener("disconnect", (event) => {
+        handshake = setTimeout(() => {
           if (!active || client.current !== viewer) {
             return;
           }
 
           client.current = null;
+          viewer.disconnect();
+          setPhase("disconnected");
+          setError("The desktop connection timed out. Reconnect to retry.");
+        }, desktopHandshakeMs);
+
+        viewer.addEventListener("connect", () => {
+          if (!active || client.current !== viewer || fatal) {
+            return;
+          }
+
+          clearTimeout(handshake);
+          retries = 0;
+          setPhase("connected");
+          setError("");
+        });
+
+        viewer.addEventListener("disconnect", () => {
+          if (!active || client.current !== viewer) {
+            return;
+          }
+
+          clearTimeout(handshake);
+          client.current = null;
           setPhase("disconnected");
 
-          const clean = (event as CustomEvent<{ clean?: boolean }>).detail?.clean;
-          if (fatal) {
-            setError("The desktop rejected the connection. Reconnect to retry.");
-          } else if (!clean) {
+          if (!fatal) {
             setError("The desktop stream disconnected. Reconnecting…");
             schedule();
-          } else {
-            setError("The desktop stream closed.");
           }
         });
 
         viewer.addEventListener("credentialsrequired", () => {
-          viewer.sendCredentials({ password: session.password });
+          if (active && client.current === viewer && !fatal) {
+            viewer.sendCredentials({ password: session.password });
+          }
         });
 
         viewer.addEventListener("securityfailure", () => {
+          if (!active || client.current !== viewer) {
+            return;
+          }
+
+          clearTimeout(handshake);
           fatal = true;
+          setPhase("disconnected");
           setError("The desktop rejected the connection. Reconnect to retry.");
         });
       } catch (reason) {
@@ -129,6 +150,7 @@ export const ComputerDesktop = () => {
     return () => {
       active = false;
       clearTimeout(retry);
+      clearTimeout(handshake);
       client.current?.disconnect();
       client.current = null;
       target?.replaceChildren();
@@ -170,12 +192,6 @@ export const ComputerDesktop = () => {
           : "flex flex-col gap-3 outline-none"
       }
     >
-      {error && phase === "connected" ? (
-        <p role="alert" className="text-xs text-accent-red">
-          {error}
-        </p>
-      ) : null}
-
       <div
         className={
           expanded
@@ -208,16 +224,18 @@ export const ComputerDesktop = () => {
             )}
           </div>
         ) : null}
-        <Button
-          size="icon"
-          variant="ghost"
-          className="absolute right-2 bottom-2 bg-black/60 text-white hover:bg-black/80"
-          aria-label={expanded ? "Exit expanded desktop" : "Expand desktop"}
-          title={expanded ? "Exit expanded desktop" : "Expand desktop"}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-        </Button>
+        {expandable && (
+          <Button
+            size="icon"
+            variant="ghost"
+            className="absolute right-2 bottom-2 bg-black/60 text-white hover:bg-black/80"
+            aria-label={expanded ? "Exit expanded desktop" : "Expand desktop"}
+            title={expanded ? "Exit expanded desktop" : "Expand desktop"}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </Button>
+        )}
       </div>
     </div>
   );

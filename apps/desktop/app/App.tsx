@@ -465,6 +465,7 @@ export const App = () => {
                   computerSupported={computerSupported}
                   computerStatus={computer.status}
                   computerReset={computer.reset}
+                  closeComputerPanel={() => setMembersOpen(false)}
                   providerPreferences={snapshot?.settings}
                 />
               ) : chatProfile ? (
@@ -476,7 +477,7 @@ export const App = () => {
                     revision={revision}
                     computerSupported={computerSupported}
                     settings={snapshot?.settings}
-                    openComputer={() => setComputerOpen(true)}
+                    closeComputerPanel={() => setComputerOpen(false)}
                   />
                 </TitleBarSlot.Provider>
               ) : (

@@ -6,7 +6,7 @@ import { DeleteInput, InfoInput, TriggerInput } from "./inputs";
 
 export const schedulingTools = (
   schedules: ViberSchedules,
-  scope: { sessionId: string; profileId: string },
+  scope: { sessionId: string | (() => string); profileId: string; teamId?: string },
   assertAvailable: () => void,
   assertEvidence?: (instructions: string) => void,
   supportsInstructionSchedules = true,
@@ -19,7 +19,7 @@ export const schedulingTools = (
     run: (raw) => {
       const { action, targets } = InfoInput.parse(raw);
       return {
-        ...schedules.info(scope.profileId, action, targets),
+        ...schedules.info(scope.profileId, action, targets, scope.teamId ?? null),
         now: new Date().toISOString(),
         timezone: scheduleTimezone(),
         minimum_interval_minutes: minimumScheduleMinutes,
@@ -52,7 +52,7 @@ export const schedulingTools = (
         if (input.action === "create") {
           assertEvidence(input.instructions);
         } else {
-          for (const schedule of schedules.list(scope.profileId)) {
+          for (const schedule of schedules.list(scope.profileId, scope.teamId ?? null)) {
             if (input.targets === "all" || input.targets.includes(schedule.id)) {
               assertEvidence(input.instructions ?? schedule.instructions);
             }
@@ -60,7 +60,8 @@ export const schedulingTools = (
         }
       }
 
-      return schedules.trigger(scope, input);
+      const sessionId = typeof scope.sessionId === "function" ? scope.sessionId() : scope.sessionId;
+      return schedules.trigger({ ...scope, sessionId }, input);
     },
   },
   {
@@ -70,7 +71,9 @@ export const schedulingTools = (
     input: DeleteInput,
     run: (raw) => {
       assertAvailable();
-      return schedules.remove(scope, DeleteInput.parse(raw).targets);
+      const { targets } = DeleteInput.parse(raw);
+      const sessionId = typeof scope.sessionId === "function" ? scope.sessionId() : scope.sessionId;
+      return schedules.remove({ ...scope, sessionId }, targets);
     },
   },
 ];

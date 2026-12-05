@@ -24,13 +24,12 @@ interface Session extends DesktopSession {
 
 const idleConnectionMs = 20000;
 const reconnectGraceMs = 15000;
+const streamStartupMs = 10000;
 const passwordPattern = /^[A-Za-z0-9]{16,32}$/;
 const maxMessageBytes = 2 * 1024 * 1024;
 
 export class ComputerDesktop {
   private session?: Session;
-
-  private acquiring = false;
 
   private acquiringKey?: string;
 
@@ -44,7 +43,7 @@ export class ComputerDesktop {
   ) {}
 
   connect = async (key: string): Promise<DesktopSession> => {
-    if (this.acquiring || this.closing) {
+    if (this.acquiringKey !== undefined || this.closing) {
       throw new AdeError("desktop_busy", "Wait for the Shared Computer desktop connection.");
     }
 
@@ -52,68 +51,71 @@ export class ComputerDesktop {
       throw new AdeError("desktop_busy", "Another window is controlling Shared Computer.");
     }
 
-    this.acquiring = true;
     this.acquiringKey = key;
     const generation = this.generation;
+
+    const assertCurrent = () => {
+      if (generation !== this.generation) {
+        throw new AdeError("desktop_disconnected", "Reconnect to the Shared Computer desktop.");
+      }
+    };
+
     try {
       // Revalidate the boot before handing a reconnect the previous password.
       const target = await this.running();
-      if (generation !== this.generation) {
-        throw new AdeError("desktop_disconnected", "Reconnect to the Shared Computer desktop.");
-      }
+      assertCurrent();
 
       const current = this.session;
       if (current) {
-        if (current.target.id === target.id && current.target.startedAt === target.startedAt) {
-          this.refresh(current);
+        if (
+          current.target.id === target.id &&
+          current.target.startedAt === target.startedAt &&
+          current.target.bootToken === target.bootToken
+        ) {
           return { url: current.url, password: current.password };
         }
 
-        await this.close(key);
+        await this.drop(current);
+        assertCurrent();
       }
 
-      const created = await this.create(key, target);
-      if (generation !== this.generation) {
+      const created = await this.create(key, target, assertCurrent);
+      try {
+        assertCurrent();
+      } catch (error) {
         await this.closeSession(created).catch(() => undefined);
-        throw new AdeError("desktop_disconnected", "Reconnect to the Shared Computer desktop.");
+        throw error;
       }
 
       this.session = created;
       return { url: created.url, password: created.password };
     } finally {
-      this.acquiring = false;
       this.acquiringKey = undefined;
     }
   };
 
   close = async (key?: string): Promise<void> => {
-    const session = this.session;
-    if (!session) {
-      // A release can arrive while the same controller is still establishing its session.
-      if (key && this.acquiring && this.acquiringKey === key) {
-        this.generation++;
-      }
-
-      await this.closing;
-      return;
-    }
-
-    if (key && session.key !== key) {
-      await this.closing;
-      return;
-    }
-
-    if (!key) {
+    if (!key || this.acquiringKey === key) {
       this.generation++;
     }
 
+    const session = this.session;
+    if (!session || (key && session.key !== key)) {
+      await this.closing;
+      return;
+    }
+
+    await this.drop(session);
+  };
+
+  private drop = (session: Session) => {
     this.session = undefined;
 
     this.closing = this.closeSession(session).finally(() => {
       this.closing = undefined;
     });
 
-    await this.closing;
+    return this.closing;
   };
 
   private password = async (target: Target) => {
@@ -130,8 +132,13 @@ export class ComputerDesktop {
     return value;
   };
 
-  private create = async (key: string, target: Target): Promise<Session> => {
+  private create = async (
+    key: string,
+    target: Target,
+    assertCurrent: () => void,
+  ): Promise<Session> => {
     const password = await this.password(target);
+    assertCurrent();
     const token = randomBytes(32).toString("hex");
 
     const server = new WebSocketServer({
@@ -240,6 +247,14 @@ export class ComputerDesktop {
       }
     };
 
+    const startup = setTimeout(() => {
+      client.terminate();
+      upstream.terminate();
+      child.kill("SIGKILL");
+    }, streamStartupMs);
+
+    startup.unref();
+
     upstream.on("open", () => {
       open = true;
       pending = 0;
@@ -249,6 +264,10 @@ export class ComputerDesktop {
     });
 
     upstream.on("message", (data, binary) => {
+      if (size(data)) {
+        clearTimeout(startup);
+      }
+
       if (client.readyState === WebSocket.OPEN) {
         if (client.bufferedAmount >= 4 * 1024 * 1024) {
           // RFB is a byte stream; dropping a frame would desynchronize it.
@@ -277,6 +296,7 @@ export class ComputerDesktop {
     });
 
     client.on("close", () => {
+      clearTimeout(startup);
       upstream.terminate();
       child.kill("SIGKILL");
 
@@ -286,13 +306,13 @@ export class ComputerDesktop {
       }
 
       session.client = undefined;
-      this.refresh(session, reconnectGraceMs);
+      if (this.session === session) {
+        this.refresh(session, reconnectGraceMs);
+      }
     });
 
     client.on("error", () => client.terminate());
     child.on("error", fail);
-
-    this.refresh(session);
   };
 
   private refresh = (session: Session, delay?: number) => {

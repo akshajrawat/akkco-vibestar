@@ -1,7 +1,7 @@
 import { DesktopSize } from "./contracts";
 
 export const sharedDirectory = "/home/viber/workspace";
-export const desktopVersion = "10";
+export const desktopVersion = "11";
 export const guestServiceCommand = "vibestar-service";
 export const guestCommandTimeoutMs = 120_000;
 export const desktopImageLabel = "dev.vibestar.desktop-image";
@@ -58,8 +58,9 @@ eval "$(dbus-launch --sh-syntax)"
 xfce4-session &
 session=$!
 
+# noVNC already sends keysyms with the viewer's lock state applied.
 x11vnc -display :0 -localhost -forever -shared -repeat -rfbauth "$HOME/.vnc/passwd" \\
-  -rfbport ${vncPort} -noipv6 -xkb -clip sync -desktop Vibestar >/tmp/vibestar-x11vnc.log 2>&1 &
+  -rfbport ${vncPort} -noipv6 -xkb -skip_lockkeys -clip sync -desktop Vibestar >/tmp/vibestar-x11vnc.log 2>&1 &
 vnc=$!
 websockify 127.0.0.1:${websockifyPort} 127.0.0.1:${vncPort} >/tmp/vibestar-websockify.log 2>&1 &
 proxy=$!

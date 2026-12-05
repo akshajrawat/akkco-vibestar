@@ -30,7 +30,7 @@ export const TeamMembersPanel = ({
   providerPreferences,
 }: {
   detail?: TeamDetail;
-  team?: Pick<TeamSummary, "participants" | "chief_id">;
+  team?: Pick<TeamSummary, "id" | "participants" | "chief_id">;
   profiles: AgentProfile[];
   revision?: number;
   onOpenMember?: (member: ResolvedTeamMember) => void;
@@ -127,9 +127,11 @@ export const TeamMembersPanel = ({
                       className="team-member-open shrink-0 text-ink-muted"
                     />
                   </button>
-                  {member.profile && (
+                  {member.profile && currentTeam && "id" in currentTeam && (
                     <TeamMemberModel
+                      teamId={currentTeam.id}
                       profile={member.profile}
+                      model={member.model}
                       providerPreferences={providerPreferences}
                     />
                   )}
@@ -143,8 +145,9 @@ export const TeamMembersPanel = ({
       {members.length > 0 && (
         <ViberSchedules
           profileIds={members.map(({ profile_id }) => profile_id)}
+          teamId={currentTeam?.id}
           ownerNames={new Map(members.map(({ profile_id, name }) => [profile_id, name]))}
-          emptyLabel="No schedules yet. Ask a team member in their own chat to set one."
+          emptyLabel="No schedules yet. Ask a team member in this chat to set one."
           revision={revision}
         />
       )}

@@ -343,6 +343,9 @@ export class Computers {
 
   busy = () => Boolean(this.operation) || this.clients > 0 || this.reservations > 0;
 
+  /** Whether a verified desktop is running for turns to share. */
+  available = () => Boolean(this.verified) && !this.operation;
+
   reserve = () => {
     this.engine.assertAvailable();
     if (this.operation || this.clients || this.reservations) {

@@ -6,10 +6,15 @@ import {
   claudeConsoleCreditsMessage,
   claudeConsoleBillingUrl,
   claudeUsageSettingsUrl,
+  usageLimitHeadline,
 } from "../../../core/execution/providers/contracts";
 import { errorMessage } from "../../lib/api";
 
 const conversationError = (error: string) => {
+  if (error.includes(usageLimitHeadline)) {
+    return error.split("\n")[0];
+  }
+
   if (error.startsWith("Choose a model before sending")) {
     return "Choose a model before sending a message.";
   }
@@ -67,6 +72,11 @@ export const RunError = ({ error, run }: { error: string; run?: Run }) => {
 
   const title = cancelled ? "Response stopped." : (guidance ?? "The response couldn't finish.");
 
+  const detail =
+    !cancelled && guidance && reason.startsWith(guidance)
+      ? reason.slice(guidance.length).trim()
+      : reason;
+
   return (
     <section
       className="flex flex-none items-start gap-2 text-[12px] wrap-anywhere"
@@ -88,8 +98,8 @@ export const RunError = ({ error, run }: { error: string; run?: Run }) => {
             .
           </p>
         )}
-        {!creditsUrl && reason && reason !== title && (
-          <p className="whitespace-pre-wrap text-ink-secondary">{reason}</p>
+        {!creditsUrl && detail && detail !== title && (
+          <p className="whitespace-pre-wrap text-ink-secondary">{detail}</p>
         )}
       </div>
     </section>

@@ -1,11 +1,20 @@
+import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { z } from "zod";
 
 import { AdeError } from "../domain";
 import type { Engine } from "../execution/engine";
 import type { AgentRunner } from "../execution/agents/agent-runner";
 import type { EngineScheduling } from "../execution/engine/scheduling";
 import { ConversationOutputSchema } from "../execution/contracts";
+import type { ExecutionResource } from "../execution/engine/scheduling";
+import { openNativeTools, type NativeTool } from "../tools/transport";
+import { shellTool } from "../tools/shell";
+import { skillTool, systemInstructions } from "../tools/skills/registry";
+import { schedulingTools } from "../tools/scheduling/tools";
+import { assertScheduleEvidence, scheduleEvidenceTools } from "../tools/scheduling/evidence";
+import { providerTraits } from "../execution/providers/registry";
 import { prepareManagedWorkspace, removeManagedWorkspace } from "../workspace/managed";
 import { managedPath, removeClaudeProjects } from "../workspace/paths";
 import { ViberWorkspaceSchema, type ViberWorkspace } from "../vibers/contracts";
@@ -24,7 +33,17 @@ export class TeamExecution {
   private readonly saving = new Set<string>();
 
   constructor(
-    private readonly engine: Pick<Engine, "root" | "db" | "changed" | "withStorageMaintenance">,
+    private readonly engine: Pick<
+      Engine,
+      | "root"
+      | "db"
+      | "git"
+      | "changed"
+      | "withStorageMaintenance"
+      | "computers"
+      | "viberSessions"
+      | "schedules"
+    >,
     private readonly runner: AgentRunner,
     private readonly scheduling: Pick<
       EngineScheduling,
@@ -44,7 +63,13 @@ export class TeamExecution {
 
     this.dispatchAll(input.team_id, input.request_id, this.store.submit(input));
     this.engine.changed(input.team_id);
-    return this.store.detail(input.team_id);
+    return this.detail(input.team_id);
+  };
+
+  detail = (teamId: string, limit?: number) => {
+    const detail = this.store.detail(teamId, limit);
+    const actions = this.engine.viberSessions.userActions.listTeam(teamId);
+    return actions.length ? { ...detail, user_actions: actions } : detail;
   };
 
   private dispatchAll = (
@@ -80,10 +105,13 @@ export class TeamExecution {
     const removed = [...existing].filter((profileId) => !input.participant_ids.includes(profileId));
 
     for (const profileId of removed) {
-      if (this.store.active(input.id, profileId)) {
+      if (
+        this.store.active(input.id, profileId) ||
+        this.engine.schedules.teamRunning(input.id, profileId)
+      ) {
         throw new AdeError(
           "busy",
-          "Wait for this Viber’s queued or running team replies to finish, or cancel them before removing the member.",
+          "Wait for this Viber’s queued or running team replies and scheduled work to finish before removing the member.",
         );
       }
     }
@@ -121,6 +149,21 @@ export class TeamExecution {
   ) => {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, this.shutdown]);
+    const { computers } = this.engine;
+    const userActions = this.engine.viberSessions.userActions;
+
+    // Members use Shared Computer whenever Vibers may and it is running; turns take it one at a time.
+    const sharedComputer: ExecutionResource | undefined =
+      this.engine.db.settings().allow_viber_communication && computers.available()
+        ? {
+            id: "shared-computer",
+            ready: () =>
+              this.engine.db.settings().allow_viber_communication &&
+              !computers.busy() &&
+              !userActions.hasActive(),
+            reserve: computers.reserve,
+          }
+        : undefined;
 
     const release = this.scheduling.trackActivity(
       {
@@ -145,7 +188,14 @@ export class TeamExecution {
           this.store.start(teamId, reply.id);
           this.engine.changed(teamId);
           try {
-            await this.execute(teamId, sourceId, reply.id, reply.profileId, runSignal);
+            await this.execute(
+              teamId,
+              sourceId,
+              reply.id,
+              reply.profileId,
+              runSignal,
+              Boolean(sharedComputer),
+            );
           } catch (reason) {
             this.store.finish(
               teamId,
@@ -158,6 +208,7 @@ export class TeamExecution {
             this.engine.changed(teamId);
           }
         },
+        sharedComputer,
       )
       .catch((reason: unknown) => {
         this.store.finish(
@@ -184,8 +235,16 @@ export class TeamExecution {
     messageId: string,
     profileId: string,
     signal: AbortSignal,
+    useComputer = false,
   ) => {
-    const profile = this.store.profile(profileId);
+    const saved = this.store.profile(profileId);
+
+    // Threads and runs follow the member's team model, not only its default.
+    const profile = {
+      ...saved,
+      execution: { ...saved.execution, ...this.store.memberModel(teamId, profileId).selection },
+    };
+
     const execution = { ...profile.execution, output: "conversation" as const };
     const source = this.store.message(teamId, sourceId);
     const receivedThrough = source.published_order;
@@ -198,18 +257,6 @@ export class TeamExecution {
       source.profile_id === null && this.store.get(teamId).chief_id === profileId
         ? this.store.roster(teamId, profileId, source)
         : [];
-
-    const uncertainWrite =
-      execution.access === "workspace-write"
-        ? this.store.uncertainWrite(teamId, profileId)
-        : undefined;
-
-    if (uncertainWrite && source.reply_to_id !== uncertainWrite) {
-      throw new AdeError(
-        "recovery",
-        "The previous turn may have changed files or run commands. Inspect its activity, then reply to that response and mention this Viber to confirm starting a new turn.",
-      );
-    }
 
     const reply = source.reply_to_id
       ? this.store.replyContext(teamId, source.reply_to_id)
@@ -252,36 +299,160 @@ export class TeamExecution {
     this.store.saveWorkspace(teamId, profileId, workspace);
     signal.throwIfAborted();
 
-    const output = await this.runner.runConfigured(workspace, signal, execution, {
-      prompt: buildPrompt(),
-      purpose: `${profile.name} · ${this.store.get(teamId).name}`,
-      systemInstructions: execution.provider === "claude" ? profile.instructions : undefined,
-      conversation: { threadId: thread?.thread_id },
-      teamConversation: {
-        id: teamId,
-        workspace,
-        protocol: thread?.protocol ?? undefined,
-        bindRun: (runId) => this.store.bindRun(teamId, messageId, runId),
-        markInvocation: () => {
-          this.store.markInvocation(teamId, messageId, roster);
-          if (thread) {
-            this.engine.db.run(
-              "UPDATE viber_team_threads SET status='uncertain' WHERE team_id=? AND profile_id=? AND provider=? AND thread_id=?",
-              teamId,
-              profile.id,
-              execution.provider,
-              thread.thread_id,
-            );
-          }
+    const userActions = this.engine.viberSessions.userActions;
+
+    const assertComputerFree = () => {
+      if (userActions.active()) {
+        throw new AdeError("busy", "A user is signing in on Shared Computer.");
+      }
+    };
+
+    const run = async (sharedComputer?: { files: string; socket?: string }) => {
+      const browser = this.engine.db.settings().allow_viber_communication
+        ? this.engine.viberSessions.browser(Boolean(sharedComputer))
+        : undefined;
+
+      const evidence = scheduleEvidenceTools(this.engine, workspace);
+      const sessions = this.engine.viberSessions.store;
+
+      const tools: NativeTool[] = [
+        skillTool,
+        this.store.historyTool(teamId, receivedThrough),
+        {
+          name: "list_vibers",
+          description: "List other members of this team and their exact mention handles.",
+          input: z.strictObject({}),
+          run: () => ({
+            vibers: this.store.roster(teamId, profileId).map(({ id, handle, description }) => ({
+              id,
+              name: handle,
+              description,
+              availability: this.store.active(teamId, id) ? "busy" : "available",
+            })),
+          }),
         },
-        recordThread: (threadId, protocol) =>
-          this.store.recordThread(teamId, profile, messageId, threadId, thread, omitted, protocol),
-        freshPrompt: () => {
-          thread = undefined;
-          return buildPrompt();
-        },
-      },
-    });
+        evidence.tool,
+        ...schedulingTools(
+          this.engine.schedules,
+          {
+            teamId,
+            profileId,
+            sessionId: () =>
+              sessions.list(profileId)[0]?.id ??
+              sessions.create({ profile_id: profileId, request_id: randomUUID() }).id,
+          },
+          () => {
+            signal.throwIfAborted();
+            this.scheduling.assertAvailable();
+            this.store.workspace(teamId, profileId);
+          },
+          (instructions) => assertScheduleEvidence(instructions, browser?.verified, evidence.files),
+          providerTraits(execution.provider).schedules,
+        ),
+      ];
+
+      if (browser) {
+        tools.push(browser.tool, userActions.browserAction({ teamId }, browser));
+      }
+
+      if (execution.provider === "claude") {
+        tools.push(
+          shellTool({
+            root: this.engine.root,
+            db: this.engine.db,
+            git: this.engine.git,
+            cwd: await this.engine.git.assertOwnedTask(workspace),
+            assignment: () => this.store.workspace(teamId, profileId),
+            readOnly: execution.access === "read-only",
+            sharedComputer,
+            beforeSpawn: () => {
+              if (sharedComputer) {
+                if (!this.engine.db.settings().allow_viber_communication) {
+                  throw new AdeError("computer_permission", "Shared Computer access was revoked.");
+                }
+
+                assertComputerFree();
+              }
+            },
+          }),
+        );
+      }
+
+      const nativeTools = await openNativeTools(this.engine.root, tools, signal);
+      try {
+        return await this.runner.runConfigured(workspace, signal, execution, {
+          prompt: buildPrompt(),
+          purpose: `${profile.name} · ${this.store.get(teamId).name}`,
+          systemInstructions:
+            execution.provider === "claude"
+              ? [
+                  profile.instructions,
+                  "Use the run_shell tool for workspace commands and for the Shared Computer shell when enabled.",
+                ]
+                  .filter(Boolean)
+                  .join("\n\n")
+              : undefined,
+          turnInstructions: [
+            systemInstructions,
+            "Use read_conversation_history for earlier messages in this team. Use trigger to save requested reminders and recurring work in this team.",
+            browser
+              ? "Use computer_browser for web lookups in Shared Computer."
+              : "Shared Computer browser access is unavailable for this turn. If it is needed and no other authorized tool can perform the lookup, tell the user and ask them to check Shared Computer.",
+          ].join("\n\n"),
+          conversation: { threadId: thread?.thread_id },
+          sharedComputer,
+          assertSharedComputerAvailable: sharedComputer ? assertComputerFree : undefined,
+          nativeTools,
+          teamConversation: {
+            id: teamId,
+            workspace,
+            protocol: thread?.protocol ?? undefined,
+            bindRun: (runId) => this.store.bindRun(teamId, messageId, runId),
+            markInvocation: () => {
+              this.store.markInvocation(teamId, messageId, roster);
+              if (thread) {
+                this.engine.db.run(
+                  "UPDATE viber_team_threads SET status='uncertain' WHERE team_id=? AND profile_id=? AND provider=? AND thread_id=?",
+                  teamId,
+                  profile.id,
+                  execution.provider,
+                  thread.thread_id,
+                );
+              }
+            },
+            recordThread: (threadId, protocol) =>
+              this.store.recordThread(
+                teamId,
+                profile,
+                messageId,
+                threadId,
+                thread,
+                omitted,
+                protocol,
+              ),
+            freshPrompt: () => {
+              thread = undefined;
+              return buildPrompt();
+            },
+          },
+        });
+      } finally {
+        try {
+          await nativeTools.close();
+        } finally {
+          await browser?.finish();
+        }
+      }
+    };
+
+    const output = useComputer
+      ? await this.engine.computers.withTurn(
+          execution.access === "read-only",
+          signal,
+          run,
+          () => this.engine.db.settings().allow_viber_communication && !userActions.active(),
+        )
+      : await run();
 
     const assignments = this.store.finish(teamId, messageId, "completed", {
       ...ConversationOutputSchema.parse(output),
@@ -301,7 +472,7 @@ export class TeamExecution {
       await pending.done;
     }
 
-    return this.store.detail(teamId);
+    return this.detail(teamId);
   };
 
   delete = (teamId: string) => {
@@ -320,10 +491,10 @@ export class TeamExecution {
     }
 
     return this.engine.withStorageMaintenance(async () => {
-      if (this.store.active(teamId)) {
+      if (this.store.active(teamId) || this.engine.schedules.teamRunning(teamId)) {
         throw new AdeError(
           "busy",
-          "Wait for queued or running team replies to finish, or cancel them before deleting the team.",
+          "Wait for queued or running team replies and scheduled work to finish before deleting the team.",
         );
       }
 

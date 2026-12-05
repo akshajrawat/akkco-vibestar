@@ -747,6 +747,105 @@ it("cancels a desktop connection released before it finishes", async () => {
   await desktop.close();
 });
 
+it("leaves the original unclaimed-slot timer active across repeated desktop connect calls", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+  try {
+    const target = { ...daemon, id: "desktop", startedAt: "boot", bootToken: "verified" };
+    const docker = new ComputerDocker(engine.root);
+
+    const command = vi.spyOn(docker, "command").mockImplementation(async (_socket, args) => {
+      if (args.includes(vncPasswordFile)) {
+        return "A".repeat(20);
+      }
+
+      return "";
+    });
+
+    const desktop = new ComputerDesktop(docker, async () => target);
+
+    const first = await desktop.connect("first");
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    await expect(desktop.connect("first")).resolves.toEqual(first);
+    await expect(desktop.connect("second")).rejects.toThrow("Another window");
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    await expect(desktop.connect("second")).rejects.toThrow("Another window");
+
+    await vi.advanceTimersByTimeAsync(1);
+
+    const second = await desktop.connect("second");
+    expect(second.url).not.toBe(first.url);
+    expect(command).toHaveBeenCalledTimes(2);
+
+    await desktop.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("cancels a pending desktop acquisition on global close and controller close during revalidation", async () => {
+  const target = { ...daemon, id: "desktop", startedAt: "boot", bootToken: "verified" };
+  const docker = new ComputerDocker(engine.root);
+
+  vi.spyOn(docker, "command").mockImplementation(async (_socket, args) => {
+    if (args.includes(vncPasswordFile)) {
+      return "A".repeat(20);
+    }
+
+    return "";
+  });
+
+  let resolveRunning!: (value: typeof target) => void;
+  let running = () => Promise.resolve(target);
+  const desktop = new ComputerDesktop(docker, () => running());
+
+  // Global close cancels a pending initial acquisition.
+  running = () =>
+    new Promise((resolve) => {
+      resolveRunning = resolve;
+    });
+
+  const initial = desktop.connect("first");
+  await desktop.close();
+  resolveRunning(target);
+  await expect(initial).rejects.toThrow("Reconnect");
+
+  // Controller close cancels a pending acquisition while revalidating its existing session.
+  running = () => Promise.resolve(target);
+  await expect(desktop.connect("first")).resolves.toMatchObject({ password: "A".repeat(20) });
+
+  running = () =>
+    new Promise((resolve) => {
+      resolveRunning = resolve;
+    });
+
+  const revalidating = desktop.connect("first");
+  await desktop.close("first");
+  resolveRunning(target);
+  await expect(revalidating).rejects.toThrow("Reconnect");
+
+  // Global close also cancels a pending revalidation and frees the slot.
+  running = () => Promise.resolve(target);
+  await expect(desktop.connect("first")).resolves.toMatchObject({ password: "A".repeat(20) });
+
+  running = () =>
+    new Promise((resolve) => {
+      resolveRunning = resolve;
+    });
+
+  const globalRevalidating = desktop.connect("first");
+  await desktop.close();
+  resolveRunning(target);
+  await expect(globalRevalidating).rejects.toThrow("Reconnect");
+
+  running = () => Promise.resolve(target);
+  await expect(desktop.connect("second")).resolves.toMatchObject({ password: "A".repeat(20) });
+
+  await desktop.close();
+});
+
 it("ships an XFCE desktop with authenticated VNC streaming on demand", () => {
   const image = computerImage(1000, 1000);
   expect(image).toContain("xfce4-session");
@@ -754,6 +853,7 @@ it("ships an XFCE desktop with authenticated VNC streaming on demand", () => {
   expect(image).toContain("x11vnc");
   expect(image).toContain("websockify");
   expect(image).toContain("x11vnc -storepasswd");
+  expect(image).toContain("-xkb -skip_lockkeys");
   expect(image).toContain("chromium --disable-dev-shm-usage");
   expect(image).toContain("--remote-debugging-address=127.0.0.1");
   expect(image).not.toContain("--no-sandbox");

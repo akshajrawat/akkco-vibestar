@@ -202,7 +202,7 @@ it("settles persisted replies and releases queue blockers if shutdown starts dur
   expect(provider.requests).toEqual([]);
 });
 
-it("requires a reply to the stopped turn before another potentially mutating turn", async () => {
+it("starts the next turn after a stopped team turn without asking for confirmation", async () => {
   const team = await saveTeam(rpc);
   const content = "@Implementer check this.";
   const mentions = [mention(content, "Implementer", implementer)];
@@ -228,20 +228,12 @@ it("requires a reply to the stopped turn before another potentially mutating tur
     stopped.run_id,
   );
 
+  // Like a Viber chat, the next prompt runs without asking to review the stopped turn.
   provider.mode = "success";
   await sendTeamMessage(rpc, team.id, { content, mentions });
-  const requiresRecovery = await waitForResponses(rpc, team.id, 2);
+  const next = await waitForResponses(rpc, team.id, 2);
 
-  expect(responses(requiresRecovery).at(-1)).toMatchObject({
-    status: "failed",
-    error: expect.stringContaining("reply to that response"),
-  });
-
-  expect(provider.requests).toHaveLength(1);
-
-  await sendTeamMessage(rpc, team.id, { content, mentions, reply_to_id: stopped.id });
-  const recovered = await waitForResponses(rpc, team.id, 3);
-  expect(responses(recovered).at(-1)?.status).toBe("completed");
+  expect(responses(next).at(-1)).toMatchObject({ status: "completed", error: null });
   expect(provider.requests).toHaveLength(2);
 });
 

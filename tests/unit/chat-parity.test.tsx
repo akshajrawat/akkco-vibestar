@@ -243,6 +243,15 @@ it("guides users to /clear when native thread recovery fails", () => {
   expect(screen.getByLabelText("Cancelled run")).toBeTruthy();
 });
 
+it("leads a usage-limit failure with the provider and model that ran out", () => {
+  const headline =
+    "Codex usage limit reached for gpt-6.1-sol. Choose another provider or model, or wait until Codex usage resets.";
+
+  render(<RunError error={`AdeError: ${headline}\n\nYou've hit your usage limit.`} />);
+  expect(screen.getByText(headline).tagName).toBe("STRONG");
+  expect(screen.getByText("You've hit your usage limit.")).toBeTruthy();
+});
+
 it("recognizes interruption text when there is no specific recovery guidance", () => {
   render(<RunError error="The response was interrupted" />);
   expect(screen.getByText("Response stopped.")).toBeTruthy();

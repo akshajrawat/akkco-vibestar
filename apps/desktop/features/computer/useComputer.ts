@@ -7,6 +7,7 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
   const [didStart, setDidStart] = useState(false);
   const mounted = useRef(false);
   const sequence = useRef(0);
+  const statusEvents = useRef(0);
   const booted = useRef(false);
 
   const control = useCallback(
@@ -39,7 +40,23 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
         }
       } catch (error) {
         if (mounted.current && version === sequence.current) {
-          if (action === "start" || action === "reset") {
+          if (action === "restart") {
+            const events = statusEvents.current;
+            const actual = await computerRpc("computer.status", {}).catch(() => undefined);
+            if (
+              mounted.current &&
+              version === sequence.current &&
+              events === statusEvents.current
+            ) {
+              setStatus((current) => {
+                if (actual || current?.status !== "starting") {
+                  return actual ?? current;
+                }
+
+                return { ...current, status: "error", error: null };
+              });
+            }
+          } else if (action === "start" || action === "reset") {
             const message = errorMessage(error);
 
             setStatus((current) => ({
@@ -123,6 +140,7 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
       }
 
       if (event.event === "computer.changed") {
+        statusEvents.current++;
         const next = event.data as ComputerStatus;
         if (next.status !== "starting") {
           sequence.current++;

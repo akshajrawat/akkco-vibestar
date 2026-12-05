@@ -117,6 +117,10 @@ export const ViberSessionSendSchema = ViberSessionScopeSchema.extend({
   shared_computer: z.literal(true).optional(),
 }).strict();
 
+export const ViberSessionSelectSchema = ViberSessionScopeSchema.extend({
+  selection: ConversationSelectionSchema,
+}).strict();
+
 export const continueLabel = "Continue where you left off.";
 
 /** The latest provider-reported context reading for one native thread and model. */
