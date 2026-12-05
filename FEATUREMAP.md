@@ -230,7 +230,7 @@ flowchart LR
     ModelSwitches --> Picker
     Picker --> SelectionCheck{"Saved provider or model disabled?"}
     SelectionCheck -->|No| Send["Send with the saved model"]
-    SelectionCheck -->|Yes| Choose["Keep chat and native session · Ask for a new selection before sending"]
+    SelectionCheck -->|Yes| Choose["Keep chat and native session · On send or Continue, an info note in the chat asks for a new selection"]
     Choose -->|Re-enable or pick another model| Send
     Open -->|Create Viber| Create["Create Viber dialog · Live avatar preview and name"]
     Create --> Random["Random button below the Viber name · Refreshes the live avatar"]
@@ -323,9 +323,9 @@ flowchart LR
     Saved --> Ring["Title bar ring beside Computer · fills as context is used · green, amber at 60%, red at 85%"]
     Ring -- "click" --> Details["Details · percent used · used, left and window tokens · model · last updated"]
     Picker["Provider and model picker"] --> Ring
-    Ring -- "other provider · other model · no reading" --> Hidden["Ring hidden"]
+    Ring -- "other provider · other model · no reading" --> Empty["Empty grey ring · details say no reading yet"]
     Clear["/clear"] --> Fresh["Fresh sessions start without a reading"]
-    Fresh --> Hidden
+    Fresh --> Empty
 ```
 
 ```mermaid

@@ -42,6 +42,10 @@
   --context-level: var(--accent-red);
 }
 
+.context-meter-empty .context-meter-fill {
+  @apply hidden;
+}
+
 .context-meter-trigger {
   @apply w-12 h-full grid place-items-center p-0 bg-transparent text-ink-secondary cursor-pointer [border:0] [border-radius:0];
 }

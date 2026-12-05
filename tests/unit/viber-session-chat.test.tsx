@@ -105,7 +105,9 @@ it("allows a local context reset when the saved provider model is unavailable", 
   const draft = screen.getByRole("textbox", { name: `Message ${viberProfile.name}` });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
   fireEvent.change(draft, { target: { value: "Ordinary prompt" } });
-  expect(send.disabled).toBe(true);
+  fireEvent.click(send);
+  expect((await screen.findByRole("status")).textContent).toMatch(/retired-model/);
+  expect(rpc.mock.calls.map(([method]) => method)).not.toContain("viber.session.send");
 
   fireEvent.change(draft, { target: { value: " /clear " } });
   expect(send.disabled).toBe(false);
@@ -119,7 +121,7 @@ it("allows a local context reset when the saved provider model is unavailable", 
   );
 });
 
-it("keeps a chat whose model was disabled and blocks sending and Continue until a new choice", async () => {
+it("keeps a chat whose model was disabled and explains the choice only when sending or continuing", async () => {
   const id = crypto.randomUUID();
   const interruptedId = crypto.randomUUID();
 
@@ -156,17 +158,17 @@ it("keeps a chat whose model was disabled and blocks sending and Continue until 
   );
 
   await screen.findByText("Previous answer");
-  expect(screen.getByText("Choose an enabled model before sending.")).toBeTruthy();
-  expect(screen.getByText(/All Codex models are disabled/)).toBeTruthy();
+  expect(screen.queryByText(/All Codex models are disabled/)).toBeNull();
+  expect(screen.queryByText("The response couldn't finish.")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Continue where you left off." }));
+  expect((await screen.findByRole("status")).textContent).toMatch(/All Codex models are disabled/);
 
   const draft = screen.getByRole("textbox", { name: `Message ${viberProfile.name}` });
   fireEvent.change(draft, { target: { value: "Ordinary prompt" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
-    true,
-  );
-
-  expect(screen.queryByRole("button", { name: "Continue where you left off." })).toBeNull();
+  expect(screen.getByRole("status").textContent).toMatch(/All Codex models are disabled/);
   expect(rpc.mock.calls.filter(([method]) => method === "viber.session.send")).toHaveLength(0);
   expect(screen.getByRole("combobox", { name: "Model" }).textContent).toMatch(/Persisted Model/);
 });
@@ -245,19 +247,17 @@ it("keeps the draft when model validation blocks a send", async () => {
 
   Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
   render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
-  await screen.findByText(/does not support 'high' effort/);
+  await screen.findByText("Previous answer");
+  expect(screen.queryByText(/does not support 'high' effort/)).toBeNull();
 
   const draft = screen.getByRole("textbox", {
     name: `Message ${viberProfile.name}`,
   }) as HTMLTextAreaElement;
 
   fireEvent.change(draft, { target: { value: "Keep this until the model is corrected" } });
-
-  expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(
-    true,
-  );
-
   fireEvent.keyDown(draft, { key: "Enter" });
+
+  expect((await screen.findByRole("status")).textContent).toMatch(/does not support 'high' effort/);
 
   expect(rpc.mock.calls.map(([method]) => method)).toEqual(["viber.session.detail"]);
   expect(draft.value).toBe("Keep this until the model is corrected");
@@ -1419,7 +1419,15 @@ it("shows the selected native session's context reading as a title bar ring", as
   };
 
   choose("Antigravity", "Gemini 3.8 Flash", "High");
-  expect(slot.childElementCount).toBe(0);
+  const empty = screen.getByRole("button", { name: "Context usage: No context reading yet" });
+  expect(empty.closest(".context-meter-empty")).toBeTruthy();
+  fireEvent.click(empty);
+
+  expect(screen.getByRole("region", { name: "Context usage" }).textContent).toContain(
+    "No reading yet",
+  );
+
+  fireEvent.click(empty);
 
   choose("Codex", "Persisted Model", "Low");
   expect(screen.getByRole("button", { name: /^Context usage: 20%/ })).toBeTruthy();

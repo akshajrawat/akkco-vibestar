@@ -1,13 +1,28 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ContextUsage } from "../../../core/vibers/contracts";
+import { providerNames, type ProviderDetection } from "../../../core/execution/providers/contracts";
 import { useTitleBarSlot } from "../../components/ui/TitleBarSlot";
+import { modelName } from "./ViberModelPicker";
 
 const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const radius = 8;
 const circumference = 2 * Math.PI * radius;
 
 const level = (percent: number) => (percent >= 85 ? "high" : percent >= 60 ? "medium" : "low");
+
+/** Names the provider and model whose native session the meter describes. */
+export const contextModelLabel = (
+  catalog: Pick<ProviderDetection, "models"> | undefined,
+  provider: string,
+  model: string,
+) =>
+  [
+    providerNames[provider as keyof typeof providerNames] ?? provider,
+    model && (catalog?.models.find(({ id }) => id === model)?.label || modelName(model)),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
 /** Shows the bound native session's provider-reported context occupancy in the title bar. */
 export const ContextMeter = ({ usage, model }: { usage: ContextUsage | null; model: string }) => {
@@ -41,17 +56,23 @@ export const ContextMeter = ({ usage, model }: { usage: ContextUsage | null; mod
     };
   }, [open]);
 
-  if (!slot || !usage) {
+  if (!slot) {
     return null;
   }
 
-  const used = Math.min(usage.used_tokens, usage.context_window);
-  const percent = Math.min(100, Math.round((used / usage.context_window) * 100));
-  const left = usage.context_window - used;
-  const summary = `${percent}% of context used · ${compact.format(left)} tokens left`;
+  const used = usage ? Math.min(usage.used_tokens, usage.context_window) : 0;
+  const percent = usage ? Math.min(100, Math.round((used / usage.context_window) * 100)) : 0;
+  const left = usage ? usage.context_window - used : 0;
+
+  const summary = usage
+    ? `${percent}% of context used · ${compact.format(left)} tokens left`
+    : "No context reading yet";
 
   return createPortal(
-    <div ref={root} className={`context-meter context-meter-${level(percent)}`}>
+    <div
+      ref={root}
+      className={`context-meter ${usage ? `context-meter-${level(percent)}` : "context-meter-empty"}`}
+    >
       <button
         type="button"
         className="context-meter-trigger"
@@ -80,37 +101,46 @@ export const ContextMeter = ({ usage, model }: { usage: ContextUsage | null; mod
             <strong>Context window</strong>
             <span>{model}</span>
           </header>
-          <p className="context-meter-percent">
-            <strong>{percent}%</strong> used
-          </p>
-          <div
-            className="context-meter-bar"
-            role="meter"
-            aria-label="Context used"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent}
-          >
-            <span style={{ width: `${percent}%` }} />
-          </div>
-          <dl>
-            <dt>Used</dt>
-            <dd>{usage.used_tokens.toLocaleString()} tokens</dd>
-            <dt>Left</dt>
-            <dd>{left.toLocaleString()} tokens</dd>
-            <dt>Window</dt>
-            <dd>{usage.context_window.toLocaleString()} tokens</dd>
-            <dt>Updated</dt>
-            <dd>
-              {new Date(usage.observed_at).toLocaleTimeString(undefined, {
-                hour: "numeric",
-                minute: "2-digit",
-              })}
-            </dd>
-          </dl>
-          <p className="context-meter-note">
-            Reported by the provider after each turn. Compaction or /clear resets it.
-          </p>
+          {usage ? (
+            <>
+              <p className="context-meter-percent">
+                <strong>{percent}%</strong> used
+              </p>
+              <div
+                className="context-meter-bar"
+                role="meter"
+                aria-label="Context used"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+              >
+                <span style={{ width: `${percent}%` }} />
+              </div>
+              <dl>
+                <dt>Used</dt>
+                <dd>{usage.used_tokens.toLocaleString()} tokens</dd>
+                <dt>Left</dt>
+                <dd>{left.toLocaleString()} tokens</dd>
+                <dt>Window</dt>
+                <dd>{usage.context_window.toLocaleString()} tokens</dd>
+                <dt>Updated</dt>
+                <dd>
+                  {new Date(usage.observed_at).toLocaleTimeString(undefined, {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                </dd>
+              </dl>
+              <p className="context-meter-note">
+                Reported by the provider after each turn. Compaction or /clear resets it.
+              </p>
+            </>
+          ) : (
+            <p className="context-meter-note">
+              No reading yet. It appears after the next reply from this model, if the provider
+              reports context usage.
+            </p>
+          )}
         </section>
       )}
     </div>,

@@ -20,7 +20,8 @@ import { ChatSurface } from "../chat/ChatSurface";
 import { AgentTimeline } from "../chat/AgentTimeline";
 import { RunError } from "../chat/RunError";
 import { modelName, ViberModelPicker } from "./ViberModelPicker";
-import { ContextMeter } from "./ContextMeter";
+import { ContextMeter, contextModelLabel } from "./ContextMeter";
+import { SelectionNotice } from "../chat/SelectionNotice";
 import { WaitingBanner } from "./WaitingBanner";
 import { ViberProfileAvatar } from "./ViberAvatar";
 import { viberMessageStyle } from "./messageColor";
@@ -72,6 +73,7 @@ const SessionChat = ({
   const [error, setError] = useState<{ message: string; requestId?: string }>();
   const [submitted, setSubmitted] = useState<ViberMessage>();
   const [busy, setBusy] = useState(false);
+  const [selectionAttempted, setSelectionAttempted] = useState(false);
   const [stopping, setStopping] = useState(false);
 
   const [sharePrompt, setSharePrompt] = useState<{
@@ -156,9 +158,12 @@ const SessionChat = ({
   const provider = providers.find((provider) => provider.provider === selection.provider);
   const reset = userTurns.map(({ content }) => content === "/clear").lastIndexOf(true);
 
+  const contextModel =
+    selection.model || provider?.models.find((model) => model.isDefault)?.id || "";
+
   const contextUsage = threadContextUsage(
     data?.session.threads?.[selection.provider],
-    selection.model || provider?.models.find((model) => model.isDefault)?.id || "",
+    contextModel,
   );
 
   const historyTurn = userTurns
@@ -227,10 +232,14 @@ const SessionChat = ({
       !data ||
       active ||
       (continueMessageId && continueMessageId !== eligibleContinueMessageId) ||
-      (invalid && !local) ||
       !content.trim() ||
       content.length > 32000
     ) {
+      return;
+    }
+
+    setSelectionAttempted(Boolean(invalid && !local));
+    if (invalid && !local) {
       return;
     }
 
@@ -442,14 +451,7 @@ const SessionChat = ({
     <>
       <ContextMeter
         usage={contextUsage}
-        model={[
-          providerNames[selection.provider as keyof typeof providerNames] ?? selection.provider,
-          contextUsage &&
-            (provider?.models.find(({ id }) => id === contextUsage.model)?.label ||
-              modelName(contextUsage.model)),
-        ]
-          .filter(Boolean)
-          .join(" · ")}
+        model={contextModelLabel(provider, selection.provider, contextModel)}
       />
       <ChatSurface
         id={id}
@@ -493,9 +495,8 @@ const SessionChat = ({
                 </div>
               );
             })}
-            {(visibleError || composerInvalid) && (
-              <RunError error={visibleError || composerInvalid!} />
-            )}
+            {visibleError && <RunError error={visibleError} />}
+            {selectionAttempted && composerInvalid && <SelectionNotice message={composerInvalid} />}
             {showHandoff && (
               <div className="viber-context-handoff" role="status">
                 <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
@@ -579,7 +580,7 @@ const SessionChat = ({
             ]}
             busy={!!busy || active || stopping}
             draftLocked={busy}
-            disabled={!data || !!composerInvalid}
+            disabled={!data}
             stop={active || submitted || stopping ? () => void stop() : undefined}
             stopping={stopping}
             model={
