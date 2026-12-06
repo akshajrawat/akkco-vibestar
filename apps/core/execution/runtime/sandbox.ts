@@ -1,5 +1,5 @@
 import { sharedFilesMount, sharedServicesMount } from "../../computers/contracts";
-import { gitChecked } from "../../workspace/git-command";
+import { gitChecked } from "../../workspace/git/command";
 import { homedir } from "node:os";
 import { basename, dirname, join, isAbsolute, resolve } from "node:path";
 import { mkdir, realpath, lstat, readlink, readFile, writeFile } from "node:fs/promises";
@@ -22,14 +22,14 @@ import { checked, cleanEnvironment, execute, type ProcessInputProtocol } from ".
 import { taskRuntime } from "../../workspace/runtime";
 import { assertManagedWorkspace } from "../../workspace/managed";
 import { ViberSessionStore } from "../../vibers/store";
-import { GitWorkspace } from "../../workspace/git";
+import { GitWorkspace } from "../../workspace/git/worktrees";
 import {
   claudeAuthPath,
   claudeConfig,
   claudeKeyPath,
   claudeNativeDirectory,
   claudeNativePath,
-} from "../providers/claude";
+} from "../providers/claude/claude";
 import { nativeToolSocketMount, type NativeToolAttachment } from "../providers/contracts";
 
 const sandboxBase = async (cwd: string, home: string, workspaceMounted = false) => {

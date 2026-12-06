@@ -23,8 +23,7 @@ chunks before events, snapshots and logs; redaction remains best effort.
 
 Bubblewrap starts from an empty root and an explicit mount manifest. Only the assigned
 worktree, permitted system/toolchain/runtime paths, managed artifacts and selected
-provider state are exposed. Each invocation captures explicit read-only or
-Read-only operations keep source and Git mounts read-only.
+provider state are exposed. Read-only operations keep source and Git mounts read-only.
 Codex implementation commands can use the network for test servers inside this
 filesystem boundary. Dependency installation and auto-download are prohibited by agent
 instructions; npm defaults to offline/no-confirm operation and pip uses no index.
@@ -67,7 +66,7 @@ must prove ownership before mutation or cleanup. Unknown ownership is preserved.
 
 Integrity fingerprints use exact content, modes, index and Git identifiers rather than
 redacted or truncated display output. Oversized integrity evidence fails explicitly.
-Content changes invalidate pending review, discard authority.
+Content changes invalidate an earlier discard confirmation.
 
 SQLite upgrades normally take a private backup and validate foreign keys transactionally.
 The Viber snapshot upgrade encrypts existing snapshots in place and compacts the
@@ -93,20 +92,18 @@ Historical Git journals remain protected by persistence/recovery and storage che
 No old journal or saved preset can authorize a new commit or push. Contributor hooks
 remain optional user quality checks and their installer preserves private hook policies.
 
-## Evidence and explicit execution
+## Browser access and scheduled work
 
-Observed command exits, model-reported tests and environmental prerequisites remain
-separate. Missing/skipped/unknown evidence is not a pass. Required historical checks
-and unresolved application failures survive restarts.
+The Shared Computer runs in an isolated Docker container. The viewer connects through a
+loopback stream. Foreground access follows the Viber Workspace permission for the turn.
+Scheduled instructions use a read-only run with scoped tools. A schedule can access the
+origins it lists when **Allow Vibers to talk with each other** is enabled. A site that
+requires sign-in can pause the run and open a sign-in request in chat. Page content is
+treated as untrusted data.
 
-Viber profile creation and appearance edits are idle. Viber conversation turns require explicit requests. Messages are
-Viber session scoped; selected context is bounded before inference. Retired entity
-mutations are not registered and cannot be forwarded to old helpers. Historical conversion
-preserves unknown authority and raw source bytes without using current defaults as
-missing execution settings. Core startup
-requests are deduplicated; interrupted, cancelled or failed operations are not replayed.
-Filtering or refreshing metadata does not start inference. Incomplete/cancelled
-attempts preserve evidence without inventing a completed baseline.
+Viber profile creation and appearance edits leave the Viber idle. Chat messages are scoped to
+their conversation, and selected context is bounded before inference. Saved requests are
+deduplicated. Interrupted turns retain their recovery state so a user can decide how to continue.
 
 ## Verification and reports
 

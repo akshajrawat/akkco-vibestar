@@ -1,6 +1,6 @@
-import { minimumScheduleMinutes } from "../../vibers/schedule-contracts";
-import { scheduleTimezone } from "../../vibers/schedule-time";
-import type { ViberSchedules } from "../../runtime/scheduler/schedules";
+import { minimumScheduleMinutes } from "../../scheduling/contracts";
+import { scheduleTimezone } from "../../scheduling/time";
+import type { ViberSchedules } from "../../scheduling/scheduler";
 import type { NativeTool } from "../transport";
 import { DeleteInput, InfoInput, TriggerInput } from "./inputs";
 
@@ -40,7 +40,7 @@ export const schedulingTools = (
         !supportsInstructionSchedules
       ) {
         throw new Error(
-          "OpenCode cannot create or update instruction schedules because its credentials and chat history share one provider store. Use Codex or Antigravity for this instruction, or create a reminder instead.",
+          "OpenCode cannot create or update instruction schedules because its credentials and chat history share one provider store. Choose Codex, Claude Code, or Antigravity for instructions, or create a reminder.",
         );
       }
 

@@ -11,8 +11,8 @@ import { idInput } from "./validation";
 
 export const repositoriesMethods = [
   "github.status",
+  "github.catalog",
   "github.sync",
-  "github.configure",
   "github.resolve",
   "github.use",
   "github.clone",
@@ -44,11 +44,11 @@ export const callRepositories = async (
     case "github.status":
       return services.github.client.detect();
 
+    case "github.catalog":
+      return services.github.catalog();
+
     case "github.sync":
       return services.github.sync();
-
-    case "github.configure":
-      return services.github.configure(input);
 
     case "github.resolve":
       return services.github.resolve(

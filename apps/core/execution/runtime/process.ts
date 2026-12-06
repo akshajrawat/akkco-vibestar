@@ -101,6 +101,7 @@ export const cleanEnvironment = () => {
     "PATH",
     "LANG",
     "LC_ALL",
+    "TZ",
     "XDG_RUNTIME_DIR",
     "DISPLAY",
     "WAYLAND_DISPLAY",

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowUp, AtSign, LoaderCircle, Paperclip, Play, Square, X } from "lucide-react";
 
-import { useTaskView, updateTaskView } from "../../lib/taskView";
+import { useTaskView, updateTaskView } from "./drafts";
 import { containDialogFocus } from "../../lib/keyboard";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { errorMessage } from "../../lib/api";
@@ -21,7 +21,7 @@ export interface ComposerMentionOption {
   icon?: ReactNode;
 }
 
-export interface ComposerMentionRange {
+interface ComposerMentionRange {
   id: string;
   label: string;
   start: number;

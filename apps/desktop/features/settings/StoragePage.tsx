@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { rpc, errorMessage } from "../../lib/api";
 import { Button } from "../../components/ui/button";
-import { CleanupError } from "../../components/shared/CleanupError";
+import { CleanupError } from "./CleanupError";
 import type { StorageInfo } from "../../../core/storage/contracts";
 
 const bytes = (value: number) =>

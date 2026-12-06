@@ -11,6 +11,7 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
   const statusReads = useRef(0);
   const appliedStatusRead = useRef(0);
   const booted = useRef(false);
+  const bootRead = useRef<number | undefined>(undefined);
 
   const control = useCallback(
     async (action: "start" | "restart" | "reset") => {
@@ -103,6 +104,7 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
     const version = ++sequence.current;
     const events = statusEvents.current;
     const read = ++statusReads.current;
+    bootRead.current = read;
     try {
       const value = await computerRpc("computer.status", {});
       if (
@@ -130,6 +132,10 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
       ) {
         const message = errorMessage(error);
         setStatus({ status: "error", docker: null, has_data: false, error: message });
+      }
+    } finally {
+      if (bootRead.current === read) {
+        bootRead.current = undefined;
       }
     }
   }, [supported, canAutoStart, startComputer]);
@@ -232,7 +238,8 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
     // Docker and the shared mount can change outside Vibestar.
     const check = async () => {
       try {
-        if (booted.current) {
+        // A newer read could discard the initial status before it triggers startup.
+        if (booted.current && bootRead.current === undefined) {
           await refreshStatus();
         }
       } catch {

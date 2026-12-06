@@ -53,30 +53,8 @@ const publicUrl = (url) => url.protocol === "https:" && !url.username && !url.pa
   ${namedSuffix}.test(url.hostname.split(".").at(-1));
 const permitted = (url) => publicUrl(url) && allowed.includes(url.origin);
 const isLogin = (url) => /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth2?|sso)(?:[.\/_-]|$)/i.test(url.hostname + url.pathname);
-(async () => {
-  let id = tab;
-  let created = false;
-  let tabs = await (await fetch(endpoint + "/json/list")).json();
-  if (action === "close") {
-    if (tabs.some((item) => item.id === id)) {
-      const closed = await fetch(endpoint + "/json/close/" + id);
-      if (!closed.ok && closed.status !== 404) { throw new Error("Could not close the browser tab."); }
-    }
-    return;
-  }
-  if (id && !tabs.some((item) => item.id === id)) {
-    if (action !== "open") { throw new Error("The browser tab is no longer available."); }
-    id = "";
-  }
-  if (!id) {
-    if (action !== "open") { throw new Error("Open the target page first."); }
-    const target = await (await fetch(endpoint + "/json/new?about:blank", { method: "PUT" })).json();
-    id = target.id;
-    created = true;
-    tabs = [target];
-  }
-  const target = tabs.find((item) => item.id === id);
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
+const connect = async (address) => {
+  const socket = new WebSocket(address);
   await new Promise((resolve, reject) => {
     socket.addEventListener("open", resolve, { once: true });
     socket.addEventListener("error", reject, { once: true });
@@ -98,7 +76,42 @@ const isLogin = (url) => /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth2?|sso)(?:
     socket.addEventListener("message", receive);
     socket.send(JSON.stringify({ id, method, params }));
   });
+  return { socket, send };
+};
+const findTab = async (id) => {
+  const tabs = await (await fetch(endpoint + "/json/list")).json();
+  return tabs.find((item) => item.id === id);
+};
+(async () => {
+  let id = tab;
+  let created = false;
+  let connection;
+  let target = id ? await findTab(id) : undefined;
+  if (action === "close") {
+    if (target) {
+      const closed = await fetch(endpoint + "/json/close/" + id);
+      if (!closed.ok && closed.status !== 404) { throw new Error("Could not close the browser tab."); }
+    }
+    return;
+  }
   try {
+    if (!target) {
+      if (action !== "open") { throw new Error("Open the target page first."); }
+      const version = await (await fetch(endpoint + "/json/version")).json();
+      const browser = await connect(version.webSocketDebuggerUrl);
+      try {
+        const result = await browser.send("Target.createTarget", { url: "about:blank", background: true });
+        id = result.targetId;
+        created = true;
+      } finally {
+        browser.socket.close();
+      }
+      target = await findTab(id);
+      if (!target) { throw new Error("The browser tab is no longer available."); }
+    }
+    connection = await connect(target.webSocketDebuggerUrl);
+    const { socket, send } = connection;
+
     if (action === "activate") {
       const initiating = new URL(address);
       const expected = new URL(allowed[0]);
@@ -238,7 +251,7 @@ const isLogin = (url) => /(?:^|[.\/_-])(?:sign[_-]?in|log[_-]?in|oauth2?|sso)(?:
     }
     throw error;
   } finally {
-    socket.close();
+    connection?.socket.close();
   }
 })().catch(() => {
   process.stderr.write("Shared Computer could not complete the browser operation.");

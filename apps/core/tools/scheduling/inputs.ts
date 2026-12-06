@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { minimumScheduleMinutes, type ViberSchedule } from "../../vibers/schedule-contracts";
-import { scheduleTimezone } from "../../vibers/schedule-time";
+import { minimumScheduleMinutes, type ViberSchedule } from "../../scheduling/contracts";
+import { scheduleTimezone } from "../../scheduling/time";
 import { nativeToolCallBytes } from "../transport";
 
 const timing = {
@@ -16,7 +16,7 @@ const timing = {
 
 type TimingFields = z.output<z.ZodObject<typeof timing>>;
 
-export const scheduleTargets = z.union([z.array(z.uuid()).min(1).max(100), z.literal("all")]);
+const scheduleTargets = z.union([z.array(z.uuid()).min(1).max(100), z.literal("all")]);
 
 const fields = {
   ...timing,

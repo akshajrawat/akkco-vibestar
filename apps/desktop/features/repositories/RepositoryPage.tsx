@@ -1,9 +1,10 @@
 import { CloneActivity } from "./CloneActivity";
-import { OpenInEditor } from "../../components/shared/OpenInEditor";
-import { useState } from "react";
+import { OpenInEditor } from "./OpenInEditor";
+import { useEffect, useState } from "react";
 import { Search, RefreshCw, Plus, MoreHorizontal, X } from "lucide-react";
 import type { Snapshot } from "../../lib/types";
 import type { LocalRepository } from "../../../core/workspace/discovery";
+import type { GitHubCatalogRepository, GitHubSyncResult } from "../../../core/github/contracts";
 import { Button } from "../../components/ui/button";
 import { rpc, errorMessage } from "../../lib/api";
 import { notifications } from "../../lib/notifications";
@@ -22,11 +23,39 @@ export const RepositoryPage = ({
   const [error, setError] = useState("");
   const [verified, setVerified] = useState<Record<string, string>>({});
   const [connection, setConnection] = useState<{ path: string }>();
+  const [catalog, setCatalog] = useState<{ account: string; rows: GitHubCatalogRepository[] }>();
 
   const [candidates, setCandidates] = useState<{
     repository: string;
     candidates: LocalRepository[];
   }>();
+
+  const account = snapshot.github?.status?.username;
+
+  useEffect(() => {
+    if (!account) {
+      return;
+    }
+
+    let active = true;
+
+    void rpc<GitHubCatalogRepository[]>("github.catalog").then(
+      (rows) => {
+        if (active) {
+          setCatalog((current) => (current?.account === account ? current : { account, rows }));
+        }
+      },
+      (error) => {
+        if (active) {
+          setError(errorMessage(error));
+        }
+      },
+    );
+
+    return () => {
+      active = false;
+    };
+  }, [account]);
 
   const active = snapshot.repositories.filter((r) => r.connected !== false);
   const visible = (text: string) => text.toLowerCase().includes(query.toLowerCase());
@@ -62,7 +91,7 @@ export const RepositoryPage = ({
     (r) => !active.some((a) => a.path === r.path) && visible(r.path + " " + r.identities.join(" ")),
   );
 
-  const rows = (snapshot.github?.repositories || []).filter((r) =>
+  const rows = (catalog && catalog.account === account ? catalog.rows : []).filter((r) =>
     visible(r.full_name + " " + (r.description || "")),
   );
 
@@ -70,8 +99,18 @@ export const RepositoryPage = ({
     setBusy(key);
     setError("");
     try {
-      await rpc(method, params);
-      await refresh();
+      if (method === "github.sync") {
+        const result = await rpc<GitHubSyncResult>(method, params);
+        const username = result.status?.username;
+        setCatalog(username ? { account: username, rows: result.repositories } : undefined);
+        await refresh();
+        if (result.error) {
+          throw new Error(result.error);
+        }
+      } else {
+        await rpc(method, params);
+        await refresh();
+      }
 
       notifications.success(
         method === "repositories.scan" ? "Repository scan complete" : "Repository updated",

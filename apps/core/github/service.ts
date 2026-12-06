@@ -6,27 +6,14 @@ import { z } from "zod";
 import { AdeError, now } from "../domain";
 import type { Engine } from "../execution/engine";
 import { GitHubClient } from "./client";
-import { type GitHubRepository, type GitHubPullRequest, type GitHubStatus } from "./contracts";
-
-const watchSchema = z.object({
-  auto_watch: z.boolean(),
-  interval_minutes: z.number().int().min(5).max(10080),
-  verify_codex: z.boolean(),
-});
-
-export interface CloneActivity {
-  id: string;
-  repository: string;
-  repository_id?: string;
-  destination?: string;
-  upstream?: string;
-  origin?: string | null;
-  status: "resolving" | "cloning" | "completed" | "cancelled" | "failed";
-  phase: string;
-  percent?: number;
-  error?: string;
-  started_at: string;
-}
+import type {
+  CloneActivity,
+  GitHubCatalogRepository,
+  GitHubOverview,
+  GitHubRepository,
+  GitHubStatus,
+  GitHubSyncResult,
+} from "./contracts";
 
 export class GitHubService {
   private clones = new Map<
@@ -181,13 +168,13 @@ export class GitHubService {
 
   private controller = new AbortController();
 
-  private running: Promise<ReturnType<GitHubService["snapshot"]>> | undefined;
+  private running: Promise<GitHubSyncResult> | undefined;
 
   private status: GitHubStatus | null = null;
 
   private lastSync: string | null = null;
 
-  private syncingCatalog = false;
+  private repositories: GitHubCatalogRepository[] = [];
 
   private error: string | null = null;
 
@@ -218,8 +205,6 @@ export class GitHubService {
         z.object({
           last_sync: z.string().nullable(),
           error: z.string().nullable(),
-          detail_cursor: z.number().int().nonnegative().optional(),
-          known_cursor: z.number().int().nonnegative().optional(),
         }).parse,
       );
 
@@ -227,92 +212,36 @@ export class GitHubService {
     this.error = metadata?.error || null;
   }
 
-  catalog = () => [] as GitHubRepository[];
+  catalog = () => this.repositories;
 
-  prs = () => [] as GitHubPullRequest[];
-
-  settings = () => {
-    const row = this.engine.db.all<{ value: string }>(
-      "SELECT value FROM settings WHERE key='github_watch'",
-    )[0];
-
-    const saved = (row &&
-      this.engine.db.records.tryDecode(
-        {
-          table: "settings",
-          id: "github_watch",
-          column: "value",
-          source: row.value,
-        },
-        watchSchema.parse,
-      )) || { auto_watch: false, interval_minutes: 60, verify_codex: false };
-
-    return { ...saved, auto_watch: false, verify_codex: false };
-  };
-
-  configure = (input: unknown) => {
-    const value = watchSchema.parse(input);
-    if (value.auto_watch || value.verify_codex) {
-      throw new AdeError(
-        "manual_policy",
-        "PR inspection and analysis require an explicit user action. Automatic watching and second-model verification are disabled.",
-      );
-    }
-
-    this.engine.db.run(
-      "INSERT INTO settings VALUES('github_watch',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      JSON.stringify(value),
-    );
-
-    this.engine.changed();
-    return value;
-  };
-
-  snapshot = () => ({
+  snapshot = (): GitHubOverview => ({
     clones: this.cloneActivities(),
     status: this.status,
     last_sync: this.lastSync,
     error: this.error,
     phase: this.phase,
-    settings: this.settings(),
-    repositories: this.catalog(),
-    pull_requests: this.prs(),
   });
 
   resolve = async (name: string, signal = this.controller.signal) => {
     const repository = await this.client.repository(name, signal);
     let fork: GitHubRepository | undefined;
     const status = this.status || (await this.client.detect(signal));
-    if (status.connected && repository.permissions?.push !== true) {
-      const candidates = this.catalog().filter(
-        (r) => r.fork && r.owner.login === status.username && r.name === repository.name,
-      );
+    if (
+      status.connected &&
+      repository.permissions?.push !== true &&
+      repository.owner.login !== status.username
+    ) {
+      try {
+        const info = await this.client.repository(`${status.username}/${repository.name}`, signal);
 
-      for (const candidate of candidates) {
-        const info = await this.client.repository(candidate.full_name, signal);
-        if (info.parent?.full_name.toLowerCase() === repository.full_name.toLowerCase()) {
+        if (
+          info.fork &&
+          info.parent?.full_name.toLowerCase() === repository.full_name.toLowerCase()
+        ) {
           fork = info;
-          break;
         }
-      }
-
-      // A direct lookup handles a new fork not present in the last catalog sync.
-      if (!fork && repository.owner.login !== status.username) {
-        try {
-          const info = await this.client.repository(
-            `${status.username}/${repository.name}`,
-            signal,
-          );
-
-          if (
-            info.fork &&
-            info.parent?.full_name.toLowerCase() === repository.full_name.toLowerCase()
-          ) {
-            fork = info;
-          }
-        } catch {
-          /* A fork is optional; absence never guesses a relationship. */
-        }
+      } catch {
+        /* A fork is optional; absence never guesses a relationship. */
       }
     }
 
@@ -385,15 +314,13 @@ export class GitHubService {
     );
   };
 
-  sync = async (includeCatalog = true): Promise<ReturnType<GitHubService["snapshot"]>> => {
+  sync = async () => {
     if (this.running) {
-      const catalogIncluded = this.syncingCatalog;
-      const result = await this.running;
-      return includeCatalog && !catalogIncluded ? this.sync(true) : result;
+      return this.running;
     }
 
     if (this.closed || this.stopping) {
-      return Promise.resolve(this.snapshot());
+      return { ...this.snapshot(), repositories: this.repositories };
     }
 
     const release = this.engine.trackActivity(
@@ -406,9 +333,7 @@ export class GitHubService {
       this.stopSync,
     );
 
-    this.syncingCatalog = includeCatalog;
-
-    this.running = this.performSync(includeCatalog).finally(() => {
+    this.running = this.performSync().finally(() => {
       this.running = undefined;
       release();
     });
@@ -427,53 +352,34 @@ export class GitHubService {
     }
   };
 
-  private performSync = async (includeCatalog: boolean) => {
-    const signal = AbortSignal.any([
-      this.controller.signal,
-      AbortSignal.timeout(includeCatalog ? 120000 : 30000),
-    ]);
+  private performSync = async () => {
+    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(120000)]);
 
     try {
       this.phase = "Checking GitHub connection";
       this.engine.changed();
-      this.status = await this.client.detect(signal);
+      const status = await this.client.detect(signal);
       signal.throwIfAborted();
+      if (!status.connected || status.username !== this.status?.username) {
+        this.repositories = [];
+      }
+
+      this.status = status;
       if (!this.status.connected || !this.status.username) {
         throw new AdeError(
           "github_auth",
-          this.status.error || "Connect GitHub through Providers, then retry Refresh PR List.",
+          this.status.error || "Connect GitHub through Providers, then retry Sync GitHub.",
         );
       }
 
-      if (includeCatalog) {
-        this.phase = "Retrieving repository catalog";
-        this.engine.changed();
-
-        await this.client.pages<GitHubRepository>(
-          "user/repos?affiliation=owner,collaborator,organization_member&sort=pushed",
-          signal,
-        );
-      }
-
-      this.phase = "Refreshing pull request statuses";
+      this.phase = "Retrieving repository catalog";
       this.engine.changed();
-      await this.client.authored(this.status.username, signal);
-      const known = this.prs();
 
-      const missing = known;
-      if (missing.length) {
-        this.phase = "Refreshing previously discovered pull requests";
-        this.engine.changed();
-
-        await this.client.pullRequests(
-          missing.map((pr) => pr.url),
-          signal,
-        );
-      }
+      const repositories = await this.client.repositoryCatalog(signal);
 
       signal.throwIfAborted();
-      const refreshed = now();
-      this.lastSync = refreshed;
+      this.repositories = repositories;
+      this.lastSync = now();
       this.error = null;
     } catch (error) {
       this.error = this.controller.signal.aborted
@@ -491,7 +397,7 @@ export class GitHubService {
     }
 
     this.engine.changed();
-    return this.snapshot();
+    return { ...this.snapshot(), repositories: this.repositories };
   };
 
   close = async () => {

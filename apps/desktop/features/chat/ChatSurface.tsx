@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
 
-import { useTaskView, updateTaskView } from "../../lib/taskView";
+import { useTaskView, updateTaskView } from "./drafts";
 import { Button } from "../../components/ui/button";
 
 interface ChatSurfaceProps {

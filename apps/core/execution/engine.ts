@@ -8,9 +8,9 @@ import { AdeError, type CoreEvent } from "../domain";
 import { Database } from "../storage/database";
 import { VIBESTAR_DB_NAME } from "../storage/contracts";
 import { RepositoryIndex } from "../workspace/discovery";
-import { GitWorkspace } from "../workspace/git";
+import { GitWorkspace } from "../workspace/git/worktrees";
 import { createLayout } from "../workspace/paths";
-import { ViberMemory } from "../vibers/memory";
+import { ViberMemory } from "../vibers/memory/memory";
 import { AgentRunner } from "./agents/agent-runner";
 import { RepositoryOperations } from "./engine/repositories";
 import { EngineScheduling } from "./engine/scheduling";
@@ -24,7 +24,7 @@ import { ViberStore } from "../vibers/store";
 import { Computers } from "../computers/service";
 import { TeamExecution } from "../teams/execution";
 import { ViberDelegations } from "../delegations/execution";
-import { ViberSchedules } from "../runtime/scheduler/schedules";
+import { ViberSchedules } from "../scheduling/scheduler";
 
 export class Engine extends EventEmitter {
   private readonly state = new ExecutionState();

@@ -4,7 +4,7 @@ import { Minus, Square, Copy, X, Monitor } from "lucide-react";
 import type { AgentProfile } from "../../core/vibers/contracts";
 import type { TeamSummary } from "../../core/teams/contracts";
 import { TeamAvatar } from "../features/teams/TeamAvatar";
-import { ViberProfileAvatar } from "../features/vibers/ViberAvatar";
+import { ViberProfileAvatar } from "../features/vibers/appearance/ViberAvatar";
 
 export const TitleBar = ({
   profile,

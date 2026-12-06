@@ -8,7 +8,6 @@ import type { Engine } from "../execution/engine";
 import type { AgentRunner } from "../execution/agents/agent-runner";
 import type { EngineScheduling } from "../execution/engine/scheduling";
 import { ConversationOutputSchema } from "../execution/contracts";
-import type { ExecutionResource } from "../execution/engine/scheduling";
 import { openNativeTools, type NativeTool } from "../tools/transport";
 import { shellTool } from "../tools/shell";
 import { skillTool, systemInstructions } from "../tools/skills/registry";
@@ -150,14 +149,6 @@ export class TeamExecution {
   ) => {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, this.shutdown]);
-    const { computers } = this.engine;
-    const userActions = this.engine.viberSessions.userActions;
-
-    const sharedComputer: ExecutionResource = {
-      id: "shared-computer",
-      ready: () => !computers.busy() && !userActions.hasActive(),
-      reserve: computers.reserve,
-    };
 
     const release = this.scheduling.trackActivity(
       {
@@ -177,7 +168,11 @@ export class TeamExecution {
         `team:${teamId}:${reply.profileId}`,
         `${reply.name} in a team`,
         signal,
-        async (runSignal, useComputer) => {
+        async (runSignal) => {
+          const useComputer =
+            this.engine.db.settings().allow_viber_communication &&
+            this.engine.computers.available();
+
           release();
           this.store.start(teamId, reply.id);
           this.engine.changed(teamId);
@@ -195,10 +190,6 @@ export class TeamExecution {
             this.engine.changed(teamId);
           }
         },
-        () =>
-          this.engine.db.settings().allow_viber_communication && computers.available()
-            ? sharedComputer
-            : undefined,
       )
       .catch((reason: unknown) => {
         this.store.finish(
@@ -291,12 +282,6 @@ export class TeamExecution {
 
     const userActions = this.engine.viberSessions.userActions;
 
-    const assertComputerFree = () => {
-      if (userActions.active()) {
-        throw new AdeError("busy", "A user is signing in on Shared Computer.");
-      }
-    };
-
     const run = async (sharedComputer?: { files: string; socket?: string }) => {
       const browser = sharedComputer ? this.engine.viberSessions.browser(true) : undefined;
 
@@ -354,12 +339,8 @@ export class TeamExecution {
             readOnly: execution.access === "read-only",
             sharedComputer,
             beforeSpawn: () => {
-              if (sharedComputer) {
-                if (!this.engine.db.settings().allow_viber_communication) {
-                  throw new AdeError("computer_permission", "Shared Computer access was revoked.");
-                }
-
-                assertComputerFree();
+              if (sharedComputer && !this.engine.db.settings().allow_viber_communication) {
+                throw new AdeError("computer_permission", "Shared Computer access was revoked.");
               }
             },
           }),
@@ -389,7 +370,6 @@ export class TeamExecution {
           ].join("\n\n"),
           conversation: { threadId: thread?.thread_id },
           sharedComputer,
-          assertSharedComputerAvailable: sharedComputer ? assertComputerFree : undefined,
           nativeTools,
           teamConversation: {
             id: teamId,
@@ -449,7 +429,7 @@ export class TeamExecution {
             started = true;
             return run(mount);
           },
-          () => allowed() && !userActions.active(),
+          { available: allowed, concurrent: true, desktopAccess: userActions.withDesktopAccess },
         );
       } catch (error) {
         // Never retry a provider turn that may already have changed the workspace.

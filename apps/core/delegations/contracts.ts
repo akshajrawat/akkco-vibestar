@@ -23,8 +23,6 @@ export const DelegateInput = z.strictObject({
     .describe("Only the minimum context the other Viber needs. Never include secrets."),
 });
 
-export type DelegateRequest = z.output<typeof DelegateInput>;
-
 /** Delegations this chat requested, by the IDs `delegate_to_viber` returned. */
 export const DelegationIdsInput = z.strictObject({
   delegation_ids: z

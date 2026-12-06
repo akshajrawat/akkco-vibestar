@@ -1,6 +1,3 @@
-import { dirname } from "node:path";
-
-import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
 import { AdeError, type NormalizedEvent } from "../../../domain";
 import type { ProcessInputProtocol } from "../../runtime/process";
 import {
@@ -10,7 +7,7 @@ import {
   withSystemInstructions,
   type AgentRunRequest,
 } from "../contracts";
-import { antigravityAcpNormalize } from "../antigravity/antigravity-acp";
+import { acpNormalize, isResponse, sharedDirectories, successResult } from "../acp/protocol";
 
 type OpenCodePhase =
   | "initialize"
@@ -20,23 +17,6 @@ type OpenCodePhase =
   | "setting_mode"
   | "turn_active"
   | "finished";
-
-const isResponse = (raw: Record<string, unknown>) =>
-  raw.jsonrpc === "2.0" && raw.method === undefined;
-
-const successResult = (raw: Record<string, unknown>) => {
-  if (
-    !isResponse(raw) ||
-    "error" in raw ||
-    !raw.result ||
-    typeof raw.result !== "object" ||
-    Array.isArray(raw.result)
-  ) {
-    return null;
-  }
-
-  return object(raw.result);
-};
 
 const errorMessage = (raw: Record<string, unknown>) => {
   const detail = object(raw.error).message;
@@ -94,14 +74,6 @@ const optionValues = (option: Record<string, unknown> | undefined) =>
         .map(object)
         .map((value) => value.value)
         .filter((value): value is string => typeof value === "string")
-    : [];
-
-const additionalDirectories = (request: AgentRunRequest) =>
-  request.sharedComputer
-    ? [
-        sharedFilesMount,
-        ...(request.access === "workspace-write" ? [dirname(sharedServicesMount)] : []),
-      ]
     : [];
 
 /**
@@ -326,7 +298,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
         }
 
         phase = "session_setup";
-        const directories = supportsAdditionalDirectories ? additionalDirectories(request) : [];
+        const directories = supportsAdditionalDirectories ? sharedDirectories(request) : [];
 
         send({
           jsonrpc: "2.0",
@@ -492,7 +464,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
         return [];
       }
 
-      return antigravityAcpNormalize(raw, tools);
+      return acpNormalize(raw, tools);
     },
   };
 };

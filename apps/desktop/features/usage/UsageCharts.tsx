@@ -1,7 +1,11 @@
 import { useState } from "react";
 
 import type { UsageRecord } from "../../../core/execution/output/usage";
-import { usageRuntime } from "../../lib/usage";
+import { usageRuntime } from "./usage";
+
+// en-CA formats dates as YYYY-MM-DD, so day keys still sort chronologically.
+const localDay = new Intl.DateTimeFormat("en-CA", { dateStyle: "short" });
+const localZone = localDay.resolvedOptions().timeZone;
 
 export const UsageCharts = ({ rows }: { rows: UsageRecord[] }) => {
   const [focused, setFocused] = useState({ tokens: "", runs: "" });
@@ -9,7 +13,7 @@ export const UsageCharts = ({ rows }: { rows: UsageRecord[] }) => {
   const models = new Map<string, number>();
   const sessions = new Map<string, number>();
   for (const row of rows) {
-    const day = row.started_at.slice(0, 10);
+    const day = localDay.format(new Date(row.started_at));
     const value = days.get(day) || { runs: 0, tokens: 0, reported: 0 };
 
     days.set(day, {
@@ -42,7 +46,7 @@ export const UsageCharts = ({ rows }: { rows: UsageRecord[] }) => {
               <strong>
                 {field === "tokens" ? "Daily reported tokens" : "Run count over time"}
               </strong>
-              <small>Latest 30 active dates · UTC</small>
+              <small>Latest 30 active dates · {localZone}</small>
             </figcaption>
 
             <div

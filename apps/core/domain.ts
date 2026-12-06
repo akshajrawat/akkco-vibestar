@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { defaultViberMemorySettings, ViberMemorySettingsSchema } from "./vibers/memory-contracts";
+import { defaultViberMemorySettings, ViberMemorySettingsSchema } from "./vibers/memory/contracts";
 
 export interface ActivityBlocker {
   id: string;
@@ -63,10 +63,7 @@ const ModelIdSchema = z
   .regex(/^[^\x00-\x1f]*$/);
 
 /** Models the user turned off, keyed by provider. Unlisted models stay enabled. */
-export const DisabledModelsSchema = z.partialRecord(
-  z.enum(providerIds),
-  z.array(ModelIdSchema).max(1000),
-);
+const DisabledModelsSchema = z.partialRecord(z.enum(providerIds), z.array(ModelIdSchema).max(1000));
 
 export type DisabledModels = z.infer<typeof DisabledModelsSchema>;
 

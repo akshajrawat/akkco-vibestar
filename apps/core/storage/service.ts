@@ -5,7 +5,7 @@ import BetterSqlite3 from "better-sqlite3";
 import { AdeError, now } from "../domain";
 import type { Engine } from "../execution/engine";
 import { exists, inside, managedPath } from "../workspace/paths";
-import { gitChecked } from "../workspace/git-command";
+import { gitChecked } from "../workspace/git/command";
 import { inspectStorage } from "./inspection";
 import { VIBESTAR_DB_NAME } from "./contracts";
 

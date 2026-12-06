@@ -1,12 +1,11 @@
 import { execute, capture } from "../execution/runtime/process";
 import { AdeError } from "../domain";
-import type { GitHubRepository, GitHubStatus } from "./contracts";
-import { authoredPullRequests, knownPullRequests } from "./pull-requests";
-
-interface GitHubResponseCache {
-  get: (endpoint: string) => { etag: string; body: unknown } | undefined;
-  set: (endpoint: string, etag: string, body: unknown) => void;
-}
+import {
+  GitHubCatalogRepositorySchema,
+  type GitHubCatalogRepository,
+  type GitHubRepository,
+  type GitHubStatus,
+} from "./contracts";
 
 export class GitHubClient {
   constructor(private readonly cwd: string) {}
@@ -30,72 +29,26 @@ export class GitHubClient {
     return result.stdout;
   };
 
-  api = async <T>(
-    endpoint: string,
-    signal?: AbortSignal,
-    cache?: GitHubResponseCache,
-  ): Promise<T> => {
-    const args = ["api", "--hostname", "github.com", "--method", "GET"];
-    const saved = cache?.get(endpoint);
-    if (cache) {
-      args.push("--include");
-    }
+  private api = async <T>(endpoint: string, signal?: AbortSignal): Promise<T> =>
+    JSON.parse(
+      await this.gh(["api", "--hostname", "github.com", "--method", "GET", endpoint], signal),
+    );
 
-    if (saved) {
-      args.push("-H", `If-None-Match: ${saved.etag}`);
-    }
-
-    const response = await this.gh([...args, endpoint], signal);
-    if (!cache) {
-      return JSON.parse(response);
-    }
-
-    const match = response.match(/^HTTP\/[\d.]+ (\d{3})[^\n]*\r?\n([\s\S]*?)\r?\n\r?\n([\s\S]*)$/);
-    if (!match) {
-      throw new AdeError("github", "GitHub response headers were unavailable.");
-    }
-
-    if (match[1] === "304" && saved) {
-      return structuredClone(saved.body) as T;
-    }
-
-    const value = JSON.parse(match[3]);
-    const etag = match[2].match(/^etag:\s*([^\r\n]+)/im)?.[1].trim();
-    if (etag && etag.length <= 1000) {
-      cache.set(endpoint, etag, value);
-    }
-
-    return value as T;
-  };
-
-  pages = async <T>(
-    endpoint: string,
-    signal?: AbortSignal,
-    maxPages = 1000,
-    collection?: string,
-    onPage?: (page: number, loaded: number) => void,
-  ) => {
-    const rows: T[] = [];
-    for (let page = 1; page <= maxPages; page++) {
-      onPage?.(page, rows.length);
-
+  repositoryCatalog = async (signal?: AbortSignal) => {
+    const rows: GitHubCatalogRepository[] = [];
+    for (let page = 1; page <= 1000; page++) {
       const response = await this.api<unknown>(
-        `${endpoint}${endpoint.includes("?") ? "&" : "?"}per_page=100&page=${page}`,
+        `user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100&page=${page}`,
         signal,
       );
 
-      const part =
-        collection && response && typeof response === "object"
-          ? (response as Record<string, unknown>)[collection]
-          : response;
-
-      if (!Array.isArray(part)) {
-        throw new AdeError("github", "Unexpected repository pagination response");
+      const part = GitHubCatalogRepositorySchema.array().safeParse(response);
+      if (!part.success) {
+        throw new AdeError("github", "GitHub returned an invalid repository catalog.");
       }
 
-      rows.push(...part);
-      onPage?.(page, rows.length);
-      if (part.length < 100) {
+      rows.push(...part.data);
+      if (part.data.length < 100) {
         return rows;
       }
     }
@@ -167,30 +120,4 @@ export class GitHubClient {
       return response.json() as Promise<GitHubRepository>;
     }
   };
-
-  graphql = async (
-    query: string,
-    variables: Record<string, string>,
-    signal?: AbortSignal,
-  ): Promise<unknown> =>
-    JSON.parse(
-      await this.gh(
-        [
-          "api",
-          "--hostname",
-          "github.com",
-          "graphql",
-          "-f",
-          `query=${query}`,
-          ...Object.entries(variables).flatMap(([key, value]) => ["-f", `${key}=${value}`]),
-        ],
-        signal,
-      ),
-    );
-
-  authored = (username: string, signal?: AbortSignal) =>
-    authoredPullRequests(username, (query, variables) => this.graphql(query, variables, signal));
-
-  pullRequests = (urls: string[], signal?: AbortSignal) =>
-    knownPullRequests(urls, (query, variables) => this.graphql(query, variables, signal));
 }

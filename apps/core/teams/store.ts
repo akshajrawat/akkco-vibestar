@@ -6,7 +6,7 @@ import { redact } from "../execution/runtime/process";
 import type { Database } from "../storage/database";
 import { ViberWorkspaceSchema, type AgentProfile, type ViberWorkspace } from "../vibers/contracts";
 import { threadConfiguration, ViberStore } from "../vibers/store";
-import { historyTool, type HistoryItem } from "../vibers/handoff";
+import { historyTool, type HistoryItem } from "../vibers/continuity/handoff";
 import { ConversationSelectionSchema } from "../vibers/contracts";
 import {
   teamMessagePageSize,

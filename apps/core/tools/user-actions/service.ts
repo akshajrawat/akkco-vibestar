@@ -43,6 +43,10 @@ export class UserActions {
 
   private activation?: { id: string; controller: AbortController };
 
+  private desktopInUse = false;
+
+  private readonly desktopWaiters = new Set<() => void>();
+
   constructor(
     private readonly db: Database,
     private readonly changed: () => void,
@@ -204,6 +208,48 @@ export class UserActions {
 
     browser.resume();
     this.retryClose(browser.close);
+    this.desktopChanged();
+  };
+
+  private waitForDesktopChange = (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    return new Promise<void>((resolve, reject) => {
+      const wake = () => {
+        this.desktopWaiters.delete(wake);
+        signal.removeEventListener("abort", abort);
+        resolve();
+      };
+
+      const abort = () => {
+        this.desktopWaiters.delete(wake);
+        reject(signal.reason);
+      };
+
+      this.desktopWaiters.add(wake);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  };
+
+  private desktopChanged = () => {
+    for (const wake of this.desktopWaiters) {
+      wake();
+    }
+  };
+
+  // Guest commands and service requests can affect the foreground tab; scoped browser tools do not use this gate.
+  withDesktopAccess = async (signal: AbortSignal, run: () => Promise<void>) => {
+    while (this.desktopInUse || this.active()) {
+      await this.waitForDesktopChange(signal);
+    }
+
+    signal.throwIfAborted();
+    this.desktopInUse = true;
+    try {
+      await run();
+    } finally {
+      this.desktopInUse = false;
+      this.desktopChanged();
+    }
   };
 
   private scheduleApproval = (id: string) =>
@@ -223,8 +269,7 @@ export class UserActions {
       `SELECT s.revision,s.task FROM viber_schedules s JOIN viber_user_actions a
        ON a.schedule_id=s.id WHERE a.id=? AND s.id=? AND a.ready=1 AND a.resolved=0
        AND s.status='blocked_sign_in' AND json_type(s.task,'$.browser_origins')='array'
-       AND json_array_length(s.task,'$.browser_origins')>0
-       AND json_extract(s.task,'$.browser_approval_required') IS NOT 1`,
+       AND json_array_length(s.task,'$.browser_origins')>0`,
       id,
       lease.scheduleId,
     );
@@ -311,10 +356,15 @@ export class UserActions {
     input: z.strictObject({ action: z.literal("authenticate") }),
     run: async (_input, signal) => {
       signal.throwIfAborted();
-      if (!scheduleId && this.active()) {
-        throw new AdeError("busy", "Another sign-in request is using Shared Computer.");
+      while (!scheduleId && this.active()) {
+        if (typeof scope === "string" && this.list(scope).length) {
+          throw new AdeError("busy", "Another sign-in request is using Shared Computer.");
+        }
+
+        await this.waitForDesktopChange(signal);
       }
 
+      signal.throwIfAborted();
       const approval = scheduleId ? this.scheduleApproval(scheduleId) : undefined;
       const lease = browser.takeover();
       const id = randomUUID();
@@ -400,6 +450,7 @@ export class UserActions {
           }
 
           this.reconcile();
+          this.desktopChanged();
           this.wakeQueue();
           this.changed();
         }
@@ -449,17 +500,24 @@ export class UserActions {
     }
 
     const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
     this.activation = { id, controller };
     try {
-      await this.leases
-        .get(id)!
-        .browser.activate(AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]), () => {
-          this.assertCanProceed(id);
-          this.takeover = id;
-        });
+      while (this.desktopInUse) {
+        await this.waitForDesktopChange(signal);
+      }
+
+      signal.throwIfAborted();
+      this.assertCanProceed(id);
+
+      await this.leases.get(id)!.browser.activate(signal, () => {
+        this.assertCanProceed(id);
+        this.takeover = id;
+      });
     } finally {
       if (this.activation?.controller === controller) {
         this.activation = undefined;
+        this.desktopChanged();
         this.wakeQueue();
       }
     }
@@ -518,6 +576,7 @@ export class UserActions {
       this.takeover = undefined;
     }
 
+    this.desktopChanged();
     this.wakeQueue();
     this.changed();
   };
@@ -528,8 +587,8 @@ export class UserActions {
   };
 
   hasActive = (except = "") =>
+    (this.activation !== undefined && this.activation.id !== except) ||
     [...this.leases].some(
-      ([id, { scheduleId }]) =>
-        id !== except && (!scheduleId || id === this.takeover || id === this.activation?.id),
+      ([id, { scheduleId }]) => id !== except && (!scheduleId || id === this.takeover),
     );
 }

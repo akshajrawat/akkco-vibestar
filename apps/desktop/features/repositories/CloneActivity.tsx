@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import type { CloneActivity as Activity } from "../../../core/github/service";
+import type { CloneActivity as Activity } from "../../../core/github/contracts";
 import { rpc, errorMessage } from "../../lib/api";
 import { Button } from "../../components/ui/button";
 

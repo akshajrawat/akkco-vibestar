@@ -1,4 +1,4 @@
-import { gitCapture, gitExecute } from "./git-command";
+import { gitCapture, gitExecute } from "./git/command";
 import { lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";

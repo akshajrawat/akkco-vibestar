@@ -84,7 +84,7 @@ export interface ClaudeNativeAuthStatus {
   error?: string | null;
 }
 
-export interface ClaudeAuthState {
+interface ClaudeAuthState {
   mode: ClaudeAuthMode;
   apiKeyConfigured: boolean;
   subscription?: ClaudeNativeAuthStatus;

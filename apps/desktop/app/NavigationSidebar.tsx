@@ -24,8 +24,8 @@ import {
 import type { TeamSummary } from "../../core/teams/contracts";
 import { TeamAvatar } from "../features/teams/TeamAvatar";
 import { teamMessagePreview } from "../features/teams/team-utils";
-import { ViberProfileAvatar } from "../features/vibers/ViberAvatar";
-import { VibestarLogo } from "../features/vibers/VibestarLogo";
+import { ViberProfileAvatar } from "../features/vibers/appearance/ViberAvatar";
+import { VibestarLogo } from "../features/vibers/appearance/VibestarLogo";
 import type { Snapshot, WorkspaceTool } from "../lib/types";
 
 interface NavigationSidebarProps {

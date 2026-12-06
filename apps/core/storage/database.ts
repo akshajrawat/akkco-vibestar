@@ -400,18 +400,19 @@ export class Database {
 
     this.run("DELETE FROM settings WHERE key='github_schedule_account'");
 
-    if (
-      this.run("INSERT OR IGNORE INTO settings VALUES('schedule_browser_grants_v1','true')").changes
-    ) {
-      this.run(`
-        UPDATE viber_schedules
-        SET task=json_set(task,'$.browser_approval_required',json('true')),
-          revision=revision+1,error='Approve browser origins in the Computer panel.'
-        WHERE json_extract(task,'$.kind')='instruction'
-          AND coalesce(json_array_length(task,'$.browser_origins'),0)>0
-          AND status NOT IN ('cancelled','completed')
-      `);
-    }
+    // Schedules use their browser origins without approval. Pending approvals, including migrated
+    // GitHub watches that never listed an origin, become runnable.
+    this.run(`
+      UPDATE viber_schedules
+      SET task=json_remove(CASE WHEN coalesce(json_array_length(task,'$.browser_origins'),0)=0
+          THEN json_set(task,'$.browser_origins',json('["https://github.com"]')) ELSE task END,
+          '$.browser_approval_required'),
+        revision=revision+1,
+        error=CASE WHEN error NOT IN ('Approve browser origins in the Computer panel.',
+            'Approve the GitHub browser origin before resuming.') THEN error
+          WHEN status='blocked_sign_in' THEN 'Sign in on Shared Computer before resuming.' END
+      WHERE json_extract(task,'$.browser_approval_required')=1
+    `);
   };
 
   private constructor(path: string, initialize: boolean, legacyTeams: boolean, key?: Buffer) {
@@ -434,6 +435,10 @@ export class Database {
       }
 
       this.transaction(() => {
+        this.connection.exec(
+          "CREATE INDEX IF NOT EXISTS utility_events_run ON utility_events(run_id)",
+        );
+
         this.connection.exec(teamSchema);
         this.connection.exec(delegationSchema);
         for (const [column, definition] of Object.entries(delegationColumns)) {

@@ -1,6 +1,6 @@
 import { providerIds, type ProviderId } from "../../domain";
 import { AntigravityProvider } from "./antigravity/antigravity";
-import { ClaudeProvider } from "./claude";
+import { ClaudeProvider } from "./claude/claude";
 import { CodexProvider } from "./codex/codex";
 import { OpenCodeProvider } from "./opencode/opencode";
 import type { AgentProvider, ProviderTraits } from "./contracts";
@@ -11,7 +11,7 @@ import type { AgentProvider, ProviderTraits } from "./contracts";
  * same way it behaves when ran directly through its native cli/ui. It will retain its own compaction, history saving etc - Vibestar
  * will just be a UI above it
  */
-export const providerFactories: Record<ProviderId, () => AgentProvider> = {
+const providerFactories: Record<ProviderId, () => AgentProvider> = {
   codex: () => new CodexProvider(),
   antigravity: () => new AntigravityProvider(),
   opencode: () => new OpenCodeProvider(),

@@ -1,4 +1,4 @@
-import { defaultViberMemorySettings } from "../../../core/vibers/memory-contracts";
+import { defaultViberMemorySettings } from "../../../core/vibers/memory/contracts";
 import type { Settings } from "../../lib/types";
 import { Select } from "../../components/ui/Select";
 

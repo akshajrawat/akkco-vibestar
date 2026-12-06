@@ -6,7 +6,7 @@ import { WorkspaceOverlay } from "../components/ui/WorkspaceOverlay";
 import { ProvidersPage } from "../features/providers/ProvidersPage";
 import { RepositoryPage } from "../features/repositories/RepositoryPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
-import { AvatarShowcase } from "../features/vibers/AvatarShowcase";
+import { AvatarShowcase } from "../features/vibers/appearance/AvatarShowcase";
 import { UsageView } from "../features/usage/UsageView";
 
 export const ToolOverlay = ({

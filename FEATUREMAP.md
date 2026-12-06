@@ -273,24 +273,24 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Chat["Viber chat"] --> Provider["Codex or Antigravity"]
+    Chat["Viber chat"] --> Provider["Codex · Claude Code · Antigravity"]
+    Chat --> OpenCode["OpenCode · Reminders"] --> Schedules
     Provider --> Skill["Read built-in scheduling skill"]
     Provider --> Tools["List, create, update or delete via native tools"]
     Tools --> Schedules["Viber schedules · SQLite"]
+    Zone["Desktop time zone · WSL core, agent shells and Shared Computer follow it"] --> Schedules
     Schedules -->|Due| Runtime["Local scheduler · Select eligible occurrences"]
     Runtime -->|Reminder| Reminder["Independent delivery · Run history and notification saved together"] --> Chat
     Runtime -->|Instruction| Run["Isolated provider run with scoped browser tools"]
-    Runtime -->|Browser access needs approval| Approval["Review and approve this schedule's origins in the Computer panel"]
-    Approval -->|Schedule revision approved| Runtime
     Run --> Verified["Verify the exact saved target"]
     Verified -->|Result or meaningful change| Chat
     Run -->|Sign-in needed| Takeover["Chat sign-in card · opens the site in Shared Computer"]
-    Takeover -->|Current schedule and browser approval| Destination["Reopen the initiating page with the displayed destination"]
-    Takeover -->|Schedule or approval changed| Stale["Request fresh sign-in"]
+    Takeover -->|Schedule unchanged| Destination["Reopen the initiating page with the displayed destination"]
+    Takeover -->|Schedule changed| Stale["Request fresh sign-in"]
     Destination -->|Destination changed| Stale
     Destination -->|Continue after sign-in| Runtime
     Runtime -->|Sign-in requires page scripts or tab storage| Unsupported["Pause and report unsupported sign-in"]
-    Schedules --> Panel["Computer panel · Collapsible status, cadence, timezone and results"]
+    Schedules --> Panel["Computer panel · Name, cadence and next run in local time"]
     Legacy["Legacy watch data"] --> Backup["Save the original SQLite database for rollback"] --> Schedules
 ```
 
@@ -315,9 +315,11 @@ flowchart LR
     Create --> Removal["Removed member · membership saved first · workspace cleanup retried"]
     Context --> Runner
     Runner <--> Threads[("Provider threads per team and Viber")]
-    Runner <--> Computer["Shared Computer · one turn at a time · browser starts on demand"]
+    Runner <--> Computer["Shared Computer · concurrent Team replies · browser starts on demand"]
+    Computer --> Tabs["Each reply researches in its own background tab"]
+    Computer --> Input["Shared desktop commands wait during sign-in"]
     Runner --> Tools["Team transcript · built-in skills · scheduling tools"]
-    Tools --> TeamSchedules["Team schedules · browser approval in the member panel · updates in team chat"]
+    Tools --> TeamSchedules["Team schedules in the member panel · updates in team chat"]
     Runner -->|Site requires sign-in| SignIn["Team chat sign-in card · user signs in on the site and resumes the reply"]
     Runner --> Response["Streamed response · reply to triggering message"]
     Response -- "recovered after restart" --> Interrupted["Assigned replies shown as interrupted · not started"]

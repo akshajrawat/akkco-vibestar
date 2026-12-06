@@ -10,7 +10,7 @@ import {
   type LocalRepositoryInput,
   type RepositoryIndex,
 } from "../../workspace/discovery";
-import { gitChecked } from "../../workspace/git-command";
+import { gitChecked } from "../../workspace/git/command";
 import { exists, inside, managedPath } from "../../workspace/paths";
 import type { Engine } from "../engine";
 
