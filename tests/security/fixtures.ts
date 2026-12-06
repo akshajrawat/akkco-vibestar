@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { checked } from "../../apps/core/execution/runtime/process";
-import { GitWorkspace } from "../../apps/core/workspace/git";
+import { GitWorkspace } from "../../apps/core/workspace/git/worktrees";
 import { createLayout } from "../../apps/core/workspace/paths";
 
 const directories: string[] = [];

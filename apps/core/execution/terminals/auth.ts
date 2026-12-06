@@ -5,7 +5,7 @@ import { spawn, type IPty } from "node-pty";
 import { AdeError, type CoreEvent } from "../../domain";
 import { cleanEnvironment, terminateGroup } from "../runtime/process";
 import { StreamRedactor } from "../output/stream-redactor";
-import { readClaudeAuthMode } from "../providers/claude";
+import { readClaudeAuthMode } from "../providers/claude/claude";
 import { OutputBudget } from "../output/bounded-output";
 
 export class AuthSessions {

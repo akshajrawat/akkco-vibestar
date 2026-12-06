@@ -42,6 +42,8 @@ type Target = { socket: string; id: string; bootToken: string };
 
 type Verify = () => Promise<boolean>;
 
+export type DesktopAccess = (signal: AbortSignal, run: () => Promise<void>) => Promise<void>;
+
 // Check inside the exec as well, since Docker can restart between inspect and exec.
 export const guestExec = (target: Target, args: string[]) => [
   "exec",
@@ -92,7 +94,7 @@ const runCommand = async (
       return;
     }
 
-    if (!(await verify()) || controller.signal.aborted || !available()) {
+    if (!(await verify()) || response.destroyed || controller.signal.aborted || !available()) {
       response.writeHead(503, { connection: "close" }).end();
       return;
     }
@@ -255,6 +257,7 @@ export const openComputerServices = async (
   signal: AbortSignal,
   verify: Verify,
   available = () => true,
+  desktopAccess?: DesktopAccess,
 ) => {
   const directory = await mkdtemp("/tmp/vibestar-services-");
   const socket = join(directory, "http.sock");
@@ -278,7 +281,7 @@ export const openComputerServices = async (
         return;
       }
 
-      const task = (async () => {
+      const run = async () => {
         if (incoming.headers.host === commandUrl.host) {
           await runCommand(incoming, response, docker, target, lifetime, stillVerified, available);
         } else {
@@ -289,11 +292,22 @@ export const openComputerServices = async (
 
           await forward(incoming, response, root, docker, target, lifetime, stillVerified);
         }
-      })()
+      };
+
+      const client = new AbortController();
+      const abort = () => client.abort();
+      response.once("close", abort);
+
+      const task = (
+        desktopAccess ? desktopAccess(AbortSignal.any([lifetime, client.signal]), run) : run()
+      )
         .catch(() => {
           response.destroy();
         })
-        .finally(() => active.delete(task));
+        .finally(() => {
+          response.removeListener("close", abort);
+          active.delete(task);
+        });
 
       active.add(task);
     },

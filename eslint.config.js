@@ -3,7 +3,7 @@ import tseslint from "typescript-eslint";
 import hooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import stylistic from "@stylistic/eslint-plugin";
-import vibestar from "./scripts/eslint-plugin-vibestar.mjs";
+import vibestar from "./scripts/lint/index.mjs";
 
 export default tseslint.config(
   {

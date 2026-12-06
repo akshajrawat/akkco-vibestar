@@ -1,6 +1,6 @@
 # Testing
 
-Routine tests use disposable data roots, local Git repositories and inert constructor-injected providers. They must not read normal application state, spend model allowance or write to GitHub.
+Routine tests use disposable data roots, local Git repositories, and inert providers. Live tests require an explicit opt-in and have separate setup instructions.
 
 ## Commands and suite ownership
 
@@ -17,18 +17,18 @@ Routine tests use disposable data roots, local Git repositories and inert constr
 
 `vitest.config.ts` declares three named test projects:
 
-- `unit`: Unit and feature tests under `tests/unit/`.
-- `integration`: Multi-component and container/workspace integration tests under `tests/integration/`.
+- `unit`: Core, provider, scheduling, renderer, and tooling tests under `tests/unit/`.
+- `integration`: Computer, provider, storage, Team, Viber, and workspace tests under `tests/integration/`.
 - `security`: Filesystem isolation, sandbox manifests, redaction, and Git safety tests under `tests/security/`.
 
-The worker limit is two to keep native/renderer fixtures practical on developer machines.
+Reusable fixtures live in `tests/helpers/`. Integration tests set up a disposable home for each test. The worker limit is two.
 
 Run a relevant test file during iteration without selecting an entire suite:
 
 ```bash
-npm exec -- vitest run tests/unit/domain.test.ts
-npm exec -- vitest run tests/integration/viber-sessions.test.ts
-npm exec -- vitest run tests/security/workspace.test.ts
+npm test -- tests/unit/core/domain.test.ts
+npm run test:integration -- tests/integration/vibers/viber-sessions.test.ts
+npm run test:security -- tests/security/workspace.test.ts
 ```
 
 ## What different changes require
@@ -40,12 +40,23 @@ npm exec -- vitest run tests/security/workspace.test.ts
 
 ## CI Workflows
 
-Three GitHub Actions CI workflows expose independent status checks:
+| Workflow                    | Checks                                           |
+| --------------------------- | ------------------------------------------------ |
+| `quality.yml`               | Formatting, ESLint, and typecheck                |
+| `tests.yml`                 | Unit, integration, and security suites           |
+| `build.yml`                 | Production build                                 |
+| `shared-computer-smoke.yml` | Shared Computer against real Docker and Chromium |
 
-| Workflow      | Checks                                        |
-| ------------- | --------------------------------------------- |
-| `quality.yml` | Formatting, ESLint, Typecheck                 |
-| `tests.yml`   | Unit tests, Integration tests, Security tests |
-| `build.yml`   | Production build                              |
+The Shared Computer smoke test can also run locally with a reachable Docker daemon.
 
-Each job uses pinned actions, read-only contents permission, credential-free checkout, Node 22, npm caching (`npm ci`), explicit timeout and superseded-run cancellation.
+```bash
+VIBESTAR_DOCKER_TEST=1 npm run test:integration -- tests/integration/computers/computer-docker.test.ts
+```
+
+With Chrome and OpenSSL installed, run the browser handoff smoke test against its local HTTPS fixture.
+
+```bash
+VIBESTAR_REAL_BROWSER=1 npm run test:integration -- tests/integration/computers/native-browser-live.test.ts
+```
+
+See [Development](development.md) for provider smoke tests that require sign-in.

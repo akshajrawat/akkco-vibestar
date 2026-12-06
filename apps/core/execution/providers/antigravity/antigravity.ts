@@ -1,3 +1,4 @@
+import { acpContextTelemetry } from "../acp/protocol";
 import { capture, checked, type ProcessInputProtocol } from "../../runtime/process";
 import {
   corruptSessionData,
@@ -11,11 +12,7 @@ import {
   type ProviderDetection,
 } from "../contracts";
 import { AdeError, type NormalizedEvent } from "../../../domain";
-import {
-  acpContextTelemetry,
-  antigravityAcpConversation,
-  antigravitySharedDirectories,
-} from "./antigravity-acp";
+import { antigravityAcpConversation, antigravitySharedDirectories } from "./antigravity-acp";
 
 // The CLI exposes these models with provider-managed reasoning and rejects --effort.
 // Unknown unsuffixed models stay unavailable until their capabilities are known.

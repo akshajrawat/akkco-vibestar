@@ -1,4 +1,4 @@
-import { gitCapture, gitChecked } from "./git-command";
+import { gitCapture, gitChecked } from "./git/command";
 import { homedir } from "node:os";
 import { join, resolve, isAbsolute } from "node:path";
 import { readdir, realpath, lstat } from "node:fs/promises";

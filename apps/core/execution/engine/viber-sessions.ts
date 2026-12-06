@@ -1,6 +1,6 @@
 import type { z } from "zod";
-import { ScheduledOutputSchema, type ScheduledOutput } from "../../vibers/scheduled-output";
-import type { ViberSchedule } from "../../vibers/schedule-contracts";
+import { ScheduledOutputSchema, type ScheduledOutput } from "../../scheduling/output";
+import type { ViberSchedule } from "../../scheduling/contracts";
 import { schedulingTools } from "../../tools/scheduling/tools";
 import { delegationTools } from "../../tools/delegation/tools";
 import { openNativeTools, type NativeTool } from "../../tools/transport";
@@ -15,7 +15,7 @@ import type { EngineScheduling } from "./scheduling";
 import type { ExecutionState } from "./state";
 import { ViberSessionStore, ViberStore } from "../../vibers/store";
 import { ViberSessionSendSchema } from "../../vibers/contracts";
-import { historyInstructions } from "../../vibers/handoff";
+import { historyInstructions } from "../../vibers/continuity/handoff";
 import { prepareManagedWorkspace } from "../../workspace/managed";
 import { AdeError } from "../../domain";
 import { parseLine } from "../providers/contracts";
@@ -29,7 +29,7 @@ type SendRequest = z.output<typeof ViberSessionSendSchema>;
  * A message Vibestar posts as an ordinary turn of this chat: another Viber's request, or the
  * results a suspended Viber waited for.
  */
-export interface DeliveredMessage {
+interface DeliveredMessage {
   /** Tells the Viber where the message came from; it is not shown in the chat. */
   framing: string;
   /** The sender's session, whose checkout a request from another Viber works in. */
@@ -166,15 +166,19 @@ export class ViberSessions {
 
   browser = (
     insideTurn = false,
-    origins?: string[],
-    retained?: { tab: string; signInOrigin?: string },
+    options: {
+      origins?: string[];
+      retained?: { tab: string; signInOrigin?: string };
+    } = {},
   ) => {
     const browser = browserTool(
       async (args, signal) => {
         const available = () =>
           args[0] === "close" ||
           (this.host.db.settings().allow_viber_communication &&
-            (args[0] === "activate" ? this.userActions.canActivate() : !this.userActions.active()));
+            (args[0] === "activate"
+              ? this.userActions.canActivate()
+              : insideTurn || !this.userActions.active()));
 
         if (!available()) {
           throw new AdeError("busy", "Shared Computer permission or availability changed.");
@@ -187,8 +191,8 @@ export class ViberSessions {
 
         return result;
       },
-      origins,
-      retained,
+      options.origins,
+      options.retained,
     );
 
     return {
@@ -236,7 +240,7 @@ export class ViberSessions {
     if (!providerTraits(selection.provider).schedules) {
       throw new AdeError(
         "provider_unavailable",
-        "OpenCode scheduled instructions are not available because OpenCode's credentials and chat history share one provider store. Use Codex or Antigravity for this schedule.",
+        "OpenCode shares one store for credentials and chat history. Choose Codex, Claude Code, or Antigravity to run this instruction schedule.",
       );
     }
 
@@ -264,9 +268,7 @@ export class ViberSessions {
           : await this.prepareWorkspace(sessionId, profileId, runSignal);
 
         const origins =
-          schedule.task.kind === "instruction" && !schedule.task.browser_approval_required
-            ? schedule.task.browser_origins
-            : undefined;
+          schedule.task.kind === "instruction" ? schedule.task.browser_origins : undefined;
 
         const allowed =
           Boolean(origins?.length) && this.host.db.settings().allow_viber_communication;
@@ -276,7 +278,7 @@ export class ViberSessions {
         }
 
         const retained = this.userActions.reclaim(schedule.id, allowed);
-        const browser = allowed ? this.browser(false, origins, retained) : undefined;
+        const browser = allowed ? this.browser(false, { origins, retained }) : undefined;
 
         const evidence = scheduleEvidenceTools(
           this.host,
@@ -441,7 +443,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
               );
             }
 
-            return !this.host.computers.busy() && !this.userActions.hasActive();
+            return !this.host.computers.exclusiveBusy() && !this.userActions.hasActive();
           },
           reserve: this.host.computers.reserve,
         }
@@ -487,12 +489,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           const suggestions: unknown[] = [];
 
           signal.throwIfAborted();
-
-          const assertNoTakeover = () => {
-            if (this.userActions.active()) {
-              throw new AdeError("busy", "A user is signing in on Shared Computer.");
-            }
-          };
 
           const run = async (sharedComputer?: { files: string; socket?: string }) => {
             const browser = this.host.db.settings().allow_viber_communication
@@ -545,15 +541,11 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   viberSessionId: workspaceSessionId,
                   sharedComputer,
                   beforeSpawn: () => {
-                    if (sharedComputer) {
-                      if (!allowed()) {
-                        throw new AdeError(
-                          "computer_permission",
-                          "Shared Computer access was revoked.",
-                        );
-                      }
-
-                      assertNoTakeover();
+                    if (sharedComputer && !allowed()) {
+                      throw new AdeError(
+                        "computer_permission",
+                        "Shared Computer access was revoked.",
+                      );
                     }
                   },
                 }),
@@ -569,10 +561,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 );
               }
 
-              if (sharedComputer) {
-                assertNoTakeover();
-              }
-
               return await this.runner.runConfigured(
                 { id: input.session_id },
                 signal,
@@ -582,7 +570,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                   purpose: `${snapshot.profile.name} session`,
                   workspace,
                   sharedComputer,
-                  assertSharedComputerAvailable: sharedComputer ? assertNoTakeover : undefined,
                   nativeTools,
                   systemInstructions:
                     snapshot.execution.provider === "claude"
@@ -636,8 +623,10 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 snapshot.execution.access === "read-only",
                 signal,
                 run,
-                () =>
-                  this.host.db.settings().allow_viber_communication && !this.userActions.active(),
+                {
+                  available: allowed,
+                  desktopAccess: this.userActions.withDesktopAccess,
+                },
               )
             : await run();
 

@@ -3,7 +3,7 @@ import { realpath, stat, mkdir, lstat, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, dirname, sep, resolve } from "node:path";
 
 import { AdeError, branchName, type WorkspaceAssignment, type Repository } from "../domain";
-import { gitChecked } from "./git-command";
+import { gitChecked } from "./git/command";
 import { readWorktreeOwner } from "./ownership";
 
 export const inside = (root: string, path: string) => {

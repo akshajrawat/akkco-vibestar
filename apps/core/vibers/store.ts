@@ -37,8 +37,12 @@ import {
   renderSelectedHistory,
   selectHistory,
   type HistoryItem,
-} from "./handoff";
-import { contextResetMessage, withoutAttachments, loadHandoffHistory } from "./handoff-history";
+} from "./continuity/handoff";
+import {
+  contextResetMessage,
+  withoutAttachments,
+  loadHandoffHistory,
+} from "./continuity/handoff-history";
 
 const identity = z.string().uuid();
 

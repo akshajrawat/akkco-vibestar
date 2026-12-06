@@ -18,9 +18,9 @@ import {
   type TeamSummary,
 } from "../../../core/teams/contracts";
 import { Button } from "../../components/ui/button";
-import { ResizeHandle } from "../../components/shared/ResizeHandle";
+import { ResizeHandle } from "../../components/ui/ResizeHandle";
 import { errorMessage, rpc } from "../../lib/api";
-import { getTaskView, updateTaskView } from "../../lib/taskView";
+import { getTaskView, updateTaskView } from "../chat/drafts";
 import { usePaneSize } from "../../hooks/usePaneSize";
 import { AgentResponse } from "../chat/AgentResponse";
 import { ChatSurface } from "../chat/ChatSurface";
@@ -28,7 +28,7 @@ import { Composer, composerContent, composerMentions } from "../chat/Composer";
 import { RunError } from "../chat/RunError";
 import { ComputerPanel } from "../computer/ComputerPanel";
 import { ComputerSignIn } from "../computer/ComputerSignIn";
-import { ViberProfileAvatar } from "../vibers/ViberAvatar";
+import { ViberProfileAvatar } from "../vibers/appearance/ViberAvatar";
 import { TeamMembersPanel } from "./TeamMembersPanel";
 import type { ProviderPreferences } from "../../../core/domain";
 import { TeamWelcome } from "./TeamWelcome";

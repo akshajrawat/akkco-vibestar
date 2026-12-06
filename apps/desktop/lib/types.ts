@@ -29,16 +29,7 @@ export interface Snapshot {
   execution_environment?: { distro: string };
   migration?: { old_root: string; new_root: string } | null;
   repository_index?: import("../../core/workspace/discovery").RepositoryIndexSnapshot;
-  github?: {
-    clones?: import("../../core/github/service").CloneActivity[];
-    status: import("../../core/github/contracts").GitHubStatus | null;
-    last_sync: string | null;
-    error: string | null;
-    phase?: string | null;
-    settings: import("../../core/github/contracts").WatchSettings;
-    repositories: import("../../core/github/contracts").GitHubRepository[];
-    pull_requests: import("../../core/github/contracts").GitHubPullRequest[];
-  };
+  github?: import("../../core/github/contracts").GitHubOverview;
 }
 
 export interface Run {

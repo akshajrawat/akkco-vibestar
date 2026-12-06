@@ -8,7 +8,7 @@ import {
   clearClaudeApiKey,
   saveClaudeApiKey,
   saveClaudeAuthMode,
-} from "../execution/providers/claude";
+} from "../execution/providers/claude/claude";
 import { Usage } from "../execution/output/usage";
 import { Editors } from "../workspace/editors";
 import type { RpcServices } from "./services";
@@ -69,6 +69,7 @@ export const callSystem = async (
         execution_environment: {
           distro: process.env.WSL_DISTRO_NAME || "Linux",
         },
+        github: services.github.snapshot(),
         repository_index: e.repositoryIndex.snapshot(),
       };
 

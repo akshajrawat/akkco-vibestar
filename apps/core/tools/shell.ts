@@ -4,7 +4,7 @@ import type { WorkspaceAssignment } from "../domain";
 import { execute } from "../execution/runtime/process";
 import { sandboxInvocation } from "../execution/runtime/sandbox";
 import type { Database } from "../storage/database";
-import type { GitWorkspace } from "../workspace/git";
+import type { GitWorkspace } from "../workspace/git/worktrees";
 import type { NativeTool } from "./transport";
 
 const outputLimit = 16000;

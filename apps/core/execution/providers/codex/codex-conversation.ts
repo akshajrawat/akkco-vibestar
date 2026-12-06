@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
 import { AdeError } from "../../../domain";
-import { memorySuggestionInstructions } from "../../../vibers/memory-local";
+import { memorySuggestionInstructions } from "../../../vibers/memory/local";
 import type { ProcessInputProtocol } from "../../runtime/process";
 import {
   contextReading,

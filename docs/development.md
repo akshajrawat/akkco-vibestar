@@ -26,7 +26,7 @@ then run `opencode auth login` and select the OpenCode Go account. Vibestar dete
 binary, reads the exact model and effort controls from the ACP session, and never
 substitutes another model. OpenCode V2 keeps credentials and conversation history in
 one provider store, so detached instruction schedules are intentionally unavailable for
-OpenCode until that store can be isolated. Use Codex or Antigravity for scheduled
+OpenCode until that store can be isolated. Use Codex, Claude Code, or Antigravity for scheduled
 instructions.
 
 OpenCode sandboxes and the security tests that `npm run verify` and the pre-push hook run
@@ -68,7 +68,7 @@ then pass that home to the test:
 export OPENCODE_LIVE_HOME="$HOME/.local/share/vibestar-opencode-smoke"
 mkdir -p "$OPENCODE_LIVE_HOME"
 HOME="$OPENCODE_LIVE_HOME" opencode auth login
-OPENCODE_LIVE=1 npm exec -- vitest run --project integration tests/integration/opencode-live.test.ts
+OPENCODE_LIVE=1 npm run test:integration -- tests/integration/providers/opencode-live.test.ts
 ```
 
 Install Claude Code 2.1.334 or newer in the Vibestar Core environment. Open
@@ -80,12 +80,13 @@ Anthropic according to their own plan. See [Anthropic’s Claude Code terms](htt
 After signing in, run `npm run build` and `npm run test:claude:live` to check
 streaming, a workspace edit, mediated shell access, and native session resume.
 
-### Downgrading a build with Claude session data
+The native scheduling smoke test sends real Codex and Antigravity prompts. It uses
+the signed-in profiles from your home directory or from `VIBESTAR_SCHEDULING_LIVE_HOME`
+when set. The test runs with a disposable copy of the required provider state.
 
-The previous build at `0e1a0dca` rejects chat records with saved Claude session metadata,
-including chats currently using another provider that still have a Claude thread.
-Preserve the Vibestar data directory and reopen those chats with a build that understands
-Claude metadata.
+```bash
+VIBESTAR_REAL_SCHEDULING=1 npm run test:integration -- tests/integration/providers/native-scheduling-live.test.ts
+```
 
 ## Run the checkout
 
@@ -132,6 +133,9 @@ For an installed native Windows host:
 The helper contains the built core and its locked Linux native dependencies. Build
 hash/capability checks prevent unsupported mutations against a stale helper. Windows
 keeps its small desktop configuration/profile locally; execution state remains in WSL.
+The Windows host passes its configured time zone to the WSL helper at startup so local
+schedule times, agent shells, and the Shared Computer follow the desktop. Restart Vibestar
+after changing the Windows time zone.
 
 The native Windows Shared Computer viewer needs Windows to reach the helper's WSL
 loopback listener. On WSL2's default NAT networking, keep `localhostForwarding=true`
@@ -146,9 +150,9 @@ Finish active Viber runs, terminals and background work before changing or repai
 A selected custom helper path remains user-managed: update it yourself or clear that path to use the
 bundled runtime. Node and the system build prerequisites must already be available in the distro.
 
-The retired Utility AI and Review AI global settings are ignored on read and removed by the next
-settings save. Historical runs retain their captured models. Viber model and reasoning effort selection
-happens dynamically per turn in the composer, initially defaulting to the official provider CLI default.
+Select the model and reasoning effort in the chat composer. The initial selection follows the
+provider CLI default. Use a build with support for each provider whose native session metadata is
+stored in the data root, including threads belonging to providers a chat no longer uses.
 
 ## Build and packaging
 
@@ -160,16 +164,14 @@ npm run desktop:build
 
 `build` typechecks, bundles `apps/core/main.ts` to `out/core/core.cjs`, bundles Electron
 main/preload to `out/electron`, installs locked Node-native core dependencies and
-builds the renderer to `out/desktop`. Fonts and the Geist OFL notice are bundled locally.
+builds the renderer to `out/desktop`. The renderer includes local fonts and their license notices.
 The core's SQLite/PTY addons target Node, not Electron; do not rebuild them for Electron.
 An explicit resource mapping preserves `out/core/node_modules` in Linux-built packages.
 Native Windows builds install the helper's Linux dependencies through its locked manifest in WSL.
 
 `desktop:build` creates a local Linux deb/unpacked app under ignored `out/release`.
 From a Windows checkout, `npm run desktop:build:windows` builds NSIS. Linux cross-builds
-may require Wine. Both commands use `--publish never`. Packaging does not prove a
-native installer/update flow works; signing and official release distribution are
-outside this milestone.
+may require Wine. Both commands create local installers with `--publish never`.
 
 Never commit generated `out/`, coverage, local databases or test evidence.
 

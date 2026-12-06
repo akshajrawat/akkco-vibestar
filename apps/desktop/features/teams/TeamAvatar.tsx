@@ -2,7 +2,7 @@ import { Users } from "lucide-react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
 import type { TeamSummary } from "../../../core/teams/contracts";
-import { ViberProfileAvatar } from "../vibers/ViberAvatar";
+import { ViberProfileAvatar } from "../vibers/appearance/ViberAvatar";
 
 export const TeamAvatar = ({
   team,

@@ -1,36 +1,4 @@
-import { AdeError } from "../domain";
-
-export const parsePullRequest = (value: string) => {
-  let u: URL;
-  try {
-    u = new URL(value.trim());
-  } catch {
-    throw new AdeError("invalid_input", "Use an HTTPS github.com/owner/repository/pull/number URL");
-  }
-
-  const match = u.pathname.match(/^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/);
-  if (
-    u.protocol !== "https:" ||
-    u.hostname !== "github.com" ||
-    u.username ||
-    u.password ||
-    u.port ||
-    u.search ||
-    u.hash ||
-    !match ||
-    match.slice(1, 3).some((part) => part === "." || part === "..") ||
-    !Number.isSafeInteger(Number(match[3]))
-  ) {
-    throw new AdeError("invalid_input", "Use an HTTPS github.com/owner/repository/pull/number URL");
-  }
-
-  return {
-    owner: match[1],
-    repo: match[2],
-    number: Number(match[3]),
-    url: `https://github.com/${match[1]}/${match[2]}/pull/${match[3]}`,
-  };
-};
+import { z } from "zod";
 
 export interface GitHubRepository {
   id: number;
@@ -47,21 +15,18 @@ export interface GitHubRepository {
   updated_at: string;
 }
 
-export interface GitHubPullRequest {
-  url: string;
+export interface CloneActivity {
+  id: string;
   repository: string;
-  number: number;
-  title: string;
-  state: string;
-  draft?: boolean;
-  head_sha?: string;
-  access_error?: string;
-  last_known_state?: string;
-  head_branch: string;
-  head_repository: string | null;
-  updated_at: string;
-  refreshed_at?: string;
-  task_id: string | null;
+  repository_id?: string;
+  destination?: string;
+  upstream?: string;
+  origin?: string | null;
+  status: "resolving" | "cloning" | "completed" | "cancelled" | "failed";
+  phase: string;
+  percent?: number;
+  error?: string;
+  started_at: string;
 }
 
 export interface GitHubStatus {
@@ -72,8 +37,24 @@ export interface GitHubStatus {
   error: string | null;
 }
 
-export interface WatchSettings {
-  auto_watch: boolean;
-  interval_minutes: number;
-  verify_codex: boolean;
+export const GitHubCatalogRepositorySchema = z.object({
+  id: z.number().int().positive(),
+  full_name: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+  description: z.string().nullable(),
+  default_branch: z.string().min(1),
+  private: z.boolean(),
+});
+
+export type GitHubCatalogRepository = z.infer<typeof GitHubCatalogRepositorySchema>;
+
+export interface GitHubOverview {
+  clones: CloneActivity[];
+  status: GitHubStatus | null;
+  last_sync: string | null;
+  error: string | null;
+  phase: string | null;
+}
+
+export interface GitHubSyncResult extends GitHubOverview {
+  repositories: GitHubCatalogRepository[];
 }

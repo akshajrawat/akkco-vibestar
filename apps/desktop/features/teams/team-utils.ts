@@ -1,13 +1,8 @@
 import { appearanceAccent, resolveAppearance } from "../../../core/vibers/appearance";
 import type { AgentProfile } from "../../../core/vibers/contracts";
-import type {
-  TeamDetail,
-  TeamMention,
-  TeamMessage,
-  TeamSummary,
-} from "../../../core/teams/contracts";
+import type { TeamDetail, TeamMention, TeamSummary } from "../../../core/teams/contracts";
 
-export type TeamMemberState = "working" | "queued" | "attention" | "idle";
+type TeamMemberState = "working" | "queued" | "attention" | "idle";
 
 export const teamMemberStateLabel: Record<TeamMemberState, string> = {
   working: "Working",
@@ -88,9 +83,6 @@ export const teamMessagePreview = (content: string, limit = 160) => {
   return plain.length > limit ? `${plain.slice(0, limit - 1)}…` : plain;
 };
 
-const activeMessages = (messages: TeamMessage[]) =>
-  messages.filter((message) => message.status === "queued" || message.status === "running");
-
 const activityLabel = (names: string[], kind: "typing" | "working") => {
   if (names.length === 1) {
     return `${names[0]} is ${kind}...`;
@@ -155,9 +147,6 @@ export const teamMemberState = (profileId: string, detail?: TeamDetail): TeamMem
   return "idle";
 };
 
-export const activeTeamMessages = (detail?: TeamDetail) =>
-  detail ? activeMessages(detail.messages).length > 0 : false;
-
 const escapeMarkdown = (value: string) => value.replace(/([\\[\]])/g, "\\$1");
 
 /**
@@ -181,7 +170,7 @@ export const markTeamMentions = (content: string, mentions: TeamMention[]) => {
   return visible;
 };
 
-export interface TeamAttachment {
+interface TeamAttachment {
   label: string;
   text: string;
 }

@@ -16,8 +16,8 @@ import { Button } from "../../components/ui/button";
 import { rpc, errorMessage } from "../../lib/api";
 import { WorkspaceOverlay } from "../../components/ui/WorkspaceOverlay";
 import { CreateTeamForm, type TeamFormHandle } from "../teams/CreateTeamForm";
-import { AvatarBuilder } from "./AvatarBuilder";
-import { ViberAvatar } from "./ViberAvatar";
+import { AvatarBuilder } from "./appearance/AvatarBuilder";
+import { ViberAvatar } from "./appearance/ViberAvatar";
 import { DiscardChangesDialog } from "../../components/ui/DiscardChangesDialog";
 
 export const CreateViberDialog = ({

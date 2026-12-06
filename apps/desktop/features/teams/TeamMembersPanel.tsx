@@ -5,7 +5,7 @@ import type { AgentProfile } from "../../../core/vibers/contracts";
 import type { TeamDetail, TeamSummary } from "../../../core/teams/contracts";
 import type { ProviderPreferences } from "../../../core/domain";
 import { ViberSchedules } from "../computer/ViberSchedules";
-import { ViberProfileAvatar } from "../vibers/ViberAvatar";
+import { ViberProfileAvatar } from "../vibers/appearance/ViberAvatar";
 import { TeamMemberModel } from "./TeamMemberModel";
 import {
   chiefFirst,

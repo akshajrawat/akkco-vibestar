@@ -10,7 +10,7 @@ import {
 import { Button } from "../../components/ui/button";
 import { Select } from "../../components/ui/Select";
 import { errorMessage, rpc } from "../../lib/api";
-import { ViberProfileAvatar } from "../vibers/ViberAvatar";
+import { ViberProfileAvatar } from "../vibers/appearance/ViberAvatar";
 import { TeamAvatar } from "./TeamAvatar";
 
 const readLogo = (file: File) =>

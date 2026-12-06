@@ -21,7 +21,7 @@ import {
   claudeConfig,
   claudeKeyPath,
   claudeNativePath,
-} from "../../apps/core/execution/providers/claude";
+} from "../../apps/core/execution/providers/claude/claude";
 import type { WorkspaceAssignment } from "../../apps/core/domain";
 import { createFixtureEngine, fixtureRepository, prepareFixtureTask } from "../helpers/fixtures";
 import { testProfileIds } from "../helpers/viber-fixtures";

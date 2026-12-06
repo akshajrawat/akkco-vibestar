@@ -20,9 +20,10 @@ import {
 } from "./image";
 import { ComputerDesktop } from "./desktop";
 import { desktopSeccomp } from "./seccomp";
-import { guestExec, openComputerServices, verifiedBootFile } from "./services";
+import { guestExec, openComputerServices, verifiedBootFile, type DesktopAccess } from "./services";
 import type { ComputerSetupStep, ComputerStatus } from "./contracts";
 import { browserScript } from "../tools/computer/browser";
+import { systemTimezone } from "../runtime/timezone";
 
 type Binding = Daemon & { reset_pending: number; workspace_root: string };
 
@@ -55,7 +56,7 @@ const browserIsAbsent =
   "if pgrep -x chromium >/dev/null; then printf running; else case $? in 1) printf absent ;; *) exit 1 ;; esac; fi";
 
 const startBrowser =
-  "curl -fsS --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1 || exec /usr/local/bin/vibestar-browser";
+  "flock --close /tmp/vibestar-browser-launch.lock sh -c 'curl -fsS --max-time 1 http://127.0.0.1:9222/json/version >/dev/null 2>&1 || exec /usr/local/bin/vibestar-browser'";
 
 type Running = {
   socket: string;
@@ -87,6 +88,8 @@ export class Computers {
   private operation?: Promise<ComputerStatus>;
 
   private clients = 0;
+
+  private teamClients = 0;
 
   private reservations = 0;
 
@@ -347,14 +350,16 @@ export class Computers {
     return revision === this.revision ? result : this.status();
   };
 
-  busy = () => Boolean(this.operation) || this.clients > 0 || this.reservations > 0;
+  exclusiveBusy = () => Boolean(this.operation) || this.clients > 0 || this.reservations > 0;
+
+  busy = () => this.exclusiveBusy() || this.teamClients > 0;
 
   /** Whether a verified desktop is running for turns to share. */
   available = () => Boolean(this.verified) && !this.operation;
 
   reserve = () => {
     this.engine.assertAvailable();
-    if (this.operation || this.clients || this.reservations) {
+    if (this.exclusiveBusy()) {
       throw new AdeError("busy", "Shared Computer is in use by another execution.");
     }
 
@@ -375,10 +380,16 @@ export class Computers {
     this.reportStartup("Checking for a reusable desktop image…", "image");
     const source = await this.checkedFiles(true);
     const identity = await this.filesIdentity();
+    const timezone = await systemTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone);
     const signal = this.shutdown.signal;
     const options = { signal };
     let container = await this.inspect(socket);
-    const needsReplacement = !container || !this.matches(container, identity);
+
+    const needsReplacement =
+      !container ||
+      !this.matches(container, identity) ||
+      container.Config.Labels["dev.vibestar.timezone"] !== timezone;
+
     const legacy = Boolean(container && container.Config.Image !== this.image);
 
     if (needsReplacement) {
@@ -456,6 +467,10 @@ export class Computers {
             `dev.vibestar.desktop=${desktopVersion}`,
             "--label",
             `dev.vibestar.files=${identity}`,
+            "--label",
+            `dev.vibestar.timezone=${timezone}`,
+            "--env",
+            `TZ=${timezone}`,
             "--network",
             this.network,
             "--cap-drop",
@@ -864,6 +879,13 @@ export class Computers {
         const current = await this.running().catch(() => undefined);
         assertAvailable();
         if (!current) {
+          if (this.teamClients) {
+            throw new AdeError(
+              "computer_stopped",
+              "Shared Computer is unavailable. Check its status.",
+            );
+          }
+
           const state = await this.changeState("start");
           assertAvailable();
           if (state.status !== "ready") {
@@ -936,21 +958,29 @@ export class Computers {
     readOnly: boolean,
     signal: AbortSignal,
     run: (mount: { files: string; socket?: string }) => Promise<T>,
-    servicesAvailable?: () => boolean,
+    options: {
+      available?: () => boolean;
+      concurrent?: boolean;
+      desktopAccess?: DesktopAccess;
+    } = {},
   ) => {
     const assertAvailable = () => {
       signal.throwIfAborted();
-      if (servicesAvailable && !servicesAvailable()) {
+      if (options.available && !options.available()) {
         throw new AdeError("busy", "Shared Computer permission or availability changed.");
       }
     };
 
     assertAvailable();
-    if (this.operation || this.clients) {
+    if (this.operation || (!options.concurrent && this.clients)) {
       throw new AdeError("busy", "Wait for the Shared Computer operation to finish.");
     }
 
-    this.clients++;
+    if (options.concurrent) {
+      this.teamClients++;
+    } else {
+      this.clients++;
+    }
 
     const operation = (async () => {
       const running = await this.running();
@@ -967,7 +997,8 @@ export class Computers {
               const current = await this.running().catch(() => undefined);
               return current?.bootToken === running.bootToken;
             },
-            servicesAvailable,
+            options.available,
+            options.desktopAccess,
           );
 
       try {
@@ -991,7 +1022,12 @@ export class Computers {
       return await operation;
     } finally {
       this.turns.delete(operation);
-      this.clients--;
+      if (options.concurrent) {
+        this.teamClients--;
+      } else {
+        this.clients--;
+      }
+
       this.engine.startWaiting();
     }
   };

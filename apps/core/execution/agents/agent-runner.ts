@@ -16,14 +16,14 @@ import {
   type WorkspaceAssignment,
 } from "../../domain";
 import type { Database } from "../../storage/database";
-import type { GitWorkspace } from "../../workspace/git";
+import type { GitWorkspace } from "../../workspace/git/worktrees";
 import { execute, redact, type ProcessRequest } from "../runtime/process";
 import { BoundedWriter } from "../output/bounded-output";
 import { AgentExecutionSchema, type AgentExecution } from "../contracts";
 import { executionSchema } from "./execution-output";
 import { ViberSessionStore } from "../../vibers/store";
-import type { ViberMemory } from "../../vibers/memory";
-import type { MemoryTurnScope } from "../../vibers/memory";
+import type { ViberMemory } from "../../vibers/memory/memory";
+import type { MemoryTurnScope } from "../../vibers/memory/memory";
 import { codexMemoryEvent } from "../providers/codex/codex-conversation";
 import {
   object,
@@ -55,7 +55,6 @@ interface AgentRunOptions {
   purpose: string;
   workspace?: string;
   sharedComputer?: { files: string; socket?: string };
-  assertSharedComputerAvailable?: () => void;
   schema?: z.ZodType;
   nativeTools?: NativeToolAttachment;
   systemInstructions?: string;
@@ -707,7 +706,6 @@ export class AgentRunner {
             );
           }
 
-          options.assertSharedComputerAvailable?.();
           if (options.viberSession) {
             new ViberSessionStore(this.db).markInvocation(options.viberSession.messageId);
           }

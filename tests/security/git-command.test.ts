@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checked, execute, type ProcessRequest } from "../../apps/core/execution/runtime/process";
-import { gitCapture, gitChecked, gitExecute } from "../../apps/core/workspace/git-command";
+import { gitCapture, gitChecked, gitExecute } from "../../apps/core/workspace/git/command";
 import { exists } from "../../apps/core/workspace/paths";
 import * as processes from "../../apps/core/execution/runtime/process";
 

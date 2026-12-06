@@ -5,14 +5,20 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 
 import { Engine } from "./execution/engine";
-import { runClaudeToolPolicy, runClaudeWorker } from "./execution/providers/claude-worker";
+import { runClaudeToolPolicy, runClaudeWorker } from "./execution/providers/claude/claude-worker";
 import { Rpc } from "./rpc";
 import { AdeError, defaultSettings } from "./domain";
 import { dataRootChoice, chooseDataRoot } from "./storage/bootstrap";
 import { redact } from "./execution/runtime/process";
 import { rpcLineMaxBytes } from "./rpc/validation";
+import { systemTimezone } from "./runtime/timezone";
 
 const main = async () => {
+  // A Windows desktop passes its zone because WSL distributions often keep UTC.
+  if (process.env.VIBESTAR_TIMEZONE) {
+    process.env.TZ = await systemTimezone(process.env.VIBESTAR_TIMEZONE);
+  }
+
   const build = createHash("sha256")
     .update(await readFile(__filename))
     .digest("hex");

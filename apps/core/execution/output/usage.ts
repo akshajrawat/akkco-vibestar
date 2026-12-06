@@ -205,7 +205,7 @@ export class Usage {
       days || null,
       days
         ? new Date(
-            days === 1 ? new Date().setUTCHours(0, 0, 0, 0) : Date.now() - days * 86400000,
+            days === 1 ? new Date().setHours(0, 0, 0, 0) : Date.now() - days * 86400000,
           ).toISOString()
         : null,
     );

@@ -10,8 +10,7 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: [`tests/${testFiles}`],
-          exclude: separateSuites.map((suite) => `tests/${suite}/${testFiles}`),
+          include: [`tests/unit/${testFiles}`],
         },
       },
       ...separateSuites.map((suite) => ({

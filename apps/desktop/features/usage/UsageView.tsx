@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { UsageRecord } from "../../../core/execution/output/usage";
 import { rpc, errorMessage, subscribe } from "../../lib/api";
 import { tokenUsage, duration } from "../../lib/format";
-import { limitDeltas, readLimits, windowLabel, usageRuntime } from "../../lib/usage";
+import { limitDeltas, readLimits, windowLabel, usageRuntime } from "./usage";
 import { Button } from "../../components/ui/button";
 import { useProviders } from "../../hooks/useWorkspace";
 import { Activity, RefreshCw, Search } from "lucide-react";
