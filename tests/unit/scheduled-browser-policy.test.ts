@@ -20,6 +20,8 @@ it.each([
   ["169.254.0.1", 4],
   ["192.168.0.1", 4],
   ["::ffff:127.0.0.1", 6],
+  ["64:ff9b::7f00:1", 6],
+  ["64:ff9b::808:808", 6],
   ["fe80::1", 6],
   ["fc00::1", 6],
 ])(
@@ -38,8 +40,11 @@ it.each([
   },
 );
 
-it("pins the connection to the validated address while leaving the HTTPS name intact", async () => {
-  lookup.mockResolvedValue([{ address: "1.1.1.1", family: 4 }]);
+it("pins HTTPS to public IPv4 when DNS returns its translated IPv6 counterpart", async () => {
+  lookup.mockResolvedValue([
+    { address: "64:ff9b::101:101", family: 6 },
+    { address: "1.1.1.1", family: 4 },
+  ]);
 
   request.mockImplementation((url, options, answer) => {
     const completeLookup = vi.fn();
@@ -110,6 +115,7 @@ it("clears sign-in and link eligibility after a failed navigation", async () => 
 it("tries a second validated address within the same deadline and with the same TLS name", async () => {
   lookup.mockResolvedValue([
     { address: "1.1.1.1", family: 4 },
+    { address: "64:ff9b::101:101", family: 6 },
     { address: "2606:4700::1111", family: 6 },
   ]);
 
