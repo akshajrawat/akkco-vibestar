@@ -29,7 +29,7 @@ export const ViberChat = ({
   revision,
   computerSupported = false,
   settings,
-  openComputer,
+  closeComputerPanel,
 }: {
   profile: AgentProfile;
   /** Every Viber, so messages another Viber sent show its avatar and color. */
@@ -37,7 +37,7 @@ export const ViberChat = ({
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
-  openComputer?: () => void;
+  closeComputerPanel?: () => void;
 }) => {
   const [sessionId, setSessionId] = useState<string | null>();
   const [lookupError, setLookupError] = useState<string>();
@@ -311,7 +311,7 @@ export const ViberChat = ({
           revision={revision}
           computerSupported={computerSupported}
           settings={settings}
-          openComputer={openComputer}
+          closeComputerPanel={closeComputerPanel}
         />
       ) : sessionId === null ? (
         <ChatSurface

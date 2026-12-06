@@ -369,8 +369,9 @@ export const sandboxInvocation = async (
 
   if (sharedComputer) {
     const expected = join(root, "shared-computer", "files");
+    // Only Viber chat and team workspaces (the managed ones) may reach Shared Computer.
     if (
-      !viberSessionId ||
+      (!viberSessionId && task?.workspace_kind !== "managed") ||
       (sharedComputer.useAsCwd && task?.workspace_kind !== "managed") ||
       sharedComputer.files !== expected ||
       (await realpath(expected)) !== expected

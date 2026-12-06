@@ -4,6 +4,7 @@ import {
   AgentProfileSchema,
   ViberSessionCreateSchema,
   ViberSessionScopeSchema,
+  ViberSessionSelectSchema,
   ViberSessionSendSchema,
   type ViberNavigation,
 } from "../vibers/contracts";
@@ -23,6 +24,7 @@ export const viberSessionMethods = [
   "viber.userAction.resolve",
   "viber.session.send",
   "viber.session.cancel",
+  "viber.session.select",
   "viber.session.inspect",
 ] as const;
 
@@ -81,10 +83,16 @@ export const callViberSessions = async (
         z.object({ profile_id: z.string().uuid() }).strict().parse(raw).profile_id,
       );
 
-    case "viber.schedule.list":
-      return engine.schedules.list(
-        z.object({ profile_id: z.string().uuid() }).strict().parse(raw).profile_id,
-      );
+    case "viber.schedule.list": {
+      const { profile_id, team_id } = z
+        .strictObject({
+          profile_id: z.uuid(),
+          team_id: z.uuid().optional(),
+        })
+        .parse(raw);
+
+      return engine.schedules.list(profile_id, team_id ?? null);
+    }
 
     case "viber.schedule.approveBrowser": {
       engine.assertAvailable();
@@ -165,6 +173,14 @@ export const callViberSessions = async (
       engine.assertAvailable();
       const input = ViberSessionScopeSchema.parse(raw);
       return sessions.cancel(input.session_id, input.profile_id);
+    }
+
+    case "viber.session.select": {
+      engine.assertAvailable();
+      const input = ViberSessionSelectSchema.parse(raw);
+      sessions.store.select(input.session_id, input.profile_id, input.selection);
+      engine.changed(input.session_id);
+      return null;
     }
 
     default:

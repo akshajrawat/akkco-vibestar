@@ -1,9 +1,10 @@
-import { z } from "zod";
+import type { z } from "zod";
 import { ScheduledOutputSchema, type ScheduledOutput } from "../../vibers/scheduled-output";
 import type { ViberSchedule } from "../../vibers/schedule-contracts";
 import { schedulingTools } from "../../tools/scheduling/tools";
 import { delegationTools } from "../../tools/delegation/tools";
 import { openNativeTools, type NativeTool } from "../../tools/transport";
+import { shellTool } from "../../tools/shell";
 import { browserTool } from "../../tools/computer/browser";
 import { UserActions } from "../../tools/user-actions/service";
 import { skillTool, systemInstructions } from "../../tools/skills/registry";
@@ -20,8 +21,7 @@ import { AdeError } from "../../domain";
 import { parseLine } from "../providers/contracts";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
 import { providerTraits, routineDiagnostic } from "../providers/registry";
-import { execute, redact } from "../runtime/process";
-import { sandboxInvocation } from "../runtime/sandbox";
+import { redact } from "../runtime/process";
 
 type SendRequest = z.output<typeof ViberSessionSendSchema>;
 
@@ -61,6 +61,7 @@ export class ViberSessions {
       | "memory"
       | "computers"
       | "schedules"
+      | "teams"
       | "delegations"
     >,
     private readonly state: ExecutionState,
@@ -163,7 +164,7 @@ export class ViberSessions {
     });
   };
 
-  private browser = (
+  browser = (
     insideTurn = false,
     origins?: string[],
     retained?: { tab: string; signInOrigin?: string },
@@ -218,13 +219,20 @@ export class ViberSessions {
     schedule: ViberSchedule,
     baseline: string | null,
     signal: AbortSignal,
+    teamId?: string,
   ) => {
-    const key = `viber:${sessionId}`;
+    const team = teamId ? this.host.teams.store : undefined;
+    const key = teamId ? `team:${teamId}:${profileId}` : `viber:${sessionId}`;
     if (this.host.isActive(key) || this.operations.isQueued(key)) {
       throw new AdeError("busy", "This Viber is handling a chat request.");
     }
 
-    const selection = this.store.writableSession(sessionId, profileId).selection;
+    const scheduleSelection = () =>
+      team && teamId
+        ? team.memberModel(teamId, profileId).selection
+        : this.store.writableSession(sessionId, profileId).selection;
+
+    const selection = scheduleSelection();
     if (!providerTraits(selection.provider).schedules) {
       throw new AdeError(
         "provider_unavailable",
@@ -237,9 +245,23 @@ export class ViberSessions {
       "Run scheduled Viber instruction",
       signal,
       async (runSignal) => {
-        const session = this.store.writableSession(sessionId, profileId);
+        const selection = scheduleSelection();
         const profile = new ViberStore(this.host.db).profile(profileId);
-        const workspace = await this.prepareWorkspace(sessionId, profileId, runSignal);
+
+        const teamWorkspace =
+          team && teamId
+            ? await prepareManagedWorkspace(this.host.root, team.workspace(teamId, profileId))
+            : undefined;
+
+        if (team && teamId && teamWorkspace) {
+          team.saveWorkspace(teamId, profileId, teamWorkspace);
+        }
+
+        runSignal.throwIfAborted();
+
+        const workspace = teamWorkspace
+          ? await this.host.git.assertOwnedTask(teamWorkspace)
+          : await this.prepareWorkspace(sessionId, profileId, runSignal);
 
         const origins =
           schedule.task.kind === "instruction" && !schedule.task.browser_approval_required
@@ -255,7 +277,11 @@ export class ViberSessions {
 
         const retained = this.userActions.reclaim(schedule.id, allowed);
         const browser = allowed ? this.browser(false, origins, retained) : undefined;
-        const evidence = scheduleEvidenceTools(this.host, this.store.workspace(sessionId));
+
+        const evidence = scheduleEvidenceTools(
+          this.host,
+          teamWorkspace ?? this.store.workspace(sessionId),
+        );
 
         const stopForAuth = new AbortController();
         let waiting: string | undefined;
@@ -301,18 +327,19 @@ export class ViberSessions {
           nativeTools = await openNativeTools(this.host.root, tools, runSignal);
 
           await this.runner.runConfigured(
-            { id: sessionId },
+            { id: teamWorkspace?.id ?? sessionId },
             AbortSignal.any([runSignal, stopForAuth.signal]),
             {
               ...profile.execution,
-              ...session.selection,
+              ...selection,
               access: "read-only",
               output: "conversation",
             },
             {
               purpose: "Scheduled Viber instruction",
               workspace,
-              detachedSessionId: sessionId,
+              detachedSessionId: teamWorkspace ? undefined : sessionId,
+              detachedTeamWorkspace: teamWorkspace,
               nativeTools,
               background: true,
               systemInstructions,
@@ -507,78 +534,30 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             }
 
             if (snapshot.execution.provider === "claude") {
-              const readOnly = snapshot.execution.access === "read-only";
-
-              tools.push({
-                name: "run_shell",
-                description:
-                  "Run a Bash script in the current Viber workspace sandbox. Use this for shell commands, Git, tests, and the Shared Computer command endpoint when available. Use a new call for each script.",
-                input: z.strictObject({
-                  script: z
-                    .string()
-                    .trim()
-                    .min(1)
-                    .max(32000)
-                    .refine((script) => !script.includes("\0")),
-                }),
-                run: async (input, toolSignal) => {
-                  const { script } = input as { script: string };
-                  const assignment = this.store.workspace(workspaceSessionId);
-
-                  const invocation = await sandboxInvocation(
-                    this.host.root,
-                    this.host.db,
-                    assignment,
-                    {
-                      program: "/bin/bash",
-                      args: ["--noprofile", "--norc", "-c", script],
-                    },
-                    readOnly,
-                    undefined,
-                    undefined,
-                    undefined,
-                    [],
-                    workspaceSessionId,
-                    sharedComputer,
-                  );
-
-                  if (!readOnly) {
-                    await this.host.git.assertWritableWorkspaceEntries(assignment);
-                  }
-
-                  const result = await execute({
-                    ...invocation,
-                    cwd: workspace,
-                    signal: toolSignal,
-                    timeoutMs: 125_000,
-                    beforeSpawn: () => {
-                      if (sharedComputer) {
-                        if (!allowed()) {
-                          throw new AdeError(
-                            "computer_permission",
-                            "Shared Computer access was revoked.",
-                          );
-                        }
-
-                        assertNoTakeover();
+              tools.push(
+                shellTool({
+                  root: this.host.root,
+                  db: this.host.db,
+                  git: this.host.git,
+                  cwd: workspace,
+                  assignment: () => this.store.workspace(workspaceSessionId),
+                  readOnly: snapshot.execution.access === "read-only",
+                  viberSessionId: workspaceSessionId,
+                  sharedComputer,
+                  beforeSpawn: () => {
+                    if (sharedComputer) {
+                      if (!allowed()) {
+                        throw new AdeError(
+                          "computer_permission",
+                          "Shared Computer access was revoked.",
+                        );
                       }
-                    },
-                  });
 
-                  const limit = 16000;
-                  return {
-                    code: result.code,
-                    stdout: result.stdout.slice(0, limit),
-                    stderr: result.stderr.slice(0, limit),
-                    truncated: Boolean(
-                      result.stdout_truncated ||
-                      result.stderr_truncated ||
-                      result.stdout.length > limit ||
-                      result.stderr.length > limit,
-                    ),
-                  };
-                },
-              });
+                      assertNoTakeover();
+                    }
+                  },
+                }),
+              );
             }
 
             const nativeTools = await openNativeTools(this.host.root, tools, signal);

@@ -1,10 +1,13 @@
 import { AdeError } from "../domain";
+import { z } from "zod";
 import {
   TeamDetailSchema,
+  TeamMemberModelSchema,
   TeamMessageScopeSchema,
   TeamSaveSchema,
   TeamScopeSchema,
   TeamSendSchema,
+  TeamUserActionSchema,
 } from "../teams/contracts";
 import type { RpcServices } from "./services";
 
@@ -16,6 +19,9 @@ export const viberTeamMethods = [
   "viber.team.delete",
   "viber.team.send",
   "viber.team.cancel",
+  "viber.team.model",
+  "viber.team.userAction.takeControl",
+  "viber.team.userAction.resolve",
 ] as const;
 
 export const callViberTeams = async (
@@ -30,7 +36,7 @@ export const callViberTeams = async (
 
     case "viber.team.get": {
       const { team_id, limit } = TeamDetailSchema.parse(raw);
-      return teams.store.detail(team_id, limit);
+      return teams.detail(team_id, limit);
     }
 
     case "viber.team.diagnostics": {
@@ -56,6 +62,35 @@ export const callViberTeams = async (
     case "viber.team.cancel": {
       const { team_id, message_id } = TeamMessageScopeSchema.parse(raw);
       return teams.cancel(team_id, message_id);
+    }
+
+    case "viber.team.model": {
+      engine.assertAvailable();
+      const { team_id, profile_id, selection } = TeamMemberModelSchema.parse(raw);
+      teams.store.chooseModel(team_id, profile_id, selection);
+      engine.changed(team_id);
+      return teams.store.get(team_id);
+    }
+
+    case "viber.team.userAction.takeControl": {
+      engine.assertAvailable();
+      const { team_id, action_id } = TeamUserActionSchema.parse(raw);
+      await engine.viberSessions.userActions.takeControl({ teamId: team_id }, action_id);
+      return null;
+    }
+
+    case "viber.team.userAction.resolve": {
+      engine.assertAvailable();
+
+      const { team_id, action_id, dismiss } = TeamUserActionSchema.extend({
+        dismiss: z.boolean(),
+      }).parse(raw);
+
+      engine.viberSessions.userActions.resolve({ teamId: team_id }, action_id, dismiss, (id) =>
+        engine.schedules.resolveTeamAuthentication(team_id, id, dismiss),
+      );
+
+      return null;
     }
 
     default:

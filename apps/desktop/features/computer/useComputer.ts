@@ -7,10 +7,13 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
   const [didStart, setDidStart] = useState(false);
   const mounted = useRef(false);
   const sequence = useRef(0);
+  const statusEvents = useRef(0);
+  const statusReads = useRef(0);
+  const appliedStatusRead = useRef(0);
   const booted = useRef(false);
 
   const control = useCallback(
-    async (action: "start" | "reset") => {
+    async (action: "start" | "restart" | "reset") => {
       if (!supported) {
         return;
       }
@@ -37,15 +40,43 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
         }
       } catch (error) {
         if (mounted.current && version === sequence.current) {
-          const message = errorMessage(error);
+          if (action === "restart") {
+            const events = statusEvents.current;
+            const read = ++statusReads.current;
+            const actual = await computerRpc("computer.status", {}).catch(() => undefined);
+            if (
+              mounted.current &&
+              version === sequence.current &&
+              events === statusEvents.current &&
+              read > appliedStatusRead.current
+            ) {
+              if (actual) {
+                appliedStatusRead.current = read;
+              }
 
-          setStatus((current) => ({
-            ...current,
-            status: "error",
-            docker: current?.docker ?? null,
-            has_data: current?.has_data ?? false,
-            error: message,
-          }));
+              setStatus((current) => {
+                if (actual || current?.status !== "starting") {
+                  return actual ?? current;
+                }
+
+                return { ...current, status: "error", error: null };
+              });
+            }
+          } else if (action === "start" || action === "reset") {
+            const message = errorMessage(error);
+
+            setStatus((current) => ({
+              ...current,
+              status: "error",
+              docker: current?.docker ?? null,
+              has_data: current?.has_data ?? false,
+              error: message,
+            }));
+          }
+        }
+
+        if (action === "restart") {
+          throw error;
         }
       }
     },
@@ -53,7 +84,15 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
   );
 
   const startComputer = useCallback(() => control("start"), [control]);
+  const restartComputer = useCallback(() => control("restart"), [control]);
   const resetComputer = useCallback(() => control("reset"), [control]);
+
+  const powerComputer = useCallback(
+    async (action: "start" | "restart") => {
+      await control(action);
+    },
+    [control],
+  );
 
   const boot = useCallback(async () => {
     if (!supported || !canAutoStart || booted.current) {
@@ -62,12 +101,20 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
 
     booted.current = true;
     const version = ++sequence.current;
+    const events = statusEvents.current;
+    const read = ++statusReads.current;
     try {
       const value = await computerRpc("computer.status", {});
-      if (!mounted.current || version !== sequence.current) {
+      if (
+        !mounted.current ||
+        version !== sequence.current ||
+        events !== statusEvents.current ||
+        read <= appliedStatusRead.current
+      ) {
         return;
       }
 
+      appliedStatusRead.current = read;
       if (value.status === "stopped" || (value.docker?.ready === false && !value.reset_pending)) {
         await startComputer();
         return;
@@ -75,7 +122,12 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
 
       setStatus(value);
     } catch (error) {
-      if (mounted.current && version === sequence.current) {
+      if (
+        mounted.current &&
+        version === sequence.current &&
+        events === statusEvents.current &&
+        read > appliedStatusRead.current
+      ) {
         const message = errorMessage(error);
         setStatus({ status: "error", docker: null, has_data: false, error: message });
       }
@@ -106,6 +158,7 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
       }
 
       if (event.event === "computer.changed") {
+        statusEvents.current++;
         const next = event.data as ComputerStatus;
         if (next.status !== "starting") {
           sequence.current++;
@@ -154,8 +207,16 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
 
   const refreshStatus = useCallback(async () => {
     const version = sequence.current;
+    const events = statusEvents.current;
+    const read = ++statusReads.current;
     const value = await computerRpc("computer.status", {});
-    if (mounted.current && version === sequence.current) {
+    if (
+      mounted.current &&
+      version === sequence.current &&
+      events === statusEvents.current &&
+      read > appliedStatusRead.current
+    ) {
+      appliedStatusRead.current = read;
       setStatus(value);
     }
   }, []);
@@ -195,6 +256,8 @@ export const useComputer = (supported: boolean, canAutoStart = false, monitor = 
     didStart: supported ? didStart : false,
     refreshStatus,
     retry: startComputer,
+    restart: restartComputer,
+    power: powerComputer,
     reset: resetComputer,
   };
 };

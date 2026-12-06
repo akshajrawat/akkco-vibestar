@@ -1,136 +1,176 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { Monitor, RotateCw } from "lucide-react";
-import {
-  DesktopInputSchema,
-  DesktopSize,
-  type ComputerRpc,
-} from "../../../core/computers/contracts";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { Maximize2, Minimize2, Monitor, RotateCw } from "lucide-react";
+import RFB from "@novnc/novnc";
+import type { ComputerRpc } from "../../../core/computers/contracts";
 import { Button } from "../../components/ui/button";
 import { computerRpc, errorMessage } from "../../lib/api";
 
-type Input = ComputerRpc["computer.desktop.input"]["input"]["input"];
+type Phase = "connecting" | "connected" | "disconnected";
 
-const keyNames: Record<string, string> = {
-  Enter: "Return",
-  Backspace: "BackSpace",
-  Escape: "Escape",
-  Tab: "Tab",
-  Delete: "Delete",
-  Home: "Home",
-  End: "End",
-  ArrowLeft: "Left",
-  ArrowRight: "Right",
-  ArrowUp: "Up",
-  ArrowDown: "Down",
-  PageUp: "Prior",
-  PageDown: "Next",
-  " ": "space",
-};
+type Scope = ComputerRpc["computer.desktop.connect"]["input"];
 
-// Release the controller lease before the next desktop view acquires it.
-let previousRelease = Promise.resolve<unknown>(undefined);
+const desktopHandshakeMs = 12000;
 
-export const ComputerDesktop = () => {
-  const [frame, setFrame] = useState("");
+const streamUnavailable = (message: string) =>
+  /Windows/.test(navigator.userAgent)
+    ? `${message} Check that WSL localhost forwarding is enabled (localhostForwarding=true in %UserProfile%\\.wslconfig), restart WSL, then reconnect.`
+    : message;
+
+export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean }) => {
+  const [phase, setPhase] = useState<Phase>("connecting");
   const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const controller = useRef<string>(null);
-  const pending = useRef(Promise.resolve());
-  const moving = useRef(false);
-  const queued = useRef(0);
-  const enterControl = useRef<HTMLButtonElement>(null);
-  const textInput = useRef<HTMLTextAreaElement>(null);
-  const composing = useRef(false);
-  const controlHint = useId();
+  const host = useRef<HTMLDivElement>(null);
+  const focusButton = useRef<HTMLButtonElement>(null);
+  const focusHintId = useId();
+  const client = useRef<RFB>(null);
+  const controller = useRef<string>(undefined);
+  const released = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
-    const id = crypto.randomUUID();
-    const scope = { controller_id: id };
+    const target = host.current;
+    const id = controller.current ?? crypto.randomUUID();
+    controller.current = id;
+    const scope: Scope = { controller_id: id };
     let active = true;
-    let schedule: ReturnType<typeof setTimeout>;
+    let retries = 0;
+    let fatal = false;
+    let retry: ReturnType<typeof setTimeout>;
+    let handshake: ReturnType<typeof setTimeout>;
 
-    const load = async () => {
+    const schedule = (failedToAttach = false) => {
+      if (!active || fatal) {
+        return;
+      }
+
+      clearTimeout(retry);
+      if (retries >= 6) {
+        setPhase("disconnected");
+        const message = "The desktop stream is unavailable. Reconnect to retry.";
+        setError(failedToAttach ? streamUnavailable(message) : message);
+        return;
+      }
+
+      const delay = Math.min(5000, 500 * 2 ** retries++);
+      retry = setTimeout(() => void connect(), delay);
+    };
+
+    const connect = async () => {
+      if (!active) {
+        return;
+      }
+
+      setPhase("connecting");
+
       try {
-        const next = await computerRpc("computer.desktop.frame", scope);
-        if (active) {
-          setFrame(next);
-          schedule = setTimeout(() => void load(), 160);
+        await released.current;
+        if (!active || !target) {
+          return;
         }
+
+        const session = await computerRpc("computer.desktop.connect", scope);
+        if (!active) {
+          return;
+        }
+
+        target.replaceChildren();
+        setError("");
+
+        const viewer = new RFB(target, session.url, {
+          credentials: { password: session.password },
+          shared: true,
+        });
+
+        viewer.scaleViewport = true;
+        viewer.resizeSession = false;
+        viewer.clipViewport = false;
+        viewer.focusOnClick = true;
+        client.current = viewer;
+        let attached = false;
+
+        handshake = setTimeout(() => {
+          if (!active || client.current !== viewer) {
+            return;
+          }
+
+          client.current = null;
+          viewer.disconnect();
+          setPhase("disconnected");
+          setError(streamUnavailable("The desktop connection timed out. Reconnect to retry."));
+        }, desktopHandshakeMs);
+
+        viewer.addEventListener("connect", () => {
+          if (!active || client.current !== viewer || fatal) {
+            return;
+          }
+
+          clearTimeout(handshake);
+          attached = true;
+          retries = 0;
+          setPhase("connected");
+          setError("");
+        });
+
+        viewer.addEventListener("disconnect", () => {
+          if (!active || client.current !== viewer) {
+            return;
+          }
+
+          clearTimeout(handshake);
+          client.current = null;
+          setPhase("disconnected");
+
+          if (!fatal) {
+            setError("The desktop stream disconnected. Reconnecting…");
+            schedule(!attached);
+          }
+        });
+
+        viewer.addEventListener("credentialsrequired", () => {
+          if (active && client.current === viewer && !fatal) {
+            viewer.sendCredentials({ password: session.password });
+          }
+        });
+
+        viewer.addEventListener("securityfailure", () => {
+          if (!active || client.current !== viewer) {
+            return;
+          }
+
+          clearTimeout(handshake);
+          fatal = true;
+          setPhase("disconnected");
+          setError("The desktop rejected the connection. Reconnect to retry.");
+        });
       } catch (reason) {
-        if (active) {
-          setError(errorMessage(reason));
+        if (!active) {
+          return;
         }
+
+        setPhase("disconnected");
+        setError(errorMessage(reason));
+        schedule();
       }
     };
 
-    const connection = previousRelease
-      .then(() => {
-        if (active) {
-          return computerRpc("computer.desktop.acquire", scope);
-        }
-      })
-      .then(() => {
-        if (active) {
-          controller.current = id;
-          return load();
-        }
-      })
-      .catch((reason) => {
-        if (active) {
-          setError(errorMessage(reason));
-        }
-      });
+    void connect();
 
     return () => {
       active = false;
-      controller.current = null;
-      clearTimeout(schedule);
+      clearTimeout(retry);
+      clearTimeout(handshake);
+      client.current?.disconnect();
+      client.current = null;
+      target?.replaceChildren();
 
-      previousRelease = connection
+      released.current = released.current
         .then(() => computerRpc("computer.desktop.release", scope))
         .catch(() => undefined);
     };
   }, [attempt]);
 
-  const send = (input: Input) => {
-    const id = controller.current;
-    if (id && (queued.current < 64 || (input.type === "pointer" && input.phase === "up"))) {
-      queued.current++;
-
-      pending.current = pending.current
-        .then(async () => {
-          try {
-            if (controller.current === id) {
-              await computerRpc("computer.desktop.input", { controller_id: id, input });
-            }
-          } finally {
-            queued.current--;
-            if (input.type === "pointer" && input.phase === "move") {
-              moving.current = false;
-            }
-          }
-        })
-        .catch((reason) => {
-          if (controller.current === id) {
-            setError(errorMessage(reason));
-          }
-        });
-
-      return true;
-    }
-
-    return false;
-  };
-
-  const sendText = (text: string) => {
-    const input = DesktopInputSchema.safeParse({ type: "text", text });
-    if (input.success) {
-      send(input.data);
-    }
-  };
-
-  const keyboard = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    event.stopPropagation();
+  const leave = (event: KeyboardEvent<HTMLDivElement>) => {
     if (
       event.key === "F6" &&
       !event.ctrlKey &&
@@ -139,170 +179,84 @@ export const ComputerDesktop = () => {
       !event.shiftKey
     ) {
       event.preventDefault();
-      enterControl.current?.focus();
-      return;
-    }
-
-    if (
-      composing.current ||
-      event.nativeEvent.isComposing ||
-      event.key === "Dead" ||
-      event.key === "Process"
-    ) {
-      return;
-    }
-
-    const shortcut =
-      !event.getModifierState("AltGraph") && (event.ctrlKey || event.metaKey || event.altKey);
-
-    const key =
-      (event.key !== " " || shortcut ? keyNames[event.key] : undefined) ||
-      (/^F(?:[1-9]|1[0-2])$/.test(event.key) && event.key) ||
-      (shortcut && /^[a-zA-Z0-9]$/.test(event.key) && event.key.toLowerCase());
-
-    if (key) {
-      event.preventDefault();
-
-      const modified = [
-        event.ctrlKey || event.metaKey ? "ctrl" : "",
-        event.altKey ? "alt" : "",
-        event.shiftKey ? "shift" : "",
-        key,
-      ];
-
-      send({ type: "key", keys: modified.filter(Boolean).join("+") });
+      event.stopPropagation();
+      client.current?.blur();
+      focusButton.current?.focus();
     }
   };
 
-  const pointer = (
-    event: { currentTarget: HTMLElement; clientX: number; clientY: number },
-    phase: "down" | "up" | "click" | "move",
-    button: number,
-  ) => {
-    const area = event.currentTarget.getBoundingClientRect();
-
-    const x = Math.max(
-      0,
-      Math.min(
-        DesktopSize.width - 1,
-        Math.floor(((event.clientX - area.left) * DesktopSize.width) / area.width),
-      ),
-    );
-
-    const y = Math.max(
-      0,
-      Math.min(
-        DesktopSize.height - 1,
-        Math.floor(((event.clientY - area.top) * DesktopSize.height) / area.height),
-      ),
-    );
-
-    return send({ type: "pointer", phase, x, y, button });
+  const reconnect = () => {
+    setError("");
+    setPhase("connecting");
+    setAttempt((value) => value + 1);
   };
-
-  const release = (event: PointerEvent<HTMLDivElement>) =>
-    pointer(event, "up", [1, 2, 3][event.button] || 1);
 
   return (
-    <div className="flex flex-col gap-3">
-      {error ? (
-        <div className="rounded-xl border border-border-default p-4">
-          <p role="alert" className="mb-3 text-sm">
-            {error}
-          </p>
-          <Button
-            variant="secondary"
-            onClick={() => {
-              setError("");
-              setFrame("");
-              setAttempt((value) => value + 1);
-            }}
-          >
-            <RotateCw size={14} /> Reconnect desktop
-          </Button>
-        </div>
-      ) : frame ? (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              ref={enterControl}
-              variant="secondary"
-              aria-describedby={controlHint}
-              onClick={() => textInput.current?.focus()}
-            >
-              Control desktop
-            </Button>
-            <p id={controlHint} className="text-xs text-ink-muted">
-              Press F6 to return to Vibestar.
-            </p>
-          </div>
-          <div
-            className="relative overflow-hidden rounded-xl ring-1 ring-border-default focus-within:ring-2 focus-within:ring-current bg-black cursor-crosshair select-none"
-            onContextMenu={(event) => event.preventDefault()}
-            onPointerDown={(event) => {
-              event.preventDefault();
-              textInput.current?.focus();
-              event.currentTarget.setPointerCapture(event.pointerId);
-              pointer(event, "down", [1, 2, 3][event.button] || 1);
-            }}
-            onPointerUp={release}
-            onPointerCancel={release}
-            onPointerMove={(event) => {
-              if (event.buttons && !moving.current) {
-                moving.current = pointer(event, "move", 1);
-              }
-            }}
-            onWheel={(event) => {
-              if (event.deltaY) {
-                pointer(event, "click", event.deltaY < 0 ? 4 : 5);
-              }
-            }}
-          >
-            <img
-              draggable={false}
-              className="block w-full"
-              src={`data:image/jpeg;base64,${frame}`}
-              alt="Live Shared Computer desktop"
-            />
-            <textarea
-              ref={textInput}
-              className="pointer-events-none absolute left-0 top-0 size-px opacity-0"
-              aria-label="Shared Computer keyboard input"
-              aria-describedby={controlHint}
-              tabIndex={-1}
-              autoComplete="off"
-              spellCheck={false}
-              onKeyDown={keyboard}
-              onCompositionStart={() => {
-                composing.current = true;
-              }}
-              onCompositionEnd={(event) => {
-                if (composing.current) {
-                  composing.current = false;
-                  sendText(event.data);
-                  event.currentTarget.value = "";
-                }
-              }}
-              onInput={(event) => {
-                const input = event.nativeEvent as InputEvent;
-                if (!composing.current && !input.isComposing) {
-                  sendText(event.currentTarget.value);
-                  event.currentTarget.value = "";
-                }
-              }}
-              onBlur={(event) => {
-                composing.current = false;
-                event.currentTarget.value = "";
-              }}
-            />
-          </div>
-        </>
-      ) : (
+    <div
+      className={
+        expanded
+          ? "fixed inset-0 z-50 flex flex-col gap-2 bg-background p-3 outline-none"
+          : "flex flex-col gap-3 outline-none"
+      }
+    >
+      <div
+        className={
+          expanded
+            ? "relative min-h-0 flex-1 overflow-hidden rounded-xl bg-black"
+            : "relative aspect-[8/5] overflow-hidden rounded-xl bg-black"
+        }
+        onContextMenu={(event) => event.preventDefault()}
+      >
         <div
-          className="grid aspect-[25/16] place-content-center justify-items-center gap-2 rounded-xl border border-border-default bg-surface-hover text-ink-muted"
-          role="status"
-        >
-          <Monitor size={22} /> Connecting desktop…
+          ref={host}
+          className="absolute inset-0"
+          aria-label="Live Shared Computer desktop"
+          role="application"
+          onKeyDownCapture={leave}
+        />
+        {phase !== "connected" ? (
+          <div className="absolute inset-0 grid place-content-center justify-items-center gap-2 bg-black/70 p-4 text-center text-ink-secondary">
+            {phase === "connecting" ? (
+              <>
+                <Monitor size={22} />
+                <p role="status">Connecting desktop…</p>
+              </>
+            ) : (
+              <>
+                <p role="alert">{error || "The desktop stream closed."}</p>
+                <Button variant="secondary" onClick={reconnect}>
+                  <RotateCw size={14} /> Reconnect desktop
+                </Button>
+              </>
+            )}
+          </div>
+        ) : null}
+        {expandable && (
+          <Button
+            size="icon"
+            variant="ghost"
+            className="absolute right-2 bottom-2 bg-black/60 text-white hover:bg-black/80"
+            aria-label={expanded ? "Exit expanded desktop" : "Expand desktop"}
+            title={expanded ? "Exit expanded desktop" : "Expand desktop"}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </Button>
+        )}
+      </div>
+      {phase === "connected" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            ref={focusButton}
+            size="sm"
+            aria-describedby={focusHintId}
+            onClick={() => client.current?.focus()}
+          >
+            Focus desktop
+          </Button>
+          <span id={focusHintId} className="text-xs text-ink-secondary">
+            Press F6 to return to Vibestar.
+          </span>
         </div>
       )}
     </div>

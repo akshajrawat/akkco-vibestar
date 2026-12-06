@@ -165,19 +165,26 @@ flowchart TD
 flowchart LR
     Startup["App Initial Load"] --> BootToast["Merged Initial Load Toast (WSL + Computer)"]
     Startup --> AutoStart["Auto-start Shared Computer"]
-    TopBar["Top Bar · Computer Icon"] --> Panel["Computer Panel · Labeled Status"]
+    TopBar["Top Bar · Computer Icon"] --> Panel["Computer Panel · Live setup checklist and current activity"]
     AutoStart --> Docker{"Docker reachable?"}
     Docker -->|No| StartDocker["Backend starts Docker in the background and waits for the engine"]
     StartDocker -->|Ready| Image
     StartDocker -->|Failed| Unavailable
     Docker -->|Yes| Image{"Current version under the reusable image tag?"}
-    Image -->|No| Build["Building the Shared Computer image · Progress in panel and toast"]
+    Image -->|No| Build["Build desktop image · Linux base, desktop packages, image export"]
     Build --> Cleanup["Remove superseded unused Shared Computer images"]
     Image -->|Yes| Cleanup
     Cleanup --> Verify{"Healthy guest boot and shared write probe?"}
-    Verify -->|Yes| Desktop["Linux desktop · Chromium, Terminal, Files"]
-    Desktop --> Control["Control desktop · F6 returns focus to Vibestar"]
-    Control -->|Tab, shortcuts, or committed text| Desktop
+    Verify -->|Yes| Desktop["XFCE desktop · Panel, Terminal, Files, Chromium on demand"]
+    Desktop --> Reachable{"Viewer can reach the stream?"}
+    Reachable -->|No| ViewerError["Viewer reports connection failure · Windows checks WSL loopback forwarding"]
+    Reachable -->|Yes| View["noVNC live desktop in the Computer panel · Shared control, F6 returns focus"]
+    View -->|Mouse and keyboard alongside Vibers| Desktop
+    View --> Locks["Caps Lock and Num Lock follow the viewer keyboard"]
+    View -->|Close viewer| Disconnect["Viewer connection closes · Viber runs and queue continue"]
+    View -->|Unexpected disconnect| Reconnect["Retry the desktop stream · viewer authentication failure requires manual retry"]
+    Agents["Vibers · CDP, xdotool, scrot and guest commands"] --> Desktop
+    Agents -->|First browser open| Chromium["Start Chromium if needed · URL opens through browser policy"]
     Verify -->|No| Unavailable["Unavailable · startup error"]
     Panel --> Desktop
     Panel --> Pending{"Reset incomplete?"}
@@ -277,7 +284,7 @@ flowchart LR
     Approval -->|Schedule revision approved| Runtime
     Run --> Verified["Verify the exact saved target"]
     Verified -->|Result or meaningful change| Chat
-    Run -->|Sign-in needed| Takeover["Chat card · Take control and sign in on Shared Computer"]
+    Run -->|Sign-in needed| Takeover["Chat sign-in card · opens the site in Shared Computer"]
     Takeover -->|Current schedule and browser approval| Destination["Reopen the initiating page with the displayed destination"]
     Takeover -->|Schedule or approval changed| Stale["Request fresh sign-in"]
     Destination -->|Destination changed| Stale
@@ -308,13 +315,17 @@ flowchart LR
     Create --> Removal["Removed member · membership saved first · workspace cleanup retried"]
     Context --> Runner
     Runner <--> Threads[("Provider threads per team and Viber")]
+    Runner <--> Computer["Shared Computer · one turn at a time · browser starts on demand"]
+    Runner --> Tools["Team transcript · built-in skills · scheduling tools"]
+    Tools --> TeamSchedules["Team schedules · browser approval in the member panel · updates in team chat"]
+    Runner -->|Site requires sign-in| SignIn["Team chat sign-in card · user signs in on the site and resumes the reply"]
     Runner --> Response["Streamed response · reply to triggering message"]
     Response -- "recovered after restart" --> Interrupted["Assigned replies shown as interrupted · not started"]
     Response --> History
     Runner --> Activity["Header activity and member status"]
     Team --> Panel["Member panel · resizable · member opens Shared Computer"]
-    Panel --> Models["Model picker per member · used from the next reply"]
-    Panel --> Schedules["Schedules dropdown · every member's schedules with owner"]
+    Panel --> Models["Model per member · follows that Viber's own chat until picked here for this team"]
+    Panel --> Schedules["Schedules dropdown · team schedules with owner"]
     Team --> Colors["Sender names and mentions in avatar colors · face added when colors match"]
 ```
 

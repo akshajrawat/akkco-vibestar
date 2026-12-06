@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ClaudeProvider } from "../../apps/core/execution/providers/claude";
 import { Rpc } from "../../apps/core/rpc";
@@ -413,6 +413,39 @@ it("returns running message activity and streamed events before completion", asy
   await expect.poll(() => provider.aborted).toBe(true);
 });
 
+it("accepts a new Team prompt after Stop without undoing partial workspace changes", async () => {
+  provider.mode = "wait";
+  const team = await saveTeam(rpc);
+  const first = "@Implementer start editing.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: first,
+    mentions: [mention(first, "Implementer", implementer)],
+  });
+
+  const running = await waitForTeam(rpc, team.id, (detail) =>
+    responses(detail).some((message) => message.activity !== null),
+  );
+
+  const interrupted = responses(running)[0];
+  const partial = join(provider.requests[0].cwd, "partial.txt");
+  await writeFile(partial, "Unfinished change");
+  await rpc.call("viber.team.cancel", { team_id: team.id, message_id: interrupted.id });
+
+  provider.mode = "success";
+  const second = "@Implementer switch to a different task.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: second,
+    mentions: [mention(second, "Implementer", implementer)],
+  });
+
+  const done = await waitForResponses(rpc, team.id, 2);
+  expect(responses(done).at(-1)?.status).toBe("completed");
+  expect(provider.requests.at(-1)?.prompt).toContain(second);
+  expect(await readFile(partial, "utf8")).toBe("Unfinished change");
+});
+
 it("keeps team messages and the durable provider thread across an engine restart", async () => {
   const team = await saveTeam(rpc, { name: "Restart Team" });
   const content = "RESTART_ONE_SENTINEL @Implementer remember this.";
@@ -488,6 +521,354 @@ it("retries with full team context after a provider rejects a team turn", async 
   const settled = await teamDetail(rpc, team.id);
   expect(responses(settled).at(-1)).toMatchObject({ status: "completed", error: null });
 });
+
+it("names the provider and model that hit a usage limit and lets the next turn start", async () => {
+  const team = await saveTeam(rpc, { name: "Limit Team" });
+  provider.mode = "limit";
+  const limited = "LIMIT_SENTINEL @Implementer start.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: limited,
+    mentions: [mention(limited, "Implementer", implementer)],
+  });
+
+  const failed = await waitForTeam(
+    rpc,
+    team.id,
+    (detail) => responses(detail).length === 1 && responses(detail)[0].status === "failed",
+  );
+
+  const error = responses(failed)[0].error ?? "";
+
+  expect(error.split("\n")[0]).toBe(
+    "AdeError: " +
+      "Codex usage limit reached for next-model. Choose another provider or model, or wait until Codex usage resets.",
+  );
+
+  expect(error).toContain("You've hit your usage limit. Try again at 4:09 PM.");
+  expect(error).not.toContain("codexErrorInfo");
+
+  provider.mode = "success";
+  const next = "NEXT_SENTINEL @Implementer try again.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: next,
+    mentions: [mention(next, "Implementer", implementer)],
+  });
+
+  await waitForResponses(rpc, team.id, 2);
+
+  expect(responses(await teamDetail(rpc, team.id)).at(-1)).toMatchObject({
+    status: "completed",
+    error: null,
+  });
+});
+
+it("answers with the model of each member's own chat until the team picks one", async () => {
+  const team = await saveTeam(rpc, { name: "Model Team" });
+
+  const model = async () =>
+    (await teamDetail(rpc, team.id)).team.participants.find(
+      ({ profile_id }) => profile_id === implementer,
+    )?.model;
+
+  expect(await model()).toEqual({ selection, follows_chat: true });
+
+  const chat = (await rpc.call("viber.session.create", {
+    request_id: randomUUID(),
+    profile_id: implementer,
+    selection: { provider: "codex", model: "gpt-6.1-sol", effort: "low" },
+  })) as { id: string };
+
+  expect(await model()).toEqual({
+    selection: { provider: "codex", model: "gpt-6.1-sol", effort: "low" },
+    follows_chat: true,
+  });
+
+  await rpc.call("viber.session.select", {
+    session_id: chat.id,
+    profile_id: implementer,
+    selection: { provider: "codex", model: "next-model", effort: "low" },
+  });
+
+  const first = "FOLLOW_SENTINEL @Implementer go.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: first,
+    mentions: [mention(first, "Implementer", implementer)],
+  });
+
+  await waitForResponses(rpc, team.id, 1);
+  expect(provider.requests.at(-1)?.config).toMatchObject({ model: "next-model", effort: "low" });
+
+  await rpc.call("viber.team.model", {
+    team_id: team.id,
+    profile_id: implementer,
+    selection: { provider: "codex", model: "gpt-6.1-sol", effort: "xhigh" },
+  });
+
+  // Once the team picks a model, changes in the Viber's own chat no longer apply here.
+  await rpc.call("viber.session.select", {
+    session_id: chat.id,
+    profile_id: implementer,
+    selection: { provider: "codex", model: "next-model", effort: "high" },
+  });
+
+  expect(await model()).toEqual({
+    selection: { provider: "codex", model: "gpt-6.1-sol", effort: "xhigh" },
+    follows_chat: false,
+  });
+
+  const second = "PINNED_SENTINEL @Implementer again.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content: second,
+    mentions: [mention(second, "Implementer", implementer)],
+  });
+
+  await waitForResponses(rpc, team.id, 2);
+  expect(provider.requests.at(-1)?.config).toMatchObject({ model: "gpt-6.1-sol", effort: "xhigh" });
+
+  const profile = engine.vibers.profile(implementer);
+  expect(profile.execution).toMatchObject(selection);
+});
+
+it("lets team members resume a repository lookup after sign-in", async () => {
+  const team = await saveTeam(rpc, { name: "Computer Team" });
+  const files = join(engine.root, "shared-computer", "files");
+  await mkdir(files, { recursive: true });
+
+  const ask = async (content: string, count: number) => {
+    await sendTeamMessage(rpc, team.id, {
+      content,
+      mentions: [mention(content, "Implementer", implementer)],
+    });
+
+    await waitForResponses(rpc, team.id, count);
+    return provider.requests.at(-1)!;
+  };
+
+  engine.db.saveSettings({ ...engine.db.settings(), allow_viber_communication: false });
+  const isolated = await ask("@Implementer look it up.", 1);
+  expect(isolated.sharedComputer).toBe(false);
+  expect(isolated.nativeToolNames).toContain("read_skill");
+  expect(isolated.nativeToolNames).not.toContain("computer_browser");
+
+  engine.db.saveSettings({ ...engine.db.settings(), allow_viber_communication: true });
+  const available = vi.spyOn(engine.computers, "available").mockReturnValue(false);
+
+  const turn = vi
+    .spyOn(engine.computers, "withTurn")
+    .mockImplementation(async (_readOnly, _signal, run) => run({ files }));
+
+  const url = "https://github.com/example/akkco-vibestar/issues";
+
+  const browser = vi
+    .spyOn(engine.computers, "runBrowser")
+    .mockImplementation(async ([action], _signal, insideTurn) => {
+      if (action === "activate" || action === "close") {
+        return "";
+      }
+
+      const login = insideTurn && action === "open";
+      return JSON.stringify({
+        id: "abcd",
+        url: login ? "https://github.com/login" : url,
+        title: login ? "" : "Issues · example/akkco-vibestar",
+        text: login ? "" : "Fix desktop reconnect",
+        authentication_required: login,
+        verified: !login,
+        links: [],
+      });
+    });
+
+  const invocation = provider.invocation;
+
+  vi.spyOn(provider, "invocation").mockImplementation((request) => {
+    const original = invocation(request);
+    if (!request.nativeToolNames?.includes("computer_browser")) {
+      return original;
+    }
+
+    return {
+      ...original,
+      args: [
+        "-e",
+        `
+        const http = require("node:http");
+        const call = (name, args) => new Promise((resolve, reject) => {
+          const request = http.request({
+            socketPath: ${JSON.stringify(request.nativeTools?.args[1])}, method: "POST",
+          }, (response) => {
+            let body = "";
+            response.on("data", (chunk) => { body += chunk; });
+            response.on("end", () => resolve(JSON.parse(body)));
+          });
+          request.on("error", reject);
+          request.end(JSON.stringify({ name, arguments: args }));
+        });
+        (async () => {
+          let page = await call("computer_browser", { action: "open", url: ${JSON.stringify(url)} });
+          if (!page.ok) { throw new Error(JSON.stringify(page)); }
+          const log = (frame) => console.log(JSON.stringify(frame));
+          log({ type: "thread.started", thread_id: ${JSON.stringify(request.conversation?.threadId ?? request.runId)} });
+          if (page.result.authentication_required) {
+            const action = await call("request_user_action", { action: "authenticate" });
+            if (action.result?.status !== "user_resumed") { throw new Error(JSON.stringify(action)); }
+            page = await call("computer_browser", { action: "inspect" });
+          }
+          log({ type: "item.completed", item: {
+            type: "agent_message", text: page.result.text,
+          } });
+          log({ type: "turn.completed" });
+        })().catch((error) => { console.error(error); process.exitCode = 1; });
+        `,
+      ],
+    };
+  });
+
+  const lookup = "@Implementer check the GitHub issues for vibestar.";
+
+  const stopped = await ask(lookup, 2);
+  expect(stopped.sharedComputer).toBe(false);
+  expect(stopped.nativeToolNames).not.toContain("computer_browser");
+  expect(stopped.systemInstructions).toContain("Shared Computer browser access is unavailable");
+  expect(turn).not.toHaveBeenCalled();
+  expect(browser).not.toHaveBeenCalled();
+  expect((await teamDetail(rpc, team.id)).user_actions).toBeUndefined();
+
+  available.mockReturnValue(true);
+
+  await sendTeamMessage(rpc, team.id, {
+    content: lookup,
+    mentions: [mention(lookup, "Implementer", implementer)],
+  });
+
+  const waiting = await waitForTeam(rpc, team.id, (detail) => Boolean(detail.user_actions?.length));
+  const [signIn] = waiting.user_actions!;
+  expect(signIn.hostname).toBe("github.com");
+  expect(responses(waiting).at(-1)?.status).toBe("running");
+
+  const otherTeam = await saveTeam(rpc, { name: "Other Team" });
+  expect((await teamDetail(rpc, otherTeam.id)).user_actions).toBeUndefined();
+
+  await expect(
+    rpc.call("viber.team.userAction.takeControl", { team_id: otherTeam.id, action_id: signIn.id }),
+  ).rejects.toThrow("no longer pending");
+
+  const scope = { team_id: team.id, action_id: signIn.id };
+  await rpc.call("viber.team.userAction.takeControl", scope);
+
+  expect(browser).toHaveBeenCalledWith(
+    ["activate", "abcd", url, "https://github.com"],
+    expect.any(AbortSignal),
+    true,
+    expect.any(Function),
+  );
+
+  // Keep the provider's tool call pending while the user opens and checks the sign-in card.
+  expect((await teamDetail(rpc, team.id)).user_actions?.map(({ id }) => id)).toEqual([signIn.id]);
+  expect(provider.requests).toHaveLength(3);
+  expect(browser.mock.calls.some(([args]) => args[0] === "inspect")).toBe(false);
+
+  await rpc.call("viber.team.userAction.resolve", { ...scope, dismiss: false });
+  const completed = await waitForResponses(rpc, team.id, 3);
+  expect(completed.user_actions).toBeUndefined();
+  expect(provider.requests).toHaveLength(3);
+
+  const running = provider.requests.at(-1)!;
+  expect(turn).toHaveBeenCalledOnce();
+  expect(running.sharedComputer).toBe(true);
+  expect(running.prompt).toContain("Shared Computer is enabled for this turn");
+  expect(running.systemInstructions).toContain("call request_user_action");
+
+  expect(browser).toHaveBeenCalledWith(
+    ["open", "", url],
+    expect.any(AbortSignal),
+    true,
+    expect.any(Function),
+  );
+
+  expect(browser).toHaveBeenCalledWith(
+    ["close", "abcd", ""],
+    expect.any(AbortSignal),
+    true,
+    expect.any(Function),
+  );
+
+  expect(responses(completed).at(-1)).toMatchObject({
+    status: "completed",
+    error: null,
+    content: "Fix desktop reconnect",
+  });
+});
+
+it.each(["permission revoked", "computer stopped", "computer still ready"] as const)(
+  "selects Shared Computer at Team reply admission when %s",
+  async (condition) => {
+    engine.db.saveSettings({
+      ...engine.db.settings(),
+      concurrency: 1,
+      allow_viber_communication: true,
+    });
+
+    const available = vi.spyOn(engine.computers, "available").mockReturnValue(false);
+    const files = join(engine.root, "shared-computer", "files");
+    await mkdir(files, { recursive: true });
+
+    const turn = vi
+      .spyOn(engine.computers, "withTurn")
+      .mockImplementation(async (_readOnly, _signal, run) => run({ files }));
+
+    const browser = vi.spyOn(engine.computers, "runBrowser");
+    const team = await saveTeam(rpc);
+    const first = "@Implementer hold the execution slot.";
+    provider.mode = "wait";
+
+    await sendTeamMessage(rpc, team.id, {
+      content: first,
+      mentions: [mention(first, "Implementer", implementer)],
+    });
+
+    const running = await waitForTeam(rpc, team.id, (detail) =>
+      responses(detail).some((message) => message.activity !== null),
+    );
+
+    available.mockReturnValue(true);
+
+    const second = "@Reviewer explain this.";
+
+    const queued = await sendTeamMessage(rpc, team.id, {
+      content: second,
+      mentions: [mention(second, "Reviewer", reviewer)],
+    });
+
+    expect(responses(queued).at(-1)?.status).toBe("queued");
+
+    if (condition === "permission revoked") {
+      await rpc.call("settings.save", {
+        ...engine.db.displaySettings(),
+        allow_viber_communication: false,
+      });
+    } else if (condition === "computer stopped") {
+      available.mockReturnValue(false);
+    }
+
+    provider.mode = "success";
+
+    await rpc.call("viber.team.cancel", {
+      team_id: team.id,
+      message_id: responses(running)[0].id,
+    });
+
+    const done = await waitForResponses(rpc, team.id, 2);
+    expect(responses(done).at(-1)?.status).toBe("completed");
+    const connected = condition === "computer still ready";
+    expect(provider.requests.at(-1)?.sharedComputer).toBe(connected);
+    expect(turn).toHaveBeenCalledTimes(connected ? 1 : 0);
+    expect(browser).not.toHaveBeenCalled();
+  },
+);
 
 it("rejects malformed, overlapping and out-of-range structured mentions", async () => {
   const team = await saveTeam(rpc, { name: "Validation Team" });
@@ -860,22 +1241,36 @@ it("delivers history that did not fit the prompt on a later turn, including afte
   expect(provider.requests.at(-1)!.prompt).not.toContain("BACKLOG_");
 });
 
-it("does not require write recovery for a member re-added with a new workspace", async () => {
+it("starts a member's next turn after a failed write turn without asking for confirmation", async () => {
   const team = await saveTeam(rpc);
   provider.mode = "fail";
-  await sendTeamMessage(rpc, team.id, mentionReviewer("@Reviewer fail."));
-  await waitForResponses(rpc, team.id, 1);
+  const failing = "FAIL_SENTINEL @Implementer change files.";
 
-  engine.db.run(
-    "UPDATE utility_runs SET execution=json_set(execution,'$.configuration.access','workspace-write')",
+  await sendTeamMessage(rpc, team.id, {
+    content: failing,
+    mentions: [mention(failing, "Implementer", implementer)],
+  });
+
+  await waitForTeam(
+    rpc,
+    team.id,
+    (detail) => responses(detail).length === 1 && responses(detail)[0].status === "failed",
   );
 
-  expect(engine.teams.store.uncertainWrite(team.id, reviewer)).toBeDefined();
+  provider.mode = "success";
+  const next = "NEXT_SENTINEL @Implementer keep going.";
 
-  await saveTeam(rpc, { id: team.id, participant_ids: [implementer, planner] });
-  await saveTeam(rpc, { id: team.id, participant_ids: [implementer, reviewer] });
+  await sendTeamMessage(rpc, team.id, {
+    content: next,
+    mentions: [mention(next, "Implementer", implementer)],
+  });
 
-  expect(engine.teams.store.uncertainWrite(team.id, reviewer)).toBeUndefined();
+  await waitForResponses(rpc, team.id, 2);
+
+  expect(responses(await teamDetail(rpc, team.id)).at(-1)).toMatchObject({
+    status: "completed",
+    error: null,
+  });
 });
 
 it("bounds the routine message feed and loads earlier messages on request", async () => {

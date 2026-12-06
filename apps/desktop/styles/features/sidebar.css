@@ -145,25 +145,17 @@
   @apply justify-center flex-[0_0_58px] px-0;
 }
 
-.sidebar-collapsed .sidebar-dock button {
-  @apply size-10 bg-surface-selected shadow-md shadow-black/40;
-}
-
 .sidebar-dock-item {
   @apply relative;
 }
 
+/* Settings and Refresh share one flat circular style. */
 .sidebar-dock button {
-  @apply grid place-items-center size-9 p-0 border-0 rounded-control text-ink-secondary bg-transparent;
+  @apply relative grid place-items-center size-8 shrink-0 p-0 border-0 rounded-full text-ink-secondary bg-surface-input;
 }
 
-.sidebar-dock button:hover,
-.sidebar-dock button:focus-visible {
+.sidebar-dock button:is(:hover, :focus-visible):not(:disabled) {
   @apply text-foreground bg-neutral-800;
-}
-
-.sidebar-collapsed .sidebar-dock button:is(:hover, :focus-visible) {
-  @apply bg-neutral-700;
 }
 
 .sidebar-dock button:is(:hover, :focus-visible) + .sidebar-dock-label {
@@ -187,15 +179,11 @@
 }
 
 .sidebar-dock button.sidebar-refresh {
-  @apply relative ml-auto shrink-0 size-8 rounded-full bg-surface-input;
+  @apply ml-auto;
 }
 
 .sidebar-collapsed .sidebar-dock button.sidebar-refresh {
-  @apply ml-0 shadow-none;
-}
-
-.sidebar-dock button.sidebar-refresh:is(:hover, :focus-visible):not(:disabled) {
-  @apply bg-neutral-800;
+  @apply ml-0;
 }
 
 .sidebar-refresh-dot {

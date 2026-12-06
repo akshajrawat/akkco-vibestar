@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+import { ConversationSelectionSchema } from "../vibers/contracts";
+import type { UserAction } from "../computers/contracts";
+
 const identity = z.string().uuid();
 
 export const teamLogoMimeTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -80,6 +83,15 @@ export const TeamSendSchema = TeamScopeSchema.extend({
 
 export const TeamMessageScopeSchema = TeamScopeSchema.extend({ message_id: identity });
 
+export const TeamUserActionSchema = TeamScopeSchema.extend({ action_id: identity });
+
+export const TeamMemberModelSchema = TeamScopeSchema.extend({
+  profile_id: identity,
+  selection: ConversationSelectionSchema,
+}).strict();
+
+export type TeamMemberSelection = z.output<typeof ConversationSelectionSchema>;
+
 export type TeamMention = z.output<typeof TeamMentionSchema>;
 export type TeamInput = z.output<typeof TeamSendSchema>;
 export type TeamSaveInput = z.output<typeof TeamSaveSchema>;
@@ -94,7 +106,12 @@ export interface TeamSummary {
   chief_id: string | null;
   created_at: string;
   updated_at: string;
-  participants: { profile_id: string; name: string }[];
+  participants: {
+    profile_id: string;
+    name: string;
+    /** The model the member answers with: its own latest chat's, until the team picks one. */
+    model?: { selection: TeamMemberSelection; follows_chat: boolean };
+  }[];
   latest_message: { content: string; created_at: string; profile_id: string | null } | null;
 }
 
@@ -144,6 +161,7 @@ export interface TeamDetail {
   team: TeamSummary;
   messages: TeamMessage[];
   has_more: boolean;
+  user_actions?: UserAction[];
 }
 
 export interface TeamDiagnostics {

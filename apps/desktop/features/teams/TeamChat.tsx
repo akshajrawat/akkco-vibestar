@@ -27,6 +27,7 @@ import { ChatSurface } from "../chat/ChatSurface";
 import { Composer, composerContent, composerMentions } from "../chat/Composer";
 import { RunError } from "../chat/RunError";
 import { ComputerPanel } from "../computer/ComputerPanel";
+import { ComputerSignIn } from "../computer/ComputerSignIn";
 import { ViberProfileAvatar } from "../vibers/ViberAvatar";
 import { TeamMembersPanel } from "./TeamMembersPanel";
 import type { ProviderPreferences } from "../../../core/domain";
@@ -70,6 +71,7 @@ export const TeamChat = ({
   computerSupported = false,
   computerStatus,
   computerReset,
+  closeComputerPanel,
   providerPreferences,
 }: {
   team: TeamSummary;
@@ -81,6 +83,7 @@ export const TeamChat = ({
   computerSupported?: boolean;
   computerStatus?: ComputerStatus;
   computerReset?: () => Promise<void>;
+  closeComputerPanel?: () => void;
   providerPreferences?: ProviderPreferences;
 }) => {
   const id = `team:${team.id}`;
@@ -128,9 +131,11 @@ export const TeamChat = ({
         time - previousTime <= groupWindow,
       );
 
+      // A reply to the message directly above needs no quote to show what it answers.
+      const adjacentReply = Boolean(previous && message.reply_to_id === previous.id);
       previous = message;
 
-      return { message, grouped };
+      return { message, grouped, adjacentReply };
     });
   }, [detail?.messages]);
 
@@ -334,7 +339,15 @@ export const TeamChat = ({
   const profileFor = (profileId: string | null) =>
     profileId ? profiles.find((profile) => profile.id === profileId) : undefined;
 
-  const renderMessage = ({ message, grouped }: { message: TeamMessage; grouped: boolean }) => {
+  const renderMessage = ({
+    message,
+    grouped,
+    adjacentReply,
+  }: {
+    message: TeamMessage;
+    grouped: boolean;
+    adjacentReply: boolean;
+  }) => {
     const profile = profileFor(message.profile_id);
     const reply = message.reply_to_id ? messagesById.get(message.reply_to_id) : undefined;
     const { body, attachments } = splitTeamAttachments(message.content);
@@ -351,7 +364,7 @@ export const TeamChat = ({
         data-state={message.status}
         aria-label={`${message.sender_name} message`}
       >
-        {message.reply_to_id && (
+        {message.reply_to_id && !adjacentReply && (
           <button
             type="button"
             className="team-reply-preview"
@@ -401,24 +414,24 @@ export const TeamChat = ({
                 text={marked}
                 MentionLink={message.mentions.length > 0 ? MentionLink : undefined}
               />
-            ) : message.status === "running" ? (
-              <span
-                className="working-shimmer inline-block text-ink-secondary animate-[working-shine_2s_linear_infinite] [@media(prefers-reduced-motion:reduce)]:animate-[none]"
-                role="status"
-              >
-                {message.activity === "working"
-                  ? "Working…"
-                  : message.activity === "typing"
-                    ? "Typing…"
-                    : "Starting…"}
-              </span>
-            ) : message.status === "queued" ? (
-              <span className="text-ink-muted" role="status">
-                Queued…
+            ) : active ? (
+              <span className="team-message-pending" role="status">
+                <span className="typing-dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+                {message.status === "queued"
+                  ? "Queued"
+                  : message.activity === "working"
+                    ? "Working"
+                    : message.activity === "typing"
+                      ? "Typing"
+                      : "Starting"}
               </span>
             ) : message.status === "cancelled" ? (
               <span className="text-ink-muted">Cancelled</span>
-            ) : attachments.length > 0 ? null : (
+            ) : failed || attachments.length > 0 ? null : (
               <span className="text-ink-muted">No response</span>
             )}
           </div>
@@ -522,6 +535,21 @@ export const TeamChat = ({
                   {groups.map(renderMessage)}
                 </>
               )}
+              {detail?.user_actions?.map((action) => {
+                const scope = { team_id: team.id, action_id: action.id };
+                return (
+                  <ComputerSignIn
+                    key={action.id}
+                    action={action}
+                    closeComputerPanel={closeComputerPanel}
+                    activate={() => rpc("viber.team.userAction.takeControl", scope)}
+                    resolve={(dismiss) =>
+                      rpc("viber.team.userAction.resolve", { ...scope, dismiss })
+                    }
+                    refresh={() => void refresh()}
+                  />
+                );
+              })}
               {error && <RunError error={error} />}
               {actionError && <RunError error={actionError} />}
             </>
@@ -612,6 +640,7 @@ export const TeamChat = ({
                       status={computerStatus}
                       reset={computerReset}
                       profileId={openMember.profile_id}
+                      teamId={team.id}
                       revision={revision}
                     />
                   </div>

@@ -37,8 +37,22 @@ export async function readBrowserDocument(address: string, cookie: string) {
 
   const url = new URL(address);
   const signal = AbortSignal.timeout(6500);
-  const addresses = await lookup(url.hostname, { all: true });
+  const resolved = await lookup(url.hostname, { all: true });
   signal.throwIfAborted();
+
+  // Some DNS64 resolvers return a translated AAAA alongside its A record.
+  // Skip the duplicate and connect to the public IPv4 address directly.
+  const translated = new BlockList();
+  for (const { address, family } of resolved) {
+    if (family === 4 && !excluded.check(address)) {
+      translated.addAddress(`64:ff9b::${address}`, "ipv6");
+    }
+  }
+
+  const addresses = resolved.filter(
+    ({ address, family }) => family !== 6 || !translated.check(address, "ipv6"),
+  );
+
   if (
     !addresses.length ||
     addresses.some(({ address, family }) =>

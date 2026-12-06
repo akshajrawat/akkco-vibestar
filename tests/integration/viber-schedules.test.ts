@@ -24,6 +24,14 @@ import { TriggerInput } from "../../apps/core/tools/scheduling/inputs";
 import { scheduleEvidenceTools } from "../../apps/core/tools/scheduling/evidence";
 import { createTestProfiles, testProfileIds } from "../helpers/viber-fixtures";
 import { detectFixtureProvider } from "../helpers/fixtures";
+import {
+  mention,
+  responses,
+  saveTeam,
+  sendTeamMessage,
+  waitForResponses,
+  waitForTeam,
+} from "../helpers/teams";
 
 const profileId = testProfileIds.implementer;
 const selection = { provider: "codex", model: "next-model", effort: "high" } as const;
@@ -297,6 +305,153 @@ it("delivers reminders without AI and persists run history", async () => {
 
   expect(engine.schedules.info(profileId, "history", [schedule.id])).toMatchObject({
     runs: [{ status: "completed", result: expect.stringContaining("Send the demo") }],
+  });
+});
+
+it("creates, approves and resumes a team watch and posts its change in the team chat", async () => {
+  const team = await saveTeam(rpc);
+  const personal = create(reminder("Personal reminder"));
+  let signedIn = true;
+
+  const files = join(engine.root, "shared-computer", "files");
+  await mkdir(files, { recursive: true });
+  vi.spyOn(engine.computers, "available").mockReturnValue(true);
+
+  vi.spyOn(engine.computers, "withTurn").mockImplementation(async (_readOnly, _signal, run) =>
+    run({ files }),
+  );
+
+  vi.spyOn(engine.computers, "runBrowser").mockImplementation(async ([action]) =>
+    action === "close" || action === "activate"
+      ? ""
+      : JSON.stringify({
+          id: "abcd",
+          url: signedIn ? browserTarget : `${browserOrigin}/login`,
+          title: "",
+          text: signedIn ? "Verified content" : "",
+          authentication_required: !signedIn,
+          verified: signedIn,
+          links: [],
+        }),
+  );
+
+  provider.script = () => [
+    call("computer_browser", { action: "open", url: browserTarget }),
+    call("trigger", monitor("Watch the team target")),
+    call("read_conversation_history"),
+  ];
+
+  const content = "@Implementer watch the target.";
+
+  await sendTeamMessage(rpc, team.id, {
+    content,
+    mentions: [mention(content, "Implementer", profileId)],
+  });
+
+  await waitForTeam(rpc, team.id, (detail) =>
+    detail.messages.some(({ content }) => content.startsWith("**Schedule saved**")),
+  );
+
+  const setup = await waitForResponses(rpc, team.id, 1);
+  const reply = responses(setup).find(({ run_id }) => run_id)!;
+
+  expect(JSON.parse(reply.content)[2]).toMatchObject({
+    ok: true,
+    result: { items: [{ role: "user", status: "completed" }] },
+  });
+
+  const teamList = () =>
+    rpc.call("viber.schedule.list", { profile_id: profileId, team_id: team.id }) as Promise<
+      ViberSchedule[]
+    >;
+
+  const [schedule] = await teamList();
+
+  expect(schedule).toMatchObject({
+    name: "Watch the team target",
+    task: { browser_approval_required: true },
+  });
+
+  expect(await list()).toEqual([personal]);
+  expect(() => engine.schedules.remove(scope(), [schedule.id])).toThrow("does not belong");
+
+  await rpc.call("viber.schedule.approveBrowser", {
+    profile_id: profileId,
+    schedule_id: schedule.id,
+    revision: schedule.browser_approval_revision,
+  });
+
+  signedIn = false;
+
+  provider.script = () => [
+    call("computer_browser", { action: "open", url: browserTarget }),
+    signedIn
+      ? call("save_scheduled_result", observation("changed"))
+      : call("request_user_action", { action: "authenticate" }),
+  ];
+
+  due(schedule.id);
+
+  const waiting = await waitForTeam(rpc, team.id, (detail) => Boolean(detail.user_actions?.length));
+  const [action] = waiting.user_actions!;
+  expect(action.hostname).toBe("example.com");
+  expect(engine.viberSessions.detail(session.id, profileId).user_actions).toEqual([]);
+  const teamAction = { team_id: team.id, action_id: action.id };
+  await rpc.call("viber.team.userAction.takeControl", teamAction);
+
+  signedIn = true;
+  await rpc.call("viber.team.userAction.resolve", { ...teamAction, dismiss: false });
+
+  const delivered = await waitForTeam(rpc, team.id, (detail) =>
+    detail.messages.some(({ content }) => content === "The condition changed."),
+  );
+
+  expect(delivered.user_actions).toBeUndefined();
+  expect(messages().some(({ content }) => content === "The condition changed.")).toBe(false);
+
+  expect(provider.calls.at(-1)).toMatchObject({
+    access: "read-only",
+    background: true,
+    cwd: engine.teams.store.workspace(team.id, profileId).worktree_path,
+  });
+});
+
+it("runs a Team member's first schedule before their first chat reply", async () => {
+  const team = await saveTeam(rpc);
+  expect(engine.teams.store.workspace(team.id, profileId).worktree_path).toBe("");
+
+  const [schedule] = engine.schedules.trigger(
+    { ...scope(), teamId: team.id },
+    TriggerInput.parse({
+      ...reminder("First team check"),
+      task: "instruction",
+      instructions: "Report that the team workspace is ready.",
+    }),
+  ).schedules;
+
+  provider.script = () => [
+    call("save_scheduled_result", {
+      outcome: "observed",
+      summary: "The workspace is ready.",
+      observations: [],
+    }),
+  ];
+
+  due(schedule.id);
+
+  await waitForTeam(rpc, team.id, ({ messages }) =>
+    messages.some(({ content }) => content.includes("The workspace is ready.")),
+  );
+
+  const workspace = engine.teams.store.workspace(team.id, profileId);
+  expect(workspace.worktree_path).not.toBe("");
+  await expect(engine.git.assertOwnedTask(workspace)).resolves.toBe(workspace.worktree_path);
+  expect(provider.calls).toHaveLength(1);
+
+  expect(provider.calls[0]).toMatchObject({
+    access: "read-only",
+    background: true,
+    cwd: workspace.worktree_path,
   });
 });
 
