@@ -20,6 +20,7 @@ interface TaskView {
   draftContext: ContextAttachment[];
   draftMentions: TaskMention[];
   draftSkills: string[];
+  draftRepositoryId: string;
   messageRequest: { id: string; signature: string } | null;
   chatScroll: number;
   chatFollow: boolean;
@@ -99,6 +100,10 @@ const savedLayout = (id: string): Partial<TaskView> => {
             ),
           ]
         : [],
+      draftRepositoryId:
+        typeof saved.draftRepositoryId === "string" && saved.draftRepositoryId.length <= 100
+          ? saved.draftRepositoryId
+          : "",
       messageRequest:
         saved.messageRequest &&
         typeof saved.messageRequest === "object" &&
@@ -132,6 +137,7 @@ const state = (id: string): TaskView => {
       draftContext: [],
       draftMentions: [],
       draftSkills: [],
+      draftRepositoryId: "",
       messageRequest: null,
       chatScroll: 0,
       chatFollow: true,

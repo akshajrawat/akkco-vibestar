@@ -1295,7 +1295,6 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
   engine.db.run("DROP TRIGGER viber_messages_fts_insert");
   engine.db.run("DROP TRIGGER viber_messages_fts_update");
   engine.db.run("DROP TRIGGER viber_messages_fts_delete");
-  engine.db.run("DROP TRIGGER viber_messages_fts_private");
   engine.db.run("DROP TABLE viber_messages_fts");
   engine.db.run("ALTER TABLE viber_messages DROP COLUMN timeline_kind");
   engine.db.run("ALTER TABLE viber_schedules ADD COLUMN account TEXT");

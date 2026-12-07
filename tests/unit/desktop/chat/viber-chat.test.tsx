@@ -451,3 +451,72 @@ it("selects a connected repository on the first turn while leaving the default m
     selection: { provider, model, effort },
   });
 });
+
+it("restores the selected workspace with a retained new-chat draft after the Viber remounts", async () => {
+  const repository = {
+    id: crypto.randomUUID(),
+    owner: "acme",
+    name: "api",
+    upstream_url: "https://github.com/acme/api.git",
+    origin_url: null,
+    base_branch: "main",
+    path: "/tmp/api",
+    last_fetched: null,
+    created_at: "2026-01-01T00:00:00.000Z",
+    connected: true,
+    clone_status: "ready" as const,
+  };
+
+  const profile = { ...viberProfile, id: crypto.randomUUID() };
+  const other = { ...viberProfile, id: crypto.randomUUID(), name: "Other Viber" };
+  const sessionId = crypto.randomUUID();
+
+  rpc.mockImplementation(async (method: string) =>
+    method === "viber.session.list" ? [] : { id: sessionId },
+  );
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+
+  const view = render(
+    <ViberChat key={profile.id} profile={profile} repositories={[repository]} revision={0} />,
+  );
+
+  const message = await screen.findByRole("textbox", { name: `Message ${profile.name}` });
+  fireEvent.click(screen.getByRole("combobox", { name: "Chat workspace" }));
+  fireEvent.click(screen.getByRole("option", { name: "acme/api" }));
+  fireEvent.change(message, { target: { value: "Draft for the API repo" } });
+
+  view.rerender(
+    <ViberChat key={other.id} profile={other} repositories={[repository]} revision={0} />,
+  );
+
+  await screen.findByRole("textbox", { name: `Message ${other.name}` });
+
+  expect(screen.getByRole("combobox", { name: "Chat workspace" }).textContent).toBe(
+    "Private workspace",
+  );
+
+  view.rerender(<ViberChat key={profile.id} profile={profile} repositories={[]} revision={0} />);
+  await screen.findByRole("textbox", { name: `Message ${profile.name}` });
+
+  expect(screen.getByRole("combobox", { name: "Chat workspace" }).textContent).toBe(
+    "Repository unavailable",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  expect(screen.getByText(/This repository is unavailable/)).toBeTruthy();
+  expect(rpc.mock.calls.some(([method]) => method === "viber.session.create")).toBe(false);
+
+  view.rerender(
+    <ViberChat key={profile.id} profile={profile} repositories={[repository]} revision={0} />,
+  );
+
+  expect(screen.getByRole("combobox", { name: "Chat workspace" }).textContent).toBe("acme/api");
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Existing conversation view");
+
+  expect(rpc).toHaveBeenCalledWith(
+    "viber.session.create",
+    expect.objectContaining({ profile_id: profile.id, repository_id: repository.id }),
+  );
+});

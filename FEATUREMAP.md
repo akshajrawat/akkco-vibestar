@@ -142,18 +142,30 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Viber["Viber chat turn"] --> Save["save_memory · Suggest a lasting fact"]
-    Save --> Evidence["Validate evidence and scope"]
-    Evidence --> Deduplicate["Exact match · Local vectors · Provider comparison when needed"]
-    Deduplicate --> Reply["Explicit save · Reply with the outcome"]
-    Deduplicate --> Background["Automatic suggestion · Save after the reply"]
-    Deduplicate --> Memory["SQLite · Per-Viber and repository memory"]
+    Viber["Viber chat turn"] --> Inject["Memory document · Added to the Viber's own chat turns"]
     Viber --> Context["get_context · On demand"]
-    Context --> Memory
     Context --> History["SQLite FTS5 · Saved messages and Continue references"]
-    Deduplicate --> SaveStatus["Expandable save outcome or reason"]
-    Context --> LookupActivity["One expandable lookup group per reply"]
+    Context --> Trail["One quiet line per reply · Lookup count"]
+    Trail --> TrailDetails["Select for lookup details"]
     Viber --> MarkdownReply["Reply · Structured Markdown, code controls, scrollable tables"]
+```
+
+```mermaid
+flowchart LR
+    Schedule["Update memory · Manual only, every 12 hours, every day … every week"] --> Due{"Due since the last run?"}
+    Open["Vibestar opens"] --> Due
+    Due -->|No| Wait["Timer waits for the due time"]
+    Wait --> Due
+    Due -->|Yes| Cycle["Memory cycle"]
+    SyncButton["Sync memory · Bottom of the left sidebar"] --> Manual["Manual sync · Also consolidates every saved document"]
+    Manual --> Cycle
+    Cycle --> Used["Each Viber with new chat messages · One at a time"]
+    Used --> Model["Memory model · Automatic or chosen · Isolated read-only turn"]
+    Model --> Document["Viber memory document · SQLite"]
+    Model -->|All Vibers failed| Retry["Retry in one hour · Error dot on Sync memory"]
+    Popover["Context ring · Memory tab"] -->|Edit and save| Document
+    Document -->|Edited during a run| Keep["Your edit wins · Messages picked up next run"]
+    Document --> Inject["Added to the Viber's next chat turns"]
 ```
 
 ```mermaid
@@ -197,7 +209,7 @@ flowchart LR
     Pending -->|Yes| Retry["Retry Reset · confirm cleanup"]
     Settings["General → Viber Workspaces"] --> AllowTalk["Allow Vibers to talk with each other · On by default"]
     Settings --> Permission["Permission · Full permission by default"]
-    Settings --> Memory["Enable Memory · On by default"]
+    Settings --> MemorySettings["General → Memory · Enable memory, memory model, update interval"]
     AllowTalk --> Gate{"Sharing enabled?"}
     Gate -- "Off" --> Isolated["Private Viber Workspace Only"]
     Gate -- "On + Always ask" --> Prompt["Compact per-turn confirmation"]
@@ -228,10 +240,10 @@ flowchart LR
     Rail -->|Expand or Ctrl+B| Open
     Rail -->|Search| Focus["Restore sidebar width and focus search"] --> Open
     Rail -->|Select avatar| Chat["Viber chat"]
-    Open --> Refresh["Refresh icon · Bottom-right sidebar"]
-    Rail --> Refresh
-    Refresh -->|Docker or WSL disconnected| Retry["Red dot · Click to retry"]
-    Retry -->|Connected| Refresh
+    Open --> SyncMemory["Sync memory · Bottom-right sidebar · Hidden while memory is off"]
+    Rail --> SyncMemory
+    SyncMemory -->|Running| Spin["Spinning icon"]
+    SyncMemory -->|Last sync failed| Retry["Red dot · Click to retry"]
     Open -->|Select Viber| Chat
     Open -->|Settings| SettingsOverlay["Settings overlay"]
     Rail -->|Settings| SettingsOverlay

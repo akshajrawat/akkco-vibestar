@@ -2,6 +2,7 @@ import { historySearchSchema } from "./history-schema";
 import { isDeepStrictEqual } from "node:util";
 import {
   baselineSchema,
+  memoryDocumentsSchema,
   openCodeCompatibilitySchema,
   openCodeRollbackRepair,
   openCodeSessionMigration,
@@ -32,19 +33,29 @@ import {
   type Settings,
 } from "../domain";
 
-/** Records saved before memory recall was removed still carry its settings. */
-const withoutRecallSettings = (value: unknown) => {
+/** Maps settings saved by the fact-based memory to the memory document settings. */
+const withMemoryDocumentSettings = (value: unknown) => {
   const memory = (value as { viber_memory?: unknown } | null)?.viber_memory;
   if (!memory || typeof memory !== "object") {
     return value;
   }
 
-  const current = { ...(memory as Record<string, unknown>) };
-  for (const key of ["recall", "share_with", "embedding_model"]) {
-    delete current[key];
-  }
+  const {
+    automatic_saving: automaticSaving,
+    suggestion_model: _suggestionModel,
+    recall: _recall,
+    share_with: _shareWith,
+    embedding_model: _embeddingModel,
+    ...current
+  } = memory as Record<string, unknown>;
 
-  return { ...(value as object), viber_memory: current };
+  return {
+    ...(value as object),
+    viber_memory: {
+      ...(typeof automaticSaving === "boolean" ? { enabled: automaticSaving } : {}),
+      ...current,
+    },
+  };
 };
 
 export class Database {
@@ -190,14 +201,17 @@ export class Database {
             "viber_memory_private_runs",
           ].every((table) => objects.includes(table));
 
-        // The previous schema also started at 0, before introducing private memory runs.
+        // The previous schema also started at 0, before introducing private memory runs, which
+        // memory documents later replaced.
         if (
           userVersion !== schemaVersion ||
           (!initialize &&
             !legacyTeams &&
             (versions.length !== 1 ||
               versions[0] !== schemaVersion ||
-              !objects.includes("viber_memory_private_runs")))
+              !["viber_memory_private_runs", "viber_memory_documents"].some((table) =>
+                objects.includes(table),
+              )))
         ) {
           throw new AdeError(
             "migration",
@@ -230,6 +244,13 @@ export class Database {
           ) {
             // SQLite's backup includes committed WAL data before the conversion overwrites it.
             await this.backupBeforeMigration(source, path, ".before-generic-schedules", "Schedule");
+          }
+
+          if (
+            objects.includes("viber_memory_facts") &&
+            source.prepare("SELECT 1 FROM viber_memory_facts LIMIT 1").get()
+          ) {
+            await this.backupBeforeMigration(source, path, ".before-memory-documents", "Memory");
           }
 
           if (legacyTeams) {
@@ -416,6 +437,68 @@ export class Database {
     `);
   };
 
+  /** Turns saved memory facts into one memory document per Viber and drops the fact tables. */
+  private convertMemoryFacts = () => {
+    if (!this.all("SELECT 1 FROM sqlite_schema WHERE name='viber_memory_facts'").length) {
+      return;
+    }
+
+    const facts = this.all<{
+      profile_id: string;
+      text: string;
+      repository_id: string | null;
+      owner: string | null;
+      name: string | null;
+    }>(
+      `SELECT f.profile_id,f.text,d.repository_id,r.owner,r.name
+       FROM viber_memory_facts f
+       LEFT JOIN viber_memory_details d ON d.profile_id=f.profile_id AND d.fact_id=f.id
+       LEFT JOIN repositories r ON r.id=d.repository_id
+       WHERE f.profile_id NOT IN (SELECT profile_id FROM retired_viber_profiles)
+       ORDER BY f.profile_id,f.rowid`,
+    );
+
+    const documents = new Map<string, string[]>();
+    for (const fact of facts) {
+      const label = fact.repository_id
+        ? `${fact.owner && fact.name ? `${fact.owner}/${fact.name}` : "Repository-specific"}: `
+        : "";
+
+      const lines = fact.text
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => `- ${label}${line}`);
+
+      documents.set(fact.profile_id, [...(documents.get(fact.profile_id) ?? []), ...lines]);
+    }
+
+    this.connection.exec(memoryDocumentsSchema);
+    for (const [profileId, lines] of documents) {
+      this.run(
+        `INSERT INTO viber_memory_documents(profile_id,content,revision,updated_at,updated_by,scanned_through)
+         VALUES(?,?,1,?,'cycle',0) ON CONFLICT(profile_id) DO NOTHING`,
+        profileId,
+        lines.join("\n"),
+        now(),
+      );
+    }
+
+    // History search triggers filtered private memory runs, so the index is rebuilt without them.
+    this.connection.exec(`
+      DROP TRIGGER IF EXISTS viber_messages_fts_insert;
+      DROP TRIGGER IF EXISTS viber_messages_fts_update;
+      DROP TRIGGER IF EXISTS viber_messages_fts_private;
+      DROP TRIGGER IF EXISTS viber_messages_fts_delete;
+      DROP TABLE IF EXISTS viber_messages_fts;
+      DROP TABLE IF EXISTS viber_memory_vectors;
+      DROP TABLE IF EXISTS viber_memory_shares;
+      DROP TABLE IF EXISTS viber_memory_details;
+      DROP TABLE IF EXISTS viber_memory_facts;
+      DROP TABLE IF EXISTS viber_memory_private_runs;
+    `);
+  };
+
   private constructor(path: string, initialize: boolean, legacyTeams: boolean, key?: Buffer) {
     this.viberSnapshots = new ViberSnapshots(path === ":memory:" ? randomBytes(32) : key);
     this.connection = new BetterSqlite3(path);
@@ -440,15 +523,8 @@ export class Database {
           "CREATE INDEX IF NOT EXISTS utility_events_run ON utility_events(run_id)",
         );
 
-        if (
-          !this.all<{ name: string }>("PRAGMA table_info(viber_memory_details)").some(
-            ({ name }) => name === "merged_sources",
-          )
-        ) {
-          this.run(
-            "ALTER TABLE viber_memory_details ADD COLUMN merged_sources TEXT CHECK(json_valid(merged_sources))",
-          );
-        }
+        this.convertMemoryFacts();
+        this.connection.exec(memoryDocumentsSchema);
 
         this.connection.exec(teamSchema);
         for (const team of [false, true]) {
@@ -620,7 +696,7 @@ export class Database {
         column: "value",
         source: row.value,
       },
-      (value) => SettingsSchema.parse(withoutRecallSettings(value)),
+      (value) => SettingsSchema.parse(withMemoryDocumentSettings(value)),
     );
   };
 

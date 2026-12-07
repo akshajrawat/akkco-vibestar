@@ -137,7 +137,7 @@ it("saves setting changes automatically across categories", async () => {
   expect(screen.queryByText("Local repository discovery")).toBeNull();
 });
 
-it("uses switches for Viber sharing and Memory under Viber Workspaces without provider recall controls", async () => {
+it("uses switches for Viber sharing under Viber Workspaces", async () => {
   vi.mocked(useProviders).mockReturnValue({
     providers: ["codex", "antigravity", "opencode", "claude"].map((provider) => ({
       provider,
@@ -182,19 +182,7 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
     }),
   );
 
-  const memory = screen.getByRole("switch", { name: "Enable Memory" });
   expect(screen.getAllByRole("switch")).toHaveLength(2);
-  expect(memory.getAttribute("aria-checked")).toBe("true");
-  expect(screen.queryByRole("checkbox", { name: /share recalled memories/i })).toBeNull();
-  await act(async () => fireEvent.click(memory));
-  expect(memory.getAttribute("aria-checked")).toBe("false");
-
-  expect(rpc).toHaveBeenLastCalledWith(
-    "settings.save",
-    expect.objectContaining({
-      viber_memory: expect.objectContaining({ automatic_saving: false }),
-    }),
-  );
 
   fireEvent.click(screen.getByRole("button", { name: "AI Providers" }));
 
@@ -207,19 +195,81 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
   expect(within(claudeAuth).getByLabelText("Claude API key")).toBeTruthy();
   expect(within(claudeAuth).queryByRole("button", { name: /Connect/i })).toBeNull();
   fireEvent.click(within(claudeAuth).getByRole("button", { name: "Close Claude authentication" }));
+});
 
-  expect(screen.queryByRole("checkbox", { name: /share recalled memories/i })).toBeNull();
+it("configures memory in its own section below Viber Workspaces", async () => {
+  vi.mocked(useProviders).mockReturnValue({
+    providers: ["codex", "opencode", "claude"].map((provider) => ({
+      provider,
+      installed: true,
+      connected: true,
+      version: "fixture",
+      models: [{ id: `${provider}-mini`, supportedEfforts: ["low", "high"] }],
+      efforts: ["low", "high"],
+      capabilities: [],
+      error: null,
+    })),
+    loading: false,
+    error: "",
+    refresh: async () => {},
+  });
 
-  fireEvent.click(screen.getByRole("button", { name: "General" }));
-  await act(async () => fireEvent.click(memory));
-  expect(memory.getAttribute("aria-checked")).toBe("true");
+  open();
+  const headings = screen.getAllByRole("heading", { level: 2 }).map((item) => item.textContent);
+  expect(headings.indexOf("Memory")).toBe(headings.indexOf("Viber Workspaces") + 1);
 
-  expect(rpc).toHaveBeenLastCalledWith(
-    "settings.save",
-    expect.objectContaining({
-      viber_memory: expect.objectContaining({ automatic_saving: true }),
+  const saved = () =>
+    rpc.mock.calls.filter(([method]) => method === "settings.save").at(-1)?.[1].viber_memory;
+
+  const interval = screen.getByLabelText("Update memory");
+  expect(interval.getAttribute("data-value")).toBe("1d");
+  fireEvent.click(interval);
+
+  expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+    "Manual only",
+    "Every 12 hours",
+    "Every day",
+    "Every 2 days",
+    "Every 3 days",
+    "Every 4 days",
+    "Every 5 days",
+    "Every 6 days",
+    "Every week",
+  ]);
+
+  fireEvent.click(
+    screen.getAllByRole("option").find((option) => option.textContent === "Every week")!,
+  );
+
+  await waitFor(() => expect(saved()).toEqual({ enabled: true, model: null, interval: "7d" }));
+
+  const model = screen.getByLabelText("Memory model");
+  expect(model.getAttribute("data-value")).toBe("automatic");
+  selectValue(model, "custom");
+
+  await waitFor(() =>
+    expect(saved()).toEqual({
+      enabled: true,
+      // A chosen model starts at the economical model of the first usable provider.
+      model: { provider: "codex", model: "codex-mini", effort: "low" },
+      interval: "7d",
     }),
   );
+
+  // OpenCode cannot run the isolated memory turns, so the picker does not offer it.
+  fireEvent.click(screen.getByLabelText("Model"));
+  expect(screen.getByRole("button", { name: "Codex" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Claude Code" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "OpenCode" })).toBeNull();
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+  const memory = screen.getByRole("switch", { name: "Enable memory" });
+  expect(memory.getAttribute("aria-checked")).toBe("true");
+  await act(async () => fireEvent.click(memory));
+  expect(memory.getAttribute("aria-checked")).toBe("false");
+  await waitFor(() => expect(saved()).toMatchObject({ enabled: false, interval: "7d" }));
+  expect(screen.getByLabelText("Update memory").hasAttribute("disabled")).toBe(true);
+  expect(screen.getByLabelText("Memory model").hasAttribute("disabled")).toBe(true);
 });
 
 it("groups connections and applies searchable model and provider preferences independently", async () => {

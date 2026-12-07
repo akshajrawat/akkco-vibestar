@@ -46,7 +46,6 @@ export const ViberChat = ({
   closeComputerPanel?: () => void;
 }) => {
   const [sessionId, setSessionId] = useState<string | null>();
-  const [repositoryId, setRepositoryId] = useState("");
   const [lookupError, setLookupError] = useState<string>();
   const [lookupAttempt, setLookupAttempt] = useState(0);
   const [error, setError] = useState("");
@@ -60,6 +59,7 @@ export const ViberChat = ({
   const aborted = useRef(false);
   const draftId = `viber:${profile.id}:new-chat`;
   const view = useTaskView(draftId);
+  const repositoryId = view.draftRepositoryId;
   const { providers } = useProviders();
 
   const selection = {
@@ -218,6 +218,7 @@ export const ViberChat = ({
         followupProvider: null,
         followupModel: null,
         followupEffort: null,
+        draftRepositoryId: "",
         messageRequest: null,
       });
 
@@ -319,6 +320,11 @@ export const ViberChat = ({
             selection.provider,
             selection.model || provider?.models.find((model) => model.isDefault)?.id || "",
           )}
+          memory={{
+            profileId: profile.id,
+            enabled: settings?.viber_memory.enabled ?? true,
+            revision,
+          }}
         />
       )}
       {sessionId ? (
@@ -396,7 +402,7 @@ export const ViberChat = ({
                           label: owner ? `${owner}/${name}` : name,
                         })),
                       ]}
-                      onChange={setRepositoryId}
+                      onChange={(value) => updateTaskView(draftId, { draftRepositoryId: value })}
                       disabled={busy || Boolean(request.current.session)}
                     />
                   )}

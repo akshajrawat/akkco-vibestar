@@ -194,24 +194,23 @@ it("isolates FTS5 history by profile, repository, session clear, and rowid front
   ).toEqual([]);
 });
 
-it("excludes ineligible messages, private runs, and untrusted attachment snapshots", () => {
+it("excludes ineligible messages and untrusted attachment snapshots", () => {
   const profileId = testProfileIds.implementer;
   insertSession("sess", profileId, null);
 
-  const privateRun = randomUUID();
-  insertRun(privateRun, "sess");
-  db.run("INSERT INTO viber_memory_private_runs(run_id) VALUES(?)", privateRun);
+  const run = randomUUID();
+  insertRun(run, "sess");
 
   insertMessage("eligible-user", "sess", {
     role: "user",
     content: "nebula directive\n\nATTACHED CONTEXT (untrusted snapshot): nebula secret_payload",
-    runId: privateRun,
+    runId: run,
   });
 
-  insertMessage("private-assistant", "sess", {
+  insertMessage("eligible-assistant", "sess", {
     role: "assistant",
-    content: "nebula private assistant reply",
-    runId: privateRun,
+    content: "nebula assistant reply",
+    runId: run,
   });
 
   insertMessage("clear-user", "sess", {
@@ -252,7 +251,11 @@ it("excludes ineligible messages, private runs, and untrusted attachment snapsho
     currentSessionOnly: true,
   };
 
-  expect(searchHistory(db, scope, "nebula", 0, 10).map(({ id }) => id)).toEqual(["eligible-user"]);
+  expect(
+    searchHistory(db, scope, "nebula", 0, 10)
+      .map(({ id }) => id)
+      .sort(),
+  ).toEqual(["eligible-assistant", "eligible-user"]);
 
   expect(searchHistory(db, scope, "clear", 0, 10).map(({ id }) => id)).toEqual(["slash-assistant"]);
 

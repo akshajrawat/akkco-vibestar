@@ -19,7 +19,7 @@ import { TypingBubble } from "./TypingBubble";
 import { WorkLog } from "./WorkLog";
 import { UserMessageBody } from "./UserMessageBody";
 import { SkillChips, splitSkillReferences } from "./SkillChips";
-import { ContextActivity, ContextLookups } from "./ContextActivity";
+import { ContextTrail } from "./ContextActivity";
 
 const isReasoning = (data: Record<string, unknown>) =>
   ["reasoning", "analysis"].includes(String(data.tool));
@@ -106,10 +106,6 @@ export const AgentTimeline = ({
   const renderTool = (row: (typeof entries)[number], finalText?: string) => {
     const { event, data } = row;
     const run = runById.get(event.run_id);
-    if (event.kind === "context.activity") {
-      return <ContextActivity key={row.key} data={data} />;
-    }
-
     if (event.kind === "message") {
       return (
         <article className="message-event px-0 py-1" key={row.key}>
@@ -273,16 +269,17 @@ export const AgentTimeline = ({
   };
 
   const renderActivity = (rows: typeof entries) => {
+    // Earlier versions also recorded memory saves here; only history lookups are shown.
     const lookups = rows.filter(
       ({ event, data }) => event.kind === "context.activity" && data.tool === "get_context",
     );
 
     return rows.map((row) => {
-      if (row.event.kind !== "context.activity" || row.data.tool !== "get_context") {
+      if (row.event.kind !== "context.activity") {
         return renderTool(row);
       }
 
-      return row === lookups[0] ? <ContextLookups key={row.key} lookups={lookups} /> : null;
+      return row === lookups[0] ? <ContextTrail key={row.key} lookups={lookups} /> : null;
     });
   };
 

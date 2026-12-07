@@ -7,8 +7,7 @@ const viberContent = (alias: string) =>
 export const viberEligible = (alias: string) =>
   `${alias}.status='completed' AND ${alias}.timeline_kind IS NULL
     AND json_extract(${alias}.configuration,'$.continue_message_id') IS NULL
-    AND NOT (${alias}.role='user' AND ${alias}.content='/clear' AND ${alias}.configuration IS NULL)
-    AND (${alias}.role='user' OR NOT EXISTS (SELECT 1 FROM viber_memory_private_runs WHERE run_id=${alias}.run_id))`;
+    AND NOT (${alias}.role='user' AND ${alias}.content='/clear' AND ${alias}.configuration IS NULL)`;
 
 export const historySearchSchema = (team: boolean) => {
   const messages = team ? "viber_team_messages" : "viber_messages";
@@ -28,13 +27,6 @@ export const historySearchSchema = (team: boolean) => {
       DELETE FROM ${index} WHERE rowid=OLD.rowid;
       ${insert("NEW")} WHERE ${eligible("NEW")};
     END;
-    ${
-      team
-        ? ""
-        : `CREATE TRIGGER ${index}_private AFTER INSERT ON viber_memory_private_runs BEGIN
-      DELETE FROM ${index} WHERE rowid IN (SELECT rowid FROM ${messages} WHERE run_id=NEW.run_id AND role='assistant');
-    END;`
-    }
     CREATE TRIGGER ${index}_delete AFTER DELETE ON ${messages} BEGIN
       DELETE FROM ${index} WHERE rowid=OLD.rowid;
     END;

@@ -463,6 +463,11 @@ const SessionChat = ({
       <ContextMeter
         usage={contextUsage}
         model={contextModelLabel(provider, selection.provider, contextModel)}
+        memory={{
+          profileId: profile.id,
+          enabled: settings?.viber_memory.enabled ?? true,
+          revision,
+        }}
       />
       <ChatSurface
         id={id}

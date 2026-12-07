@@ -74,7 +74,7 @@ describe("domain and persistence", () => {
       expect(db.settings()).toMatchObject({
         allow_viber_communication: true,
         viber_workspace_permission: "full-permission",
-        viber_memory: { automatic_saving: true },
+        viber_memory: { enabled: true, model: null, interval: "1d" },
       });
 
       expect(
@@ -87,7 +87,7 @@ describe("domain and persistence", () => {
       ).toMatchObject({
         allow_viber_communication: true,
         viber_workspace_permission: "full-permission",
-        viber_memory: { automatic_saving: true },
+        viber_memory: { enabled: true, model: null, interval: "1d" },
       });
 
       db.saveSettings({
@@ -95,7 +95,11 @@ describe("domain and persistence", () => {
         concurrency: 3,
         viber_workspace_permission: "always-ask",
         allow_viber_communication: false,
-        viber_memory: { ...defaultSettings.viber_memory, automatic_saving: false },
+        viber_memory: {
+          enabled: false,
+          model: { provider: "claude", model: "claude-haiku", effort: "low" },
+          interval: "12h",
+        },
       });
 
       expect(db.all("SELECT version FROM schema_migrations")).toEqual([{ version: 0 }]);
@@ -107,12 +111,17 @@ describe("domain and persistence", () => {
       expect(reopened.settings().concurrency).toBe(3);
       expect(reopened.settings().viber_workspace_permission).toBe("always-ask");
       expect(reopened.settings().allow_viber_communication).toBe(false);
-      expect(reopened.settings().viber_memory.automatic_saving).toBe(false);
+
+      expect(reopened.settings().viber_memory).toEqual({
+        enabled: false,
+        model: { provider: "claude", model: "claude-haiku", effort: "low" },
+        interval: "12h",
+      });
 
       const legacy = {
         ...reopened.settings(),
         viber_memory: {
-          automatic_saving: true,
+          automatic_saving: false,
           recall: true,
           share_with: { codex: true, antigravity: false },
           embedding_model: "nomic-embed-text",
@@ -123,9 +132,22 @@ describe("domain and persistence", () => {
       reopened.run("UPDATE settings SET value=? WHERE key='pipeline'", JSON.stringify(legacy));
 
       expect(reopened.settings().viber_memory).toEqual({
-        automatic_saving: true,
-        suggestion_model: "qwen2.5:1.5b",
+        enabled: false,
+        model: null,
+        interval: "1d",
       });
+
+      expect(() =>
+        reopened.saveSettings({
+          ...defaultSettings,
+          viber_memory: {
+            enabled: true,
+            // OpenCode cannot run isolated background turns.
+            model: { provider: "opencode" as "codex", model: "any", effort: "low" },
+            interval: "1d",
+          },
+        }),
+      ).toThrow();
 
       expect(() => reopened.saveSettings({ ...defaultSettings, concurrency: 5 })).toThrow();
       reopened.close();

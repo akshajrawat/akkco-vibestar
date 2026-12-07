@@ -71,6 +71,7 @@ export const callSystem = async (
         },
         github: services.github.snapshot(),
         repository_index: e.repositoryIndex.snapshot(),
+        memory: e.memory.status(),
       };
 
       const persistence = e.db.records.diagnostics();

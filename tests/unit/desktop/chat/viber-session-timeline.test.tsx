@@ -391,7 +391,7 @@ it("shows the sending Viber's avatar and bubble color instead of the generic lab
   expect(bubble.querySelector("strong")?.textContent).toBe("good");
 });
 
-it("opens per-reply native activity for context source/count and updates background memory from queued to saved", () => {
+it("shows one quiet lookup trail per reply and ignores saved memory activity from earlier versions", () => {
   const completedRun: Run = {
     ...run,
     status: "completed",
@@ -399,58 +399,24 @@ it("opens per-reply native activity for context source/count and updates backgro
     output: JSON.stringify({ summary: "Here is the summary." }),
   };
 
-  const contextEvent: AgentEvent = {
+  const lookup = (id: number, count: number, query: string): AgentEvent => ({
     ...event,
-    id: 1,
+    id,
     kind: "context.activity",
     data: JSON.stringify({
       tool: "get_context",
       status: "completed",
-      source: "both",
-      count: 3,
-      query: "release notes",
+      source: "history",
+      count,
+      query,
     }),
     stream: "host",
-  };
+  });
 
-  const queuedMemoryEvent: AgentEvent = {
+  const legacyMemory: AgentEvent = {
     ...event,
-    id: 2,
-    kind: "context.activity",
-    data: JSON.stringify({
-      call_id: "memory-save",
-      tool: "save_memory",
-      status: "pending",
-      count: 1,
-    }),
-    stream: "host",
-  };
-
-  const view = render(
-    <AgentTimeline typing runs={[completedRun]} events={[contextEvent, queuedMemoryEvent]} />,
-  );
-
-  expect(screen.getByText("Here is the summary.")).toBeTruthy();
-
-  const contextStatus = screen.getByText("Context fetched");
-  const contextDetails = contextStatus.closest("details")!;
-  expect(contextDetails.open).toBe(false);
-
-  fireEvent.click(contextDetails.querySelector("summary")!);
-  expect(contextDetails.open).toBe(true);
-  expect(contextDetails.textContent).toContain("Memory and chat history · 3 results");
-  expect(contextDetails.textContent).toContain("release notes");
-
-  const memoryStatus = screen.getByText("Memory queued");
-  const memoryDetails = memoryStatus.closest("details")!;
-  expect(memoryDetails.open).toBe(false);
-  fireEvent.click(memoryDetails.querySelector("summary")!);
-  expect(memoryDetails.open).toBe(true);
-  expect(memoryDetails.textContent).not.toContain("suggestion");
-
-  const savedMemoryEvent: AgentEvent = {
-    ...queuedMemoryEvent,
     id: 3,
+    kind: "context.activity",
     data: JSON.stringify({
       call_id: "memory-save",
       tool: "save_memory",
@@ -458,103 +424,33 @@ it("opens per-reply native activity for context source/count and updates backgro
       outcomes: ["saved"],
       count: 1,
     }),
+    stream: "host",
   };
 
-  view.rerender(
+  const view = render(
     <AgentTimeline
       typing
       runs={[completedRun]}
-      events={[contextEvent, queuedMemoryEvent, savedMemoryEvent]}
+      events={[lookup(1, 3, "release notes"), legacyMemory, lookup(2, 1, "deploy steps")]}
     />,
   );
 
-  expect(screen.queryByText("Memory queued")).toBeNull();
+  expect(screen.getByText("Here is the summary.")).toBeTruthy();
+  expect(document.querySelectorAll("details.context-trail")).toHaveLength(1);
+  expect(screen.queryByText(/memory/i)).toBeNull();
 
-  const savedStatus = screen.getByText("Memory saved");
-  const savedDetails = savedStatus.closest("details")?.textContent;
+  const trail = screen.getByText("2 lookups").closest("details")!;
+  expect(trail.open).toBe(false);
+  fireEvent.click(trail.querySelector("summary")!);
+  expect(trail.open).toBe(true);
+  expect(trail.textContent).toContain("Chat history · 3 results");
+  expect(trail.textContent).toContain("release notes");
+  expect(trail.textContent).toContain("Chat history · 1 result");
+  expect(trail.textContent).toContain("deploy steps");
 
-  expect(savedDetails).toContain("1 saved");
-  expect(savedDetails).not.toContain("suggestion");
-  expect(savedDetails).not.toContain("0 updated");
-  expect(savedDetails).not.toContain("0 already remembered");
-});
-
-it("groups multiple get_context lookups and shows memory rejection reasons without zero counters", () => {
-  const completedRun: Run = {
-    ...run,
-    status: "completed",
-    ended_at: "2026-11-17T12:00:05.000Z",
-    output: JSON.stringify({ summary: "Checked memory and history." }),
-  };
-
-  const memoryLookup: AgentEvent = {
-    ...event,
-    id: 10,
-    kind: "context.activity",
-    data: JSON.stringify({
-      tool: "get_context",
-      status: "completed",
-      source: "memory",
-      count: 2,
-      query: "python preference",
-    }),
-    stream: "host",
-  };
-
-  const historyLookup: AgentEvent = {
-    ...event,
-    id: 11,
-    kind: "context.activity",
-    data: JSON.stringify({
-      tool: "get_context",
-      status: "completed",
-      source: "history",
-      count: 1,
-      query: "release notes",
-    }),
-    stream: "host",
-  };
-
-  const rejectedMemory: AgentEvent = {
-    ...event,
-    id: 12,
-    kind: "context.activity",
-    data: JSON.stringify({
-      call_id: "memory-save",
-      tool: "save_memory",
-      status: "completed",
-      outcomes: ["skipped"],
-      reasons: ["No repository is attached to this chat."],
-      count: 1,
-    }),
-    stream: "host",
-  };
-
-  render(
-    <AgentTimeline
-      typing
-      runs={[completedRun]}
-      events={[memoryLookup, historyLookup, rejectedMemory]}
-    />,
-  );
-
-  expect(screen.getAllByText(/Context fetched/)).toHaveLength(1);
-  const groupedStatus = screen.getByText("Context fetched · 2 lookups");
-  const groupedDetails = groupedStatus.closest("details")!;
-  fireEvent.click(groupedDetails.querySelector("summary")!);
-  expect(groupedDetails.textContent).toContain("Memory · 2 results");
-  expect(groupedDetails.textContent).toContain("python preference");
-  expect(groupedDetails.textContent).toContain("Chat history · 1 result");
-  expect(groupedDetails.textContent).toContain("release notes");
-
-  const memoryStatus = screen.getByText("No memory saved");
-  const memoryDetails = memoryStatus.closest("details")!;
-  fireEvent.click(memoryDetails.querySelector("summary")!);
-  expect(memoryDetails.textContent).toContain("No repository is attached to this chat.");
-  expect(memoryDetails.textContent).not.toContain("suggestion");
-  expect(memoryDetails.textContent).not.toContain("0 saved");
-  expect(memoryDetails.textContent).not.toContain("0 updated");
-  expect(memoryDetails.textContent).not.toContain("0 already remembered");
+  view.rerender(<AgentTimeline typing runs={[completedRun]} events={[legacyMemory]} />);
+  expect(screen.getByText("Here is the summary.")).toBeTruthy();
+  expect(document.querySelector("details.context-trail")).toBeNull();
 });
 
 it("renders assistant markdown semantics, table scroll wrapper, code copy/wrap controls, and safe external links", async () => {

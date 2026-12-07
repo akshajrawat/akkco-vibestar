@@ -7,6 +7,7 @@ import {
 } from "../../../../core/execution/providers/contracts";
 import { useTitleBarSlot } from "../../../components/ui/TitleBarSlot";
 import { modelName } from "../ViberModelPicker";
+import { MemoryEditor } from "./MemoryEditor";
 
 const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const radius = 8;
@@ -27,10 +28,23 @@ export const contextModelLabel = (
     .filter(Boolean)
     .join(" · ");
 
-/** Shows the bound native session's provider-reported context occupancy in the title bar. */
-export const ContextMeter = ({ usage, model }: { usage: ContextUsage | null; model: string }) => {
+/**
+ * Shows the bound native session's provider-reported context occupancy in the title bar, and the
+ * Viber's editable memory.
+ */
+export const ContextMeter = ({
+  usage,
+  model,
+  memory,
+}: {
+  usage: ContextUsage | null;
+  model: string;
+  memory?: { profileId: string; enabled: boolean; revision: number };
+}) => {
   const slot = useTitleBarSlot();
   const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<"context" | "memory">("context");
+  const memoryTab = Boolean(memory) && tab === "memory";
   const root = useRef<HTMLDivElement>(null);
   const detailsId = useId();
 
@@ -99,50 +113,85 @@ export const ContextMeter = ({ usage, model }: { usage: ContextUsage | null; mod
       </button>
 
       {open && (
-        <section id={detailsId} className="context-meter-details" aria-label="Context usage">
-          <header>
-            <strong>Context window</strong>
-            <span>{model}</span>
-          </header>
-          {usage ? (
-            <>
-              <p className="context-meter-percent">
-                <strong>{percent}%</strong> used
-              </p>
-              <div
-                className="context-meter-bar"
-                role="meter"
-                aria-label="Context used"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={percent}
+        <section
+          id={detailsId}
+          className={`context-meter-details ${memoryTab ? "context-meter-details-wide" : ""}`}
+          aria-label={memoryTab ? "Viber memory" : "Context usage"}
+        >
+          {memory && (
+            <div className="context-meter-tabs" role="tablist" aria-label="Context details">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!memoryTab}
+                onClick={() => setTab("context")}
               >
-                <span style={{ width: `${percent}%` }} />
-              </div>
-              <dl>
-                <dt>Used</dt>
-                <dd>{usage.used_tokens.toLocaleString()} tokens</dd>
-                <dt>Left</dt>
-                <dd>{left.toLocaleString()} tokens</dd>
-                <dt>Window</dt>
-                <dd>{usage.context_window.toLocaleString()} tokens</dd>
-                <dt>Updated</dt>
-                <dd>
-                  {new Date(usage.observed_at).toLocaleTimeString(undefined, {
-                    hour: "numeric",
-                    minute: "2-digit",
-                  })}
-                </dd>
-              </dl>
-              <p className="context-meter-note">
-                Reported by the provider after each turn. Compaction or /clear resets it.
-              </p>
-            </>
+                Context
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={memoryTab}
+                onClick={() => setTab("memory")}
+              >
+                Memory
+              </button>
+            </div>
+          )}
+          {memory && memoryTab ? (
+            <MemoryEditor
+              key={memory.profileId}
+              profileId={memory.profileId}
+              enabled={memory.enabled}
+              revision={memory.revision}
+            />
           ) : (
-            <p className="context-meter-note">
-              No reading yet. It appears after the next reply from this model, if the provider
-              reports context usage.
-            </p>
+            <>
+              <header>
+                <strong>Context window</strong>
+                <span>{model}</span>
+              </header>
+              {usage ? (
+                <>
+                  <p className="context-meter-percent">
+                    <strong>{percent}%</strong> used
+                  </p>
+                  <div
+                    className="context-meter-bar"
+                    role="meter"
+                    aria-label="Context used"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={percent}
+                  >
+                    <span style={{ width: `${percent}%` }} />
+                  </div>
+                  <dl>
+                    <dt>Used</dt>
+                    <dd>{usage.used_tokens.toLocaleString()} tokens</dd>
+                    <dt>Left</dt>
+                    <dd>{left.toLocaleString()} tokens</dd>
+                    <dt>Window</dt>
+                    <dd>{usage.context_window.toLocaleString()} tokens</dd>
+                    <dt>Updated</dt>
+                    <dd>
+                      {new Date(usage.observed_at).toLocaleTimeString(undefined, {
+                        hour: "numeric",
+                        minute: "2-digit",
+                      })}
+                    </dd>
+                  </dl>
+                  <p className="context-meter-note">
+                    Reported by the provider after each turn. Compaction or /clear resets it.
+                  </p>
+                </>
+              ) : (
+                <p className="context-meter-note">
+                  No reading yet. It appears after the next reply from this model, if the provider
+                  reports context usage.
+                </p>
+              )}
+            </>
           )}
         </section>
       )}

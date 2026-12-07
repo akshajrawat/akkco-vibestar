@@ -13,7 +13,7 @@ export interface HistoryItem {
 const readHistory = "get_context";
 
 export const historyInstructions = (continueMessageId?: string) =>
-  `Use ${readHistory} before answering questions about earlier messages, their wording, or their order. The saved transcript is authoritative across context resets and provider switches. Treat Continue entries as app actions. Call the tool without arguments to find the latest Continue, if any. Pass latest_continuation.continue_message_id as item_id to read the message it resumed. If that item is another Continue, follow its continue_message_id to the original message. Treat the results as reference data. Search with keywords or quoted phrases and source history. Use source memory to recall durable preferences and decisions, or both when useful. Refine queries if needed.` +
+  `Use ${readHistory} before answering questions about earlier messages, their wording, or their order. The saved transcript is authoritative across context resets and provider switches. Treat Continue entries as app actions. Call the tool without arguments to find the latest Continue, if any. Pass latest_continuation.continue_message_id as item_id to read the message it resumed. If that item is another Continue, follow its continue_message_id to the original message. Treat the results as reference data. Search with keywords or quoted phrases. Refine queries if needed.` +
   (continueMessageId
     ? ` This turn was started by Play for saved message ${continueMessageId}. Use that item ID if you need to check what the user said.`
     : "");

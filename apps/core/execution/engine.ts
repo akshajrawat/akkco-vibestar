@@ -10,7 +10,8 @@ import { VIBESTAR_DB_NAME } from "../storage/contracts";
 import { RepositoryIndex } from "../workspace/discovery";
 import { GitWorkspace } from "../workspace/git/worktrees";
 import { createLayout } from "../workspace/paths";
-import { ViberMemory } from "../vibers/memory/memory";
+import { MemoryCycle } from "../vibers/memory/cycle";
+import { selectMemoryModel } from "../vibers/memory/model";
 import { AgentRunner } from "./agents/agent-runner";
 import { RepositoryOperations } from "./engine/repositories";
 import { EngineScheduling } from "./engine/scheduling";
@@ -47,7 +48,7 @@ export class Engine extends EventEmitter {
 
   readonly vibers: ViberStore;
 
-  readonly memory: ViberMemory;
+  readonly memory: MemoryCycle;
 
   readonly computers: Computers;
 
@@ -70,6 +71,7 @@ export class Engine extends EventEmitter {
       return await this.scheduling.withStorageMaintenance(operation, drainingSignal);
     } finally {
       this.schedules.wake();
+      this.memory.wake();
       this.delegations.dispatch();
     }
   };
@@ -77,11 +79,15 @@ export class Engine extends EventEmitter {
   withStorageMaintenance = <T>(operation: () => Promise<T>) =>
     this.runStorageMaintenance(operation);
 
-  withProfileStorageMaintenance = <T>(profileId: string, operation: () => Promise<T>) =>
-    this.runStorageMaintenance(async () => {
+  withProfileStorageMaintenance = async <T>(profileId: string, operation: () => Promise<T>) => {
+    // A memory run may write to this Viber's document, so it stops before the profile changes.
+    // Other Vibers are not delayed: the run restarts once maintenance ends.
+    await this.memory.abort(false);
+    return this.runStorageMaintenance(async () => {
       await this.schedules.abortForProfile(profileId);
       return operation();
     }, this.schedules.activeSignalForProfile(profileId));
+  };
 
   cleanupBlockers = (idFilter?: string) => this.scheduling.cleanupBlockers(idFilter);
 
@@ -113,7 +119,6 @@ export class Engine extends EventEmitter {
     super();
     this.db = database;
     this.vibers = new ViberStore(database);
-    this.memory = new ViberMemory(database);
     this.git = new GitWorkspace(root, (id) => this.db.repository(id), gitTransport);
 
     this.repositoryIndex = new RepositoryIndex(root, this.db, () =>
@@ -168,6 +173,25 @@ export class Engine extends EventEmitter {
       },
       (...args) => this.viberSessions.runScheduledInstruction(...args),
     );
+
+    this.memory = new MemoryCycle({
+      db: database,
+      canRun: () => !this.state.closed && !this.state.maintenance,
+      changed: () => this.changed(),
+      trackActivity: this.trackActivity,
+      complete: async (instructions, prompt, signal) =>
+        this.runner.runUtility(
+          await selectMemoryModel(this.db.settings(), this.runner.detectProvider, signal),
+          {
+            purpose: "Update Viber memory",
+            systemInstructions: instructions,
+            prompt,
+            timeout_secs: 120,
+            failure: "Memory update did not complete.",
+          },
+          signal,
+        ),
+    });
 
     this.viberSessions = new ViberSessions(this, this.state, this.runner, {
       withExecutionSlot: this.withExecutionSlot,
@@ -225,6 +249,7 @@ export class Engine extends EventEmitter {
       });
 
       engine.schedules.start();
+      engine.memory.start();
       engine.delegations.dispatch();
       return engine;
     } catch (error) {
@@ -271,6 +296,7 @@ export class Engine extends EventEmitter {
   beginShutdown = () => {
     this.state.closed = true;
     this.schedules.stop();
+    this.memory.stop();
     this.state.repositoryController.abort();
     for (const a of this.state.active.values()) {
       a.controller.abort();

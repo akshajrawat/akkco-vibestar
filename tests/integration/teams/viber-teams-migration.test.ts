@@ -60,6 +60,24 @@ const seedPrivateViberRows = (sqlite: BetterSqlite3.Database, sessionId: string)
     .run(viberProfile.id, randomUUID(), "PRIVATE_MEMORY_SENTINEL");
 };
 
+/** Draft-team databases predate memory documents and still hold saved memory facts. */
+const legacyMemorySchema = `
+CREATE TABLE viber_memory_facts(
+  profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
+  id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY(profile_id, id)
+);
+CREATE TABLE viber_memory_details(
+  profile_id TEXT NOT NULL,
+  fact_id TEXT NOT NULL,
+  repository_id TEXT,
+  PRIMARY KEY(profile_id, fact_id)
+);
+CREATE TABLE viber_memory_private_runs(run_id TEXT PRIMARY KEY);
+DROP TABLE viber_memory_documents;
+`;
+
 const legacyTeamSchema = `
 CREATE TABLE viber_teams (
   id TEXT PRIMARY KEY,
@@ -112,6 +130,7 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
   try {
     sqlite.pragma("foreign_keys = 0");
     sqlite.exec(baselineSchema);
+    sqlite.exec(legacyMemorySchema);
     sqlite.exec(legacyTeamSchema);
     seedPrivateViberRows(sqlite, sessionId);
 
@@ -217,8 +236,8 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
       { content: "PRIVATE_MESSAGE_SENTINEL" },
     ]);
 
-    expect(engine.db.all("SELECT text FROM viber_memory_facts")).toEqual([
-      { text: "PRIVATE_MEMORY_SENTINEL" },
+    expect(engine.db.all("SELECT content FROM viber_memory_documents")).toEqual([
+      { content: "- PRIVATE_MEMORY_SENTINEL" },
     ]);
 
     expect(engine.db.all("SELECT id FROM viber_sessions")).toEqual([{ id: sessionId }]);

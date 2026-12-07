@@ -1,10 +1,7 @@
 import { expect, it } from "vitest";
 
 import { SettingsSchema, defaultSettings } from "../../../apps/core/domain";
-import {
-  comparisonSelection,
-  offlineMemorySelection,
-} from "../../../apps/core/execution/providers/comparison-model";
+import { economicalSelection } from "../../../apps/core/vibers/memory/model";
 import {
   enabledCatalog,
   modelAvailabilityError,
@@ -100,7 +97,7 @@ it("asks to reconnect a disconnected provider before reporting a disabled or mis
   expect(selectionError(catalog("codex", ["luna"]), config)).toBeNull();
 });
 
-it("prefers Gemini Flash over Gemini Pro without substring collisions in comparisonSelection", () => {
+it("prefers Gemini Flash over Gemini Pro without substring collisions in economicalSelection", () => {
   const antigravity: ProviderDetection = {
     ...catalog("antigravity", []),
     models: [
@@ -110,14 +107,14 @@ it("prefers Gemini Flash over Gemini Pro without substring collisions in compari
     ],
   };
 
-  expect(comparisonSelection(antigravity, {})).toEqual({
+  expect(economicalSelection(antigravity, {})).toEqual({
     model: "gemini-2.5-flash-profile",
     effort: "medium",
   });
 
   const flashAndPro = catalog("antigravity", ["gemini-2.5-pro", "gemini-2.5-flash"]);
 
-  expect(comparisonSelection(flashAndPro, {})).toEqual({
+  expect(economicalSelection(flashAndPro, {})).toEqual({
     model: "gemini-2.5-flash",
     effort: "high",
   });
@@ -133,27 +130,14 @@ it("skips hidden and disabled models and chooses the lowest supported effort", (
     ],
   };
 
-  expect(comparisonSelection(antigravity, { antigravity: ["gemini-2.5-flash"] })).toEqual({
+  expect(economicalSelection(antigravity, { antigravity: ["gemini-2.5-flash"] })).toEqual({
     model: "gemini-2.5-pro",
     effort: "minimal",
   });
 
   expect(
-    comparisonSelection(antigravity, {
+    economicalSelection(antigravity, {
       antigravity: ["gemini-2.5-flash", "gemini-2.5-pro"],
     }),
   ).toBeUndefined();
-});
-
-it("uses only GPT-6 Luna at Low effort for offline memory comparison", () => {
-  const detected: ProviderDetection = {
-    ...catalog("codex", ["gpt-6.2-mini", "gpt-6.2-luna"]),
-    models: [
-      ...catalog("codex", ["gpt-6.2-mini", "gpt-6.2-luna"]).models,
-      { id: "gpt-6-luna", supportedEfforts: ["none", "low", "high"] },
-    ],
-  };
-
-  expect(offlineMemorySelection(detected, {})).toEqual({ model: "gpt-6-luna", effort: "low" });
-  expect(offlineMemorySelection(detected, { codex: ["gpt-6-luna"] })).toBeUndefined();
 });

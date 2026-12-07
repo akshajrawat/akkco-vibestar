@@ -363,7 +363,7 @@ export class TeamExecution {
               : undefined,
           turnInstructions: [
             systemInstructions,
-            "Use get_context with source history for earlier messages in this team. Use trigger to save requested reminders and recurring work in this team.",
+            "Use get_context for earlier messages in this team. Use trigger to save requested reminders and recurring work in this team.",
             browser
               ? "Use computer_browser for web lookups in Shared Computer."
               : "Shared Computer browser access is unavailable for this turn. Answer without Shared Computer when possible. If the task requires it, tell the user and ask them to reconnect it.",

@@ -156,6 +156,21 @@
   @apply overflow-hidden text-ellipsis whitespace-nowrap flex-1 text-ink-muted text-[11px];
 }
 
+/* Context lookups stay faint until the reader points at the turn. */
+.context-trail > summary::-webkit-details-marker {
+  @apply hidden;
+}
+
+.context-trail-lookups {
+  @apply opacity-60 [transition:opacity_200ms_ease];
+}
+
+.agent-turn:hover .context-trail-lookups,
+.context-trail[open] .context-trail-lookups,
+.context-trail > summary:focus-visible .context-trail-lookups {
+  @apply opacity-100;
+}
+
 .tool-failed summary {
   @apply text-accent-red;
 }

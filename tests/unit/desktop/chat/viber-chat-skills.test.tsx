@@ -129,6 +129,8 @@ it("lazily lists skills on /ex in a new chat, adds a skill chip on Enter, and se
 
 it("passes repository_id to viber.skill.list in a new chat when a workspace repository is selected", async () => {
   const repoId = crypto.randomUUID();
+  // The selected workspace persists with this Viber's draft, so use a Viber no other test opens.
+  const profile = { ...viberProfile, id: crypto.randomUUID() };
 
   rpc.mockImplementation(async (method: string) => {
     switch (method) {
@@ -145,7 +147,7 @@ it("passes repository_id to viber.skill.list in a new chat when a workspace repo
 
   render(
     <ViberChat
-      profile={viberProfile}
+      profile={profile}
       revision={0}
       repositories={[
         {
@@ -165,7 +167,7 @@ it("passes repository_id to viber.skill.list in a new chat when a workspace repo
   );
 
   const field = (await screen.findByRole("textbox", {
-    name: `Message ${viberProfile.name}`,
+    name: `Message ${profile.name}`,
   })) as HTMLTextAreaElement;
 
   fireEvent.click(screen.getByRole("combobox", { name: "Chat workspace" }));

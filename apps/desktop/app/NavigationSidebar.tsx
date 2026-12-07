@@ -28,6 +28,25 @@ import { ViberProfileAvatar } from "../features/vibers/appearance/ViberAvatar";
 import { VibestarLogo } from "../features/vibers/appearance/VibestarLogo";
 import type { Snapshot, WorkspaceTool } from "../lib/types";
 
+type MemoryCycleStatus = NonNullable<Snapshot["memory"]>;
+
+const syncTime = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+const memorySyncTitle = (memory: MemoryCycleStatus & { busy: boolean }) =>
+  memory.busy
+    ? "Syncing memory…"
+    : memory.last_error
+      ? `Memory sync failed: ${memory.last_error}. Click to retry`
+      : memory.last_run_at
+        ? `Sync memory · Last synced ${syncTime(memory.last_run_at)}`
+        : "Sync memory";
+
 interface NavigationSidebarProps {
   collapsed: boolean;
   width: number;
@@ -50,7 +69,8 @@ interface NavigationSidebarProps {
   onViberAction?: (action: "edit" | "pin" | "delete", profile: AgentProfile) => void;
   onTeamAction?: (action: "edit" | "pin" | "delete", team: TeamSummary) => void;
   toggleRef?: Ref<HTMLButtonElement>;
-  connection?: { issue?: string; busy: boolean; retry: () => Promise<void> };
+  /** Present while memory is enabled. */
+  memory?: MemoryCycleStatus & { busy: boolean; sync: () => Promise<void> };
 }
 
 export const collapsedSidebarWidth = 64;
@@ -87,7 +107,7 @@ export const NavigationSidebar = ({
   pinnedTeamIds = [],
   onViberAction,
   onTeamAction,
-  connection,
+  memory,
 }: NavigationSidebarProps) => {
   const [search, setSearch] = useState("");
 
@@ -535,22 +555,22 @@ export const NavigationSidebar = ({
               )}
             </div>
           ))}
-        {connection && (
+        {memory && (
           <button
             type="button"
             className="sidebar-refresh"
-            aria-label="Refresh connection"
-            aria-description={connection.issue}
-            title={connection.issue ? `${connection.issue}. Click to retry` : "Refresh connection"}
-            disabled={connection.busy}
-            aria-busy={connection.busy || undefined}
-            onClick={() => void connection.retry()}
+            aria-label="Sync memory"
+            aria-description={memory.last_error ?? undefined}
+            title={memorySyncTitle(memory)}
+            disabled={memory.busy}
+            aria-busy={memory.busy || undefined}
+            onClick={() => void memory.sync()}
           >
             <RefreshCw
               aria-hidden="true"
-              className={connection.busy ? "motion-safe:animate-spin" : undefined}
+              className={memory.busy ? "motion-safe:animate-spin" : undefined}
             />
-            {connection.issue && <span className="sidebar-refresh-dot" aria-hidden="true" />}
+            {memory.last_error && <span className="sidebar-refresh-dot" aria-hidden="true" />}
           </button>
         )}
       </nav>

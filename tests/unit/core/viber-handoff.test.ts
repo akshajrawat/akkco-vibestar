@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { contextTool, type MemoryMatch } from "../../../apps/core/vibers/continuity/context";
+import { contextTool } from "../../../apps/core/vibers/continuity/context";
 import {
   handoffBudget,
   handoffPrompt,
@@ -120,7 +120,7 @@ it("finds the latest Continue's target even after it scrolls off the first histo
   });
 });
 
-it("routes get_context across history, memory, both, and rejects conflicting arguments", async () => {
+it("searches history, accepts the legacy history source, and rejects other sources", async () => {
   const activity = vi.fn();
 
   const search = vi.fn(() => [
@@ -140,24 +140,9 @@ it("routes get_context across history, memory, both, and rejects conflicting arg
     },
   ]);
 
-  const recall = vi.fn(async (): Promise<{ items: MemoryMatch[]; available: boolean }> => ({
-    items: [
-      {
-        id: "mem-1",
-        text: "Use TypeScript",
-        scope: "repository",
-        source_message_id: "m1",
-        source_session_id: "s1",
-        created_at: "2026-01-01T00:00:00.000Z",
-      },
-    ],
-    available: true,
-  }));
-
   const tool = contextTool({
     history: () => [message("m1", "user", "alpha beta")],
     search,
-    recall,
     activity,
   });
 
@@ -168,36 +153,12 @@ it("routes get_context across history, memory, both, and rejects conflicting arg
     error: "Use a query for search or item_id for exact history.",
   });
 
-  await expect(tool.run({ source: "memory", item_id: "m1" }, signal)).resolves.toEqual({
-    error: "Use a query for search or item_id for exact history.",
-  });
+  await expect(tool.run({ source: "memory", query: "alpha" }, signal)).rejects.toThrow();
 
-  await expect(tool.run({ source: "memory" }, signal)).resolves.toEqual({
-    error: "Use a query for search or item_id for exact history.",
-  });
+  const result = await tool.run({ source: "history", query: "alpha", limit: 1 }, signal);
 
-  const both = await tool.run({ query: "alpha", limit: 1 }, signal);
-
-  expect(both).toMatchObject({
-    history: { items: [{ id: "m1" }], next_offset: 1 },
-    memory: { items: [{ id: "mem-1", scope: "repository" }], next_offset: null, available: true },
-  });
-
+  expect(result).toMatchObject({ history: { items: [{ id: "m1" }], next_offset: 1 } });
+  expect(result).not.toHaveProperty("memory");
   expect(search).toHaveBeenCalledWith("alpha", 0, 2);
-  expect(recall).toHaveBeenCalledWith("alpha", 0, 2, signal);
-
-  expect(activity).toHaveBeenLastCalledWith({
-    source: "both",
-    query: "alpha",
-    item_id: undefined,
-    count: 2,
-    memory_available: true,
-  });
-
-  const memOnly = await tool.run({ source: "memory", query: "typescript" }, signal);
-  expect(memOnly).not.toHaveProperty("history");
-
-  expect(memOnly).toMatchObject({
-    memory: { items: [{ id: "mem-1" }], available: true },
-  });
+  expect(activity).toHaveBeenLastCalledWith({ source: "history", query: "alpha", count: 1 });
 });

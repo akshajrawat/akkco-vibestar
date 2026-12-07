@@ -710,9 +710,7 @@ it("reads saved history across resets and fresh threads while keeping it scoped 
     content: longText + "\n\nATTACHED CONTEXT (untrusted snapshot): Text\nOLD_ATTACHMENT",
   });
 
-  const past = await settled(session);
-  const privateReply = past.messages.at(-1)!;
-  engine.memory.markPrivateRun(privateReply.run_id!);
+  const pastReply = (await settled(session)).messages.at(-1)!;
 
   provider.mode = "wait";
   const current = await send(session, { content: "Current instruction", new_thread: true });
@@ -724,7 +722,6 @@ it("reads saved history across resets and fresh threads while keeping it scoped 
     sessionId: session.id,
     messageId: current.id,
     repositoryId: session.repository_id,
-    provider: session.selection.provider,
   });
 
   const read = (args: object) => tool.run(args, new AbortController().signal);
@@ -732,13 +729,13 @@ it("reads saved history across resets and fresh threads while keeping it scoped 
   await expect(read({})).resolves.toMatchObject({
     history: {
       items: [
+        { id: pastReply.id, role: "assistant" },
         { id: historical.id, role: "user" },
         { role: "assistant" },
         { role: "user" },
         { id: oldReply.id, role: "assistant" },
-        { id: cleared.id, role: "user" },
       ],
-      next_offset: null,
+      next_offset: 5,
     },
   });
 
@@ -748,6 +745,10 @@ it("reads saved history across resets and fresh threads while keeping it scoped 
 
   await expect(read({ item_id: oldReply.id })).resolves.toMatchObject({
     history: { content: oldReply.content },
+  });
+
+  await expect(read({ item_id: pastReply.id })).resolves.toMatchObject({
+    history: { content: pastReply.content },
   });
 
   expect(provider.requests.at(-1)?.prompt).not.toContain("Before the reset");
@@ -765,7 +766,7 @@ it("reads saved history across resets and fresh threads while keeping it scoped 
 
   expect(first.history.content + rest.history.content).toBe(longText);
   expect(rest.history.next_offset).toBeNull();
-  for (const item of [outside, privateReply, current]) {
+  for (const item of [outside, current]) {
     await expect(read({ item_id: item.id })).resolves.toMatchObject({
       history: { error: "History item is unavailable in this conversation." },
     });
@@ -834,7 +835,6 @@ it("grounds a follow-up about Continue in the interrupted message saved by Vibes
     sessionId: session.id,
     messageId: followup.id,
     repositoryId: session.repository_id,
-    provider: session.selection.provider,
   });
 
   const signal = new AbortController().signal;

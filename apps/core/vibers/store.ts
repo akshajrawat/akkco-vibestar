@@ -1,6 +1,5 @@
 import { contextTool } from "./continuity/context";
 import { searchHistory } from "./continuity/history-search";
-import type { MemoryTurnScope, ViberMemory } from "./memory/memory";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 
@@ -686,11 +685,9 @@ export class ViberSessionStore {
     )[0]?.rowid ?? 0;
 
   contextTool = (
-    scope: MemoryTurnScope,
-    memory?: ViberMemory,
+    scope: { profileId: string; sessionId: string; messageId: string; repositoryId: string | null },
     activity?: Parameters<typeof contextTool>[0]["activity"],
     currentSessionOnly = false,
-    recallRepositoryId = scope.repositoryId,
   ) => {
     const frontier = () => {
       const session = this.activeSession(scope.sessionId, scope.profileId);
@@ -747,7 +744,6 @@ export class ViberSessionStore {
               .all<{ rowid: number }>(
                 `SELECT m.rowid FROM viber_messages m WHERE m.session_id=? AND m.rowid<? AND m.status<>'pending'
              AND m.rowid${earlier ? "<" : ">"}? AND length(trim(m.content))>0
-             AND (m.role='user' OR NOT EXISTS (SELECT 1 FROM viber_memory_private_runs WHERE run_id=m.run_id))
              ORDER BY m.rowid ${earlier ? "DESC" : "ASC"} LIMIT ?`,
                 item.session_id,
                 before,
@@ -774,23 +770,6 @@ export class ViberSessionStore {
           offset,
           limit,
         ),
-      recall:
-        memory &&
-        (async (query, offset, limit, signal) => {
-          frontier();
-
-          const result = await memory.recall(
-            { ...scope, repositoryId: recallRepositoryId },
-            query,
-            offset,
-            limit,
-            signal,
-          );
-
-          signal.throwIfAborted();
-          frontier();
-          return result;
-        }),
       activity,
     });
   };
@@ -1072,8 +1051,7 @@ export class ViberSessionStore {
         const history = historyIds.map((id) => {
           const row = this.db.all<HistoryItem>(
             `SELECT id,role,content,status,'message' AS kind FROM viber_messages m
-             WHERE id=? AND session_id=? AND status='completed' AND timeline_kind IS NULL
-               AND (role<>'assistant' OR NOT EXISTS (SELECT 1 FROM viber_memory_private_runs p WHERE p.run_id=m.run_id))`,
+             WHERE id=? AND session_id=? AND status='completed' AND timeline_kind IS NULL`,
             id,
             session.id,
           )[0];

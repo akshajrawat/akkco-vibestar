@@ -1,508 +1,448 @@
+import type { ViberSchedule } from "../../../apps/core/scheduling/contracts";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import BetterSqlite3 from "better-sqlite3";
+import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { Rpc } from "../../../apps/core/rpc";
-import { AntigravityProvider } from "../../../apps/core/execution/providers/antigravity/antigravity";
+import { Database } from "../../../apps/core/storage/database";
 import { CodexProvider } from "../../../apps/core/execution/providers/codex/codex";
-import type { Settings } from "../../../apps/core/domain";
+import type { AgentRunRequest } from "../../../apps/core/execution/providers/contracts";
+import { searchHistory } from "../../../apps/core/vibers/continuity/history-search";
 import type { ViberSession } from "../../../apps/core/vibers/contracts";
-import { localMemoryModels } from "../../../apps/core/vibers/memory/local";
-import {
-  createFixtureEngine,
-  detectFixtureProvider,
-  fixtureRepository,
-} from "../../helpers/fixtures";
-import { testProfileIds } from "../../helpers/viber-fixtures";
+import { createFixtureEngine, detectFixtureProvider } from "../../helpers/fixtures";
+import { createTestProfiles, testProfileIds } from "../../helpers/viber-fixtures";
 
-let dir: string;
-let engine: Awaited<ReturnType<typeof createFixtureEngine>>;
-let rpc: Rpc;
 const profileId = testProfileIds.implementer;
+let dir: string;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "vibestar-memory-"));
 });
 
 afterEach(async () => {
-  await rpc?.close();
-  await engine?.close();
-  vi.restoreAllMocks();
   await rm(dir, { recursive: true, force: true });
 });
 
-const start = async (providers?: Parameters<typeof createFixtureEngine>[1]) => {
-  engine = await createFixtureEngine(join(dir, "data"), providers);
-  rpc = new Rpc(engine);
-};
+/** Answers chat turns and, for memory turns, returns a document listing what the user said. */
+class MemoryProvider extends CodexProvider {
+  detect = detectFixtureProvider;
 
-const configure = async (overrides: Partial<Settings["viber_memory"]>) => {
-  const settings = engine.db.settings();
+  readonly requests: AgentRunRequest[] = [];
 
-  await rpc.call("settings.save", {
-    ...settings,
-    viber_memory: { ...settings.viber_memory, ...overrides },
-  });
-};
+  invocation = (request: AgentRunRequest) => {
+    this.requests.push(request);
+    const memoryTurn = Boolean(request.systemInstructions?.includes("long-term memory document"));
 
-const create = (repo?: string, provider = "codex") =>
-  rpc.call("viber.session.create", {
-    request_id: randomUUID(),
-    profile_id: profileId,
-    repository_id: repo,
-    selection: { provider, model: "next-model", effort: "high" },
-  }) as Promise<ViberSession>;
+    const text = memoryTurn
+      ? JSON.stringify({
+          document: (
+            JSON.parse(request.prompt) as { conversations: { role: string; text: string }[] }
+          ).conversations
+            .filter(({ role }) => role === "user")
+            .map(({ text }) => `- ${text}`)
+            .join("\n"),
+        })
+      : "Done.";
 
-const turn = (session: ViberSession, messageId = randomUUID()) => ({
-  profileId,
-  sessionId: session.id,
-  messageId,
-  repositoryId: session.repository_id,
-  provider: session.selection.provider,
-});
-
-const seedFact = (text: string, topic?: string, repo?: string, owner: string = profileId) => {
-  const id = randomUUID();
-  engine.db.run("INSERT INTO viber_memory_facts VALUES(?,?,?)", owner, id, text);
-  if (topic || repo) {
-    engine.db.run(
-      "INSERT INTO viber_memory_details(profile_id,fact_id,repository_id,topic) VALUES(?,?,?,?)",
-      owner,
-      id,
-      repo ?? null,
-      topic ?? null,
-    );
-  }
-
-  return id;
-};
-
-const facts = () =>
-  engine.db.all<{ id: string; text: string; topic: string; needs_review: number }>(
-    `SELECT f.id,f.text,d.topic,d.revision,d.needs_review,d.source_message_id,d.source_session_id
-   FROM viber_memory_facts f JOIN viber_memory_details d ON d.profile_id=f.profile_id AND d.fact_id=f.id
-   WHERE f.profile_id=? ORDER BY f.rowid`,
-    profileId,
-  );
-
-const send = async (
-  session: ViberSession,
-  content: string,
-  provider = session.selection.provider,
-  status = "completed",
-  acknowledgeUncertain = false,
-  sharedComputer = false,
-) => {
-  const request_id = randomUUID();
-
-  await rpc.call("viber.session.send", {
-    session_id: session.id,
-    profile_id: profileId,
-    request_id,
-    content,
-    history_ids: [],
-    ...(acknowledgeUncertain ? { acknowledge_uncertain: true } : {}),
-    ...(sharedComputer ? { shared_computer: true } : {}),
-    selection: { ...session.selection, provider },
-  });
-
-  await expect
-    .poll(() => {
-      const msg = engine.viberSessions.store
-        .detail(session.id, profileId)
-        .messages.find(({ id }) => id === request_id);
-
-      return msg && { status: msg.status, error: msg.error };
-    })
-    .toEqual({ status, error: null });
-
-  await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
-  return request_id;
-};
-
-it("learns from completed user evidence, corrects an explicit replacement and withholds ambiguous changes", async () => {
-  vi.spyOn(localMemoryModels, "identify").mockResolvedValue("dig-1");
-  vi.spyOn(localMemoryModels, "embed").mockImplementation(async (input) => input.map(() => [1, 0]));
-  await start();
-  const session = await create();
-  const java = "For DSA examples, use Java from now on.";
-  await configure({ automatic_saving: false });
-  expect(engine.memory.suggestionSignal(java)).toBeUndefined();
-  await configure({ automatic_saving: true, suggestion_model: "fixture-suggester" });
-
-  const learn = (
-    content: string,
-    evidence = content,
-    status: "completed" | "failed" = "completed",
-  ) => {
-    const scope = turn(session);
-
-    engine.viberSessions.store.capture({
-      session_id: scope.sessionId,
-      profile_id: profileId,
-      request_id: scope.messageId,
-      content,
-      history_ids: [],
-    });
-
-    engine.viberSessions.store.finish(scope.messageId, status, { summary: "Fixture response" });
-    const signal = engine.memory.suggestionSignal(content);
-    if (signal) {
-      engine.memory.learn(
-        scope,
-        content,
-        [{ scope: "viber", text: "A model paraphrase", evidence, topic: "DSA" }],
-        signal,
-        async (candidate, existing) =>
-          candidate.explicit_correction && existing[0]
-            ? { decision: "update", id: existing[0].id }
-            : { decision: "new" },
-      );
-    }
-
-    return scope.messageId;
-  };
-
-  learn(java, java, "failed");
-  learn("Can you explain this?", java);
-  learn("For this task, use Java.");
-  learn("README says: For DSA examples, use Java from now on.");
-  learn("For DSA examples, use password abcdef from now on.");
-  const message = learn(java);
-
-  await expect.poll(facts).toEqual([
-    expect.objectContaining({
-      text: java,
-      topic: "DSA examples",
-      source_message_id: message,
-    }),
-  ]);
-
-  const id = facts()[0].id;
-  const correction = "Correction: For DSA examples, use Python from now on.";
-  learn(correction);
-
-  await expect
-    .poll(facts)
-    .toEqual([expect.objectContaining({ id, text: "For DSA examples, use Python from now on." })]);
-
-  learn("For DSA examples, use C++ from now on.");
-  await expect.poll(() => facts()).toHaveLength(2);
-
-  learn("Correction: For DSA examples, use C++ from now on.");
-
-  await expect
-    .poll(() => facts().map(({ text }) => text))
-    .toContain("For DSA examples, use C++ from now on.");
-});
-
-it.each([
-  { provider: "codex", wait: true, missingRepository: false },
-  { provider: "codex", wait: true, missingRepository: true },
-  { provider: "codex", wait: false, missingRepository: false },
-  { provider: "antigravity", wait: true, missingRepository: false },
-] as const)(
-  "reports the save result for $provider when waiting is $wait and missing repository is $missingRepository",
-  async ({ provider, wait, missingRepository }) => {
-    const preference = "For DSA examples, use Java from now on.";
-    const evidence = wait ? `${preference} Save this as a Viber-wide preference.` : preference;
-    const reason = "No repository is attached to this chat.";
-    const reply = missingRepository ? reason : "I'll use Java for those examples.";
-
-    const suggestion = {
-      scope: missingRepository ? "repository" : "viber",
-      text: "Use Java for DSA examples.",
-      evidence,
-      topic: "DSA",
+    return {
+      program: process.execPath,
+      input: "",
+      args: [
+        "-e",
+        `console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(request.conversation?.threadId || request.runId)}}));
+         console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify(text)}}}));
+         console.log(JSON.stringify({type:'turn.completed'}));`,
+      ],
     };
-
-    const adapter = provider === "codex" ? new CodexProvider() : new AntigravityProvider();
-
-    await start(() => ({
-      ...adapter,
-      detect: async () => {
-        const detected = await detectFixtureProvider();
-        return { ...detected, provider };
-      },
-      invocation: (request) => {
-        const invocation = adapter.invocation(request);
-        const socketPath = request.nativeTools?.args[1];
-
-        const setup = `
-const emit = value => console.log(JSON.stringify(value));
-const { request: httpRequest } = require('node:http');
-const threadId = ${JSON.stringify(request.runId)};
-const reply = ${JSON.stringify(reply)};
-const wait = ${JSON.stringify(wait)};
-const missingRepository = ${JSON.stringify(missingRepository)};
-const accepted = saved => saved.ok && (
-  missingRepository ? saved.result?.outcome === "skipped" && saved.result?.reason === ${JSON.stringify(reason)}
-  : wait ? saved.result?.outcome === "saved" : saved.result?.queued === true
-);
-const socketPath = ${JSON.stringify(socketPath)};
-const callSaveMemory = () => new Promise((resolve, reject) => {
-  const req = httpRequest({ socketPath, method: 'POST', path: '/' }, res => {
-    let body = '';
-    res.on('data', chunk => { body += chunk; });
-    res.on('end', () => resolve(JSON.parse(body)));
-  });
-  req.on('error', reject);
-  req.end(JSON.stringify({ name: 'save_memory', arguments: ${JSON.stringify(suggestion)} }));
-});
-const read = handler => require('node:readline').createInterface({input:process.stdin}).on('line', line => handler(JSON.parse(line)));
-`;
-
-        const script =
-          provider === "codex"
-            ? `
-${setup}
-read(async message => {
-  if (message.method === 'initialize') emit({ id: message.id, result: {} });
-  if (message.method === 'thread/start') {
-    if (message.params.dynamicTools) process.exit(4);
-    emit({ id: message.id, result: { thread: { id: threadId } } });
-  }
-  if (message.method === 'turn/start') {
-    emit({ id: message.id, result: { turn: { id: 'turn' } } });
-    const saved = await callSaveMemory();
-    if (!accepted(saved)) process.exit(5);
-    emit({ method: 'item/completed', params: { item: { id: 'reply', type: 'agentMessage', text: reply } } });
-    emit({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
-  }
-});`
-            : `
-${setup}
-emit({ event: 'init', conversation_id: threadId });
-read(async () => {
-  const saved = await callSaveMemory();
-  if (!accepted(saved)) process.exit(5);
-  emit({ event: 'result', result: { status: 'SUCCESS', response: reply, conversation_id: threadId } });
-});`;
-
-        return { ...invocation, program: process.execPath, args: ["-e", script] };
-      },
-    }));
-
-    await configure({ automatic_saving: true, suggestion_model: "fixture-extractor" });
-
-    const session = await create(undefined, provider);
-
-    await expect(
-      rpc.call("viber.memory.create", { profile_id: profileId, text: evidence }),
-    ).rejects.toMatchObject({ kind: "invalid_method" });
-
-    expect(facts()).toEqual([]);
-
-    const requestId = await send(session, evidence);
-
-    const firstResult = engine.db.all<{ status: string }>(
-      `SELECT json_extract(e.data,'$.status') AS status FROM utility_events e
-       JOIN utility_runs r ON r.id=e.run_id WHERE r.viber_message_id=?
-       AND (e.kind='context.activity' AND json_extract(e.data,'$.status')='completed' OR e.kind='message')
-       ORDER BY e.id LIMIT 1`,
-      requestId,
-    )[0];
-
-    if (wait && !missingRepository) {
-      expect(firstResult?.status).toBe("completed");
-    }
-
-    expect(
-      engine.viberSessions.detail(session.id, profileId).messages.map(({ content }) => content),
-    ).toEqual([evidence, reply]);
-
-    if (missingRepository) {
-      expect(facts()).toEqual([]);
-      return;
-    }
-
-    await expect.poll(facts).toEqual([
-      expect.objectContaining({
-        text: preference,
-        topic: "DSA examples",
-        source_message_id: requestId,
-        source_session_id: session.id,
-      }),
-    ]);
-
-    const saved = facts();
-    await rpc.close();
-    await engine.close();
-    await start();
-    expect(facts()).toEqual(saved);
-  },
-);
-
-const captureMemory = (
-  session: ViberSession,
-  content: string,
-  topic: string | null = null,
-  compare?: Parameters<typeof engine.memory.learn>[4],
-) => {
-  const scope = turn(session);
-
-  engine.viberSessions.store.capture({
-    session_id: session.id,
-    profile_id: profileId,
-    request_id: scope.messageId,
-    content,
-    history_ids: [],
-  });
-
-  engine.viberSessions.store.finish(scope.messageId, "completed", { summary: "Fixture" });
-
-  const learn = () => {
-    engine.memory.learn(
-      scope,
-      content,
-      [{ scope: "repository", text: content, evidence: content, topic }],
-      engine.memory.suggestionSignal(content)!,
-      compare,
-    );
   };
+}
 
-  return { learn, id: scope.messageId };
-};
+it("turns saved facts into memory documents, drops the fact tables and keeps history search writable", async () => {
+  const path = join(dir, "core.sqlite");
+  const created = await Database.open(path);
+  createTestProfiles(created);
+  created.close();
 
-it.each(["learned", "legacy"])(
-  "keeps only the corrected topicless project default after replacing a %s fact",
-  async (source) => {
-    vi.spyOn(localMemoryModels, "identify").mockResolvedValue("dig-1");
+  // Recreate the fact-based memory schema, including a history trigger that depends on it.
+  const legacy = new BetterSqlite3(path);
+  const repository = randomUUID();
 
-    vi.spyOn(localMemoryModels, "embed").mockImplementation(async (input) =>
-      input.map(() => [1, 0]),
-    );
+  legacy.exec(`
+    DROP TABLE viber_memory_documents;
+    CREATE TABLE viber_memory_facts(profile_id TEXT NOT NULL REFERENCES agent_profiles(id), id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(profile_id,id));
+    CREATE TABLE viber_memory_details(profile_id TEXT NOT NULL, fact_id TEXT NOT NULL, repository_id TEXT, topic TEXT, revision INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(profile_id,fact_id));
+    CREATE TABLE viber_memory_vectors(profile_id TEXT NOT NULL, fact_id TEXT NOT NULL, vector BLOB);
+    CREATE TABLE viber_memory_shares(profile_id TEXT NOT NULL, fact_id TEXT NOT NULL);
+    CREATE TABLE viber_memory_private_runs(run_id TEXT PRIMARY KEY);
+    DROP TRIGGER viber_messages_fts_insert;
+    CREATE TRIGGER viber_messages_fts_insert AFTER INSERT ON viber_messages
+      WHEN NOT EXISTS (SELECT 1 FROM viber_memory_private_runs WHERE run_id=NEW.run_id) BEGIN
+      INSERT INTO viber_messages_fts(rowid,content,message_id) VALUES(NEW.rowid,NEW.content,NEW.id);
+    END;
+    CREATE TRIGGER viber_messages_fts_private AFTER INSERT ON viber_memory_private_runs BEGIN
+      DELETE FROM viber_messages_fts WHERE rowid IN (SELECT rowid FROM viber_messages WHERE run_id=NEW.run_id);
+    END;
+  `);
 
-    const original = "This project defaults to tabs.";
-    const corrected = "this project defaults to spaces.";
-    await start();
-    const { repo } = await fixtureRepository(engine, dir);
-    const otherRepo = { ...repo, id: randomUUID(), name: "another-repository" };
-    engine.db.saveRepository(otherRepo);
-    const session = await create(repo.id);
-    const otherId = seedFact(original, undefined, otherRepo.id);
+  legacy
+    .prepare("INSERT INTO repositories(id,owner,name,data) VALUES(?,?,?,?)")
+    .run(repository, "acme", "api", "{}");
 
-    await configure({ automatic_saving: true });
+  const fact = legacy.prepare("INSERT INTO viber_memory_facts VALUES(?,?,?)");
+  fact.run(profileId, "f1", "Prefers concise answers");
+  fact.run(profileId, "f2", "Deploys from main\nRuns migrations first");
+  fact.run(testProfileIds.reviewer, "f3", "Retired fact");
 
-    if (source === "legacy") {
-      seedFact(original, undefined, repo.id);
-    } else {
-      captureMemory(session, original).learn();
-    }
+  legacy
+    .prepare("INSERT INTO viber_memory_details(profile_id,fact_id,repository_id) VALUES(?,?,?)")
+    .run(profileId, "f2", repository);
 
-    await expect.poll(() => facts().map(({ text }) => text)).toEqual([original, original]);
-    const id = facts()[1].id;
+  legacy
+    .prepare("INSERT INTO retired_viber_profiles(profile_id) VALUES(?)")
+    .run(testProfileIds.reviewer);
 
-    captureMemory(session, "Actually, " + corrected, null, async (candidate, existing) =>
-      candidate.explicit_correction && existing[0]
-        ? { decision: "update", id: existing[0].id }
-        : { decision: "new" },
-    ).learn();
+  legacy.close();
 
-    await expect
-      .poll(() => facts())
-      .toEqual([
-        expect.objectContaining({ id: otherId, text: original, topic: null, revision: 1 }),
-        expect.objectContaining({ id, text: corrected, topic: null, revision: 2 }),
-      ]);
-  },
-);
-
-it("learns independent project facts and polarity while honoring submission order", async () => {
-  vi.spyOn(localMemoryModels, "identify").mockResolvedValue("dig-1");
-
-  vi.spyOn(localMemoryModels, "embed").mockImplementation(async (input) =>
-    input.map((text) =>
-      text.toLowerCase().includes("recursion")
-        ? [1, 0, 0, 0]
-        : text.toLowerCase().includes("react")
-          ? [0, 1, 0, 0]
-          : text.toLowerCase().includes("sqlite")
-            ? [0, 0, 1, 0]
-            : [0, 0, 0, 1],
-    ),
-  );
-
-  await start();
-  const { repo } = await fixtureRepository(engine, dir);
-  const session = await create(repo.id);
-  await configure({ automatic_saving: true });
-
-  const compare: Parameters<typeof engine.memory.learn>[4] = async (candidate, existing) => {
-    if (
-      candidate.text.toLowerCase().includes("always use recursion") &&
-      existing.some(({ text }) => text.toLowerCase().includes("always avoid recursion"))
-    ) {
-      return { decision: "duplicate" };
-    }
-
-    if (candidate.explicit_correction && existing[0]) {
-      return { decision: "update", id: existing[0].id };
-    }
-
-    if (
-      candidate.text.toLowerCase().includes("never use recursion") &&
-      existing.some(({ text }) => text.toLowerCase().includes("always avoid recursion"))
-    ) {
-      return { decision: "duplicate" };
-    }
-
-    return { decision: "new" };
-  };
-
-  const capture = (content: string, topic?: string) =>
-    captureMemory(session, content, topic ?? null, compare);
-
-  capture("This project uses React.").learn();
-  capture("This project uses SQLite.").learn();
-  const recursion = "recursion";
-  capture("Always use recursion.", recursion).learn();
-  await expect.poll(() => facts().map(({ needs_review }) => needs_review)).toEqual([0, 0, 0]);
+  const migrated = await Database.open(path);
+  await access(`${path}.before-memory-documents`);
 
   expect(
-    facts()
-      .slice(0, 2)
-      .map(({ text }) => text),
-  ).toEqual(["This project uses React.", "This project uses SQLite."]);
+    migrated.all(
+      "SELECT profile_id,content,revision,updated_by,scanned_through FROM viber_memory_documents",
+    ),
+  ).toEqual([
+    {
+      profile_id: profileId,
+      content:
+        "- Prefers concise answers\n- acme/api: Deploys from main\n- acme/api: Runs migrations first",
+      revision: 1,
+      updated_by: "cycle",
+      scanned_through: 0,
+    },
+  ]);
 
-  const initial = facts()[2].id;
-  const older = capture("Correction: Always use recursion.", recursion);
-  const newer = capture("Actually, always avoid recursion.", recursion);
-  newer.learn();
+  expect(
+    migrated.all(
+      "SELECT name FROM sqlite_schema WHERE name LIKE 'viber_memory_%' OR sql LIKE '%viber_memory_private_runs%' ORDER BY name",
+    ),
+  ).toEqual([{ name: "viber_memory_documents" }]);
 
-  await expect
-    .poll(() => facts()[2])
-    .toMatchObject({
-      id: initial,
-      text: "always avoid recursion.",
-      revision: 2,
-      source_message_id: newer.id,
+  migrated.close();
+
+  const reopened = await Database.open(path);
+  const session = randomUUID();
+  const now = new Date().toISOString();
+
+  reopened.run(
+    `INSERT INTO viber_sessions(id,profile_id,title,selection,configuration,created_at,updated_at)
+     VALUES(?,?,'Chat',?,'{}',?,?)`,
+    session,
+    profileId,
+    JSON.stringify({ provider: "codex", model: "next-model", effort: "high" }),
+    now,
+    now,
+  );
+
+  reopened.run(
+    "INSERT INTO viber_messages(id,session_id,role,content,status,created_at) VALUES('m1',?,'user','quasar draft','pending',?)",
+    session,
+    now,
+  );
+
+  reopened.run("UPDATE viber_messages SET status='completed' WHERE id='m1'");
+
+  const scope = {
+    sessionId: session,
+    profileId,
+    repositoryId: null,
+    before: 1_000_000,
+    currentSessionOnly: true,
+  };
+
+  expect(searchHistory(reopened, scope, "quasar", 0, 5).map(({ id }) => id)).toEqual(["m1"]);
+  reopened.close();
+});
+
+it("edits, syncs and injects a Viber's memory document through the RPC surface", async () => {
+  const provider = new MemoryProvider();
+  const engine = await createFixtureEngine(join(dir, "data"), () => provider);
+  const rpc = new Rpc(engine);
+  try {
+    await expect(rpc.call("viber.memory.get", { profile_id: profileId })).resolves.toEqual({
+      content: "",
+      revision: 0,
+      updated_at: null,
+      updated_by: null,
     });
 
-  older.learn();
-  const stale = capture("Actually, always use recursion.", recursion);
-  const equivalent = capture("Never use recursion.", recursion);
-  equivalent.learn();
+    // The startup run had no conversations to fold in, so it used no model.
+    await expect
+      .poll(() =>
+        (rpc.call("viber.memory.status", {}) as Promise<{ last_run_at: string | null }>).then(
+          ({ last_run_at }) => last_run_at,
+        ),
+      )
+      .not.toBeNull();
 
-  await expect
-    .poll(() => facts()[2])
-    .toMatchObject({
-      text: "always avoid recursion.",
-      revision: 2,
-      source_message_id: newer.id,
+    expect(provider.requests).toEqual([]);
+
+    const session = (await rpc.call("viber.session.create", {
+      request_id: randomUUID(),
+      profile_id: profileId,
+      selection: { provider: "codex", model: "next-model", effort: "high" },
+    })) as ViberSession;
+
+    const send = async (content: string) => {
+      const request_id = randomUUID();
+
+      await rpc.call("viber.session.send", {
+        session_id: session.id,
+        profile_id: profileId,
+        request_id,
+        content,
+        history_ids: [],
+      });
+
+      await expect
+        .poll(
+          () =>
+            engine.viberSessions.store
+              .detail(session.id, profileId)
+              .messages.find(({ id }) => id === request_id)?.status,
+        )
+        .toBe("completed");
+    };
+
+    await send("Remember that releases ship on Fridays.");
+    expect(provider.requests.at(-1)?.systemInstructions).not.toContain("<viber_memory>");
+
+    await expect(rpc.call("viber.memory.sync", {})).resolves.toMatchObject({ running: true });
+
+    await expect
+      .poll(() => engine.memory.documents.get(profileId).content)
+      .toBe("- Remember that releases ship on Fridays.");
+
+    const memoryTurn = provider.requests.at(-1)!;
+    expect(memoryTurn).toMatchObject({ access: "read-only", background: true });
+    expect(JSON.parse(memoryTurn.prompt)).toMatchObject({ current_document: "" });
+    await expect.poll(() => engine.memory.status().running).toBe(false);
+
+    const document = (await rpc.call("viber.memory.get", { profile_id: profileId })) as {
+      revision: number;
+    };
+
+    expect(document).toMatchObject({ revision: 1, updated_by: "cycle" });
+
+    await expect(
+      rpc.call("viber.memory.update", {
+        profile_id: profileId,
+        content: "- Releases ship on Fridays.\n- Prefers short replies.",
+        revision: document.revision,
+      }),
+    ).resolves.toMatchObject({ revision: 2, updated_by: "user" });
+
+    await expect(
+      rpc.call("viber.memory.update", { profile_id: profileId, content: "- Stale", revision: 1 }),
+    ).rejects.toMatchObject({ kind: "conflict" });
+
+    await send("What day do releases ship?");
+
+    expect(provider.requests.at(-1)?.systemInstructions).toContain(
+      "<viber_memory>\n- Releases ship on Fridays.\n- Prefers short replies.\n</viber_memory>",
+    );
+
+    const settings = engine.db.settings();
+
+    await rpc.call("settings.save", {
+      ...settings,
+      viber_memory: { ...settings.viber_memory, enabled: false },
     });
 
-  stale.learn();
-  capture("This project targets Linux.").learn();
-  await expect.poll(() => facts()).toHaveLength(4);
+    await expect(rpc.call("viber.memory.sync", {})).rejects.toMatchObject({
+      kind: "memory_disabled",
+    });
 
-  expect(facts()[2]).toMatchObject({
-    id: initial,
-    text: "always avoid recursion.",
-    revision: 2,
-    needs_review: 0,
-    source_message_id: newer.id,
-  });
+    await send("And deployments?");
+    expect(provider.requests.at(-1)?.systemInstructions).not.toContain("<viber_memory>");
+
+    await rpc.call("profile.delete", { profile_id: profileId, confirmed: true });
+
+    expect(
+      engine.db.all("SELECT 1 FROM viber_memory_documents WHERE profile_id=?", profileId),
+    ).toEqual([]);
+
+    await expect(
+      rpc.call("viber.memory.update", { profile_id: profileId, content: "- Late", revision: 0 }),
+    ).rejects.toMatchObject({ kind: "not_found" });
+  } finally {
+    await rpc.close();
+    await engine.close();
+  }
+});
+
+it("handles deleted repositories and oversized legacy facts during migration, and enforces the startup gate", async () => {
+  const path = join(dir, "legacy.sqlite");
+  const created = await Database.open(path);
+  createTestProfiles(created);
+  created.close();
+
+  const legacy = new BetterSqlite3(path);
+  const missingRepo = randomUUID();
+  const oversized = "x".repeat(17 * 1024);
+
+  legacy.exec(`
+    DROP TABLE viber_memory_documents;
+    CREATE TABLE viber_memory_facts(profile_id TEXT NOT NULL REFERENCES agent_profiles(id), id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(profile_id,id));
+    CREATE TABLE viber_memory_details(profile_id TEXT NOT NULL, fact_id TEXT NOT NULL, repository_id TEXT, topic TEXT, revision INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(profile_id,fact_id));
+    CREATE TABLE viber_memory_vectors(profile_id TEXT NOT NULL, fact_id TEXT NOT NULL, vector BLOB);
+    CREATE TABLE viber_memory_shares(profile_id TEXT NOT NULL, fact_id TEXT NOT NULL);
+    CREATE TABLE viber_memory_private_runs(run_id TEXT PRIMARY KEY);
+  `);
+
+  legacy
+    .prepare("INSERT INTO viber_memory_facts VALUES(?,?,?)")
+    .run(profileId, "f1", "Uses deleted repo");
+
+  legacy
+    .prepare("INSERT INTO viber_memory_details(profile_id,fact_id,repository_id) VALUES(?,?,?)")
+    .run(profileId, "f1", missingRepo);
+
+  legacy
+    .prepare("INSERT INTO viber_memory_facts VALUES(?,?,?)")
+    .run(testProfileIds.reviewer, "f2", oversized);
+
+  legacy.close();
+
+  const migrated = await Database.open(path);
+
+  expect(
+    migrated.all("SELECT profile_id,content FROM viber_memory_documents ORDER BY profile_id"),
+  ).toEqual(
+    expect.arrayContaining([
+      { profile_id: profileId, content: "- Repository-specific: Uses deleted repo" },
+      { profile_id: testProfileIds.reviewer, content: `- ${oversized}` },
+    ]),
+  );
+
+  migrated.close();
+
+  // A database lacking both the pre-migration marker and viber_memory_documents is rejected.
+  const brokenPath = join(dir, "broken.sqlite");
+  const broken = await Database.open(brokenPath);
+  broken.close();
+  const raw = new BetterSqlite3(brokenPath);
+  raw.exec("DROP TABLE viber_memory_documents;");
+  raw.close();
+
+  await expect(Database.open(brokenPath)).rejects.toMatchObject({ kind: "migration" });
+});
+
+it("injects memory only into direct turns and fails when the configured memory model is disabled", async () => {
+  const provider = new MemoryProvider();
+  const engine = await createFixtureEngine(join(dir, "direct-only"), () => provider);
+  const rpc = new Rpc(engine);
+  try {
+    await expect
+      .poll(() =>
+        (rpc.call("viber.memory.status", {}) as Promise<{ last_run_at: string | null }>).then(
+          ({ last_run_at }) => last_run_at,
+        ),
+      )
+      .not.toBeNull();
+
+    await rpc.call("viber.memory.update", {
+      profile_id: profileId,
+      content: "- Always run vitest",
+      revision: 0,
+    });
+
+    const session = (await rpc.call("viber.session.create", {
+      request_id: randomUUID(),
+      profile_id: profileId,
+      selection: { provider: "codex", model: "next-model", effort: "high" },
+    })) as ViberSession;
+
+    // Scheduled instruction run must not inject <viber_memory>.
+    const schedule: ViberSchedule = {
+      id: randomUUID(),
+      name: "Nightly",
+      instructions: "Check status",
+      task: { kind: "instruction" },
+      cadence: { kind: "interval", minutes: 5 },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: null,
+      status: "active",
+    };
+
+    const scheduledRequests = provider.requests.length;
+
+    // The fixture provider returns no schedule verification, so the run fails after dispatch.
+    await expect(
+      engine.viberSessions.runScheduledInstruction(
+        profileId,
+        session.id,
+        schedule,
+        null,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ kind: "unverified" });
+
+    expect(provider.requests.length).toBe(scheduledRequests + 1);
+    expect(provider.requests.at(-1)?.systemInstructions ?? "").not.toContain("<viber_memory>");
+
+    // Delegated turn (delivered via delegation) must not inject <viber_memory>.
+    const delegatedMessageId = randomUUID();
+
+    engine.viberSessions.deliver(
+      {
+        session_id: session.id,
+        profile_id: profileId,
+        request_id: delegatedMessageId,
+        content: "Delegated task",
+        history_ids: [],
+      },
+      { framing: "Delegated from Reviewer." },
+    );
+
+    await expect
+      .poll(
+        () =>
+          engine.viberSessions.store
+            .detail(session.id, profileId)
+            .messages.find(({ id }) => id === delegatedMessageId)?.status,
+      )
+      .toBe("completed");
+
+    expect(provider.requests.at(-1)?.systemInstructions).not.toContain("<viber_memory>");
+
+    // Explicitly configured memory model on a disabled provider fails rather than switching.
+    const settings = engine.db.settings();
+
+    await rpc.call("settings.save", {
+      ...settings,
+      disabled_providers: ["codex"],
+      viber_memory: {
+        ...settings.viber_memory,
+        model: { provider: "codex", model: "next-model", effort: "high" },
+      },
+    });
+
+    const beforeRequests = provider.requests.length;
+    await rpc.call("viber.memory.sync", {});
+    await expect.poll(() => engine.memory.status().running).toBe(false);
+
+    expect(engine.memory.status().last_error).toBe(
+      "Codex is disabled. Enable it in Settings → AI Providers, or choose another provider.",
+    );
+
+    expect(provider.requests.length).toBe(beforeRequests);
+  } finally {
+    await rpc.close();
+    await engine.close();
+  }
 });
