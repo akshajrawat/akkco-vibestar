@@ -8,7 +8,7 @@ import { shellTool } from "../../tools/shell";
 import { browserTool } from "../../tools/computer/browser";
 import { UserActions } from "../../tools/user-actions/service";
 import { skillTool, systemInstructions } from "../../tools/skills/registry";
-
+import { chatSkillInstructions } from "../../tools/skills/discovery";
 import type { Engine } from "../engine";
 import type { AgentRunner } from "../agents/agent-runner";
 import type { EngineScheduling } from "./scheduling";
@@ -17,7 +17,11 @@ import { ViberSessionStore, ViberStore } from "../../vibers/store";
 import { ViberSessionSendSchema } from "../../vibers/contracts";
 import { historyInstructions } from "../../vibers/continuity/handoff";
 import { prepareManagedWorkspace } from "../../workspace/managed";
-import { AdeError } from "../../domain";
+import { AdeError, now } from "../../domain";
+import { validateMemorySuggestion } from "../../vibers/memory/evidence";
+import { MemorySuggestionSchema } from "../../vibers/memory/contracts";
+import type { MemorySaveOutcome } from "../../vibers/memory/memory";
+import { memorySuggestionInstructions } from "../../vibers/memory/local";
 import { parseLine } from "../providers/contracts";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
 import { providerTraits, routineDiagnostic } from "../providers/registry";
@@ -468,13 +472,27 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             signal,
           );
 
+          const repositoryId = this.store.session(input.session_id, input.profile_id).repository_id;
+
+          const selectedSkills =
+            delivered || checkout || snapshot.nativeContinuation
+              ? ""
+              : await chatSkillInstructions(
+                  snapshot.originalPrompt ?? input.content,
+                  snapshot.execution.provider,
+                  this.host.db.settings().disabled_providers,
+                  repositoryId
+                    ? [workspace, this.host.db.repository(repositoryId).path]
+                    : [workspace],
+                );
+
           const memory = this.host.memory;
 
           const scope = {
             profileId: input.profile_id,
             sessionId: input.session_id,
             messageId: input.request_id,
-            repositoryId: this.store.session(input.session_id, input.profile_id).repository_id,
+            repositoryId,
             provider: snapshot.execution.provider,
           };
 
@@ -487,6 +505,121 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
           const suggestionSignal = userMessage ? memory.suggestionSignal(input.content) : undefined;
 
           const suggestions: unknown[] = [];
+          const memoryOutcomes: MemorySaveOutcome[] = [];
+          const memoryRejections: string[] = [];
+          const compare = this.runner.compareMemories(snapshot.execution.provider);
+
+          const directMemoryRequest =
+            /(?:^|[.!?]\s+|\n)\s*(?:please\s+)?(?:save\b[^.!?\r\n]{0,100}\b(?:memory|memories|preference|fact)\b|remember\b|update (?:my|the) (?:preference|memory)\b)/i.test(
+              input.content,
+            );
+
+          const memoryInstructions = suggestionSignal
+            ? memorySuggestionInstructions
+            : userMessage &&
+                directMemoryRequest &&
+                !this.host.db.displaySettings().viber_memory.automatic_saving
+              ? "Memory saving is turned off in Settings. Tell the user the request could not be saved."
+              : undefined;
+
+          let memoryRequests = 0;
+          let waitingForMemory = 0;
+
+          const activity = (data: Record<string, unknown>) => {
+            this.host.db.run(
+              `INSERT INTO utility_events(run_id,timestamp,kind,data,raw,stream)
+               SELECT run_id,?,'context.activity',?,'','host' FROM viber_messages
+               WHERE id=? AND session_id=? AND run_id IS NOT NULL`,
+              now(),
+              JSON.stringify(data),
+              input.request_id,
+              input.session_id,
+            );
+
+            this.host.changed(input.session_id);
+          };
+
+          const memoryActivity = (status: "pending" | "completed" | "interrupted") =>
+            activity({
+              call_id: "memory-save",
+              tool: "save_memory",
+              status,
+              outcomes: memoryOutcomes,
+              reasons: memoryRejections,
+              count: memoryRequests,
+              waiting: waitingForMemory > 0,
+            });
+
+          const saveFailure = "The host could not finish saving a memory.";
+
+          const saveMemory: NativeTool = {
+            name: "save_memory",
+            description: memorySuggestionInstructions,
+            input: MemorySuggestionSchema,
+            run: async (raw, toolSignal) => {
+              if (!suggestionSignal || suggestionSignal.aborted || memoryRequests >= 3) {
+                return {
+                  outcome: "skipped",
+                  reason: "Memory saving is unavailable for this request.",
+                };
+              }
+
+              memoryRequests++;
+              const suggestion = MemorySuggestionSchema.parse(raw);
+              const validated = validateMemorySuggestion(input.content, suggestion);
+
+              const reason =
+                suggestion.scope === "repository" && !scope.repositoryId
+                  ? "No repository is attached to this chat."
+                  : !validated
+                    ? "The request did not quote one lasting fact from your message."
+                    : undefined;
+
+              if (reason) {
+                memoryOutcomes.push("skipped");
+                memoryRejections.push(reason);
+                memoryActivity("pending");
+
+                return { outcome: "skipped", reason };
+              }
+
+              if (!suggestion.wait_for_result && !directMemoryRequest && !validated?.correction) {
+                suggestions.push(suggestion);
+                memoryActivity("pending");
+
+                return { queued: true };
+              }
+
+              waitingForMemory++;
+              memoryActivity("pending");
+              const saveSignal = AbortSignal.any([suggestionSignal, toolSignal]);
+
+              const [result] = await memory.learn(
+                scope,
+                input.content,
+                [suggestion],
+                saveSignal,
+                compare,
+                undefined,
+                "pending",
+              );
+
+              waitingForMemory--;
+              if (!result && saveSignal.aborted) {
+                memoryActivity("interrupted");
+                return { outcome: "skipped", reason: "Memory saving was interrupted." };
+              }
+
+              const outcome = result ?? "skipped";
+              memoryOutcomes.push(outcome);
+              if (outcome === "skipped") {
+                memoryRejections.push(saveFailure);
+              }
+
+              memoryActivity(waitingForMemory || suggestions.length ? "pending" : "completed");
+              return { outcome, ...(outcome === "skipped" ? { reason: saveFailure } : {}) };
+            },
+          };
 
           signal.throwIfAborted();
 
@@ -502,7 +635,22 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
             const tools = [
               skillTool,
-              this.store.historyTool(input.session_id, input.request_id),
+              this.store.contextTool(
+                scope,
+                memory,
+                (result) =>
+                  activity({
+                    tool: "get_context",
+                    status: "completed",
+                    ...result,
+                    query: result.query && redact(result.query),
+                  }),
+                Boolean(checkout),
+                !checkout && this.store.workspace(workspaceSessionId).repo_id === scope.repositoryId
+                  ? scope.repositoryId
+                  : null,
+              ),
+              ...(suggestionSignal ? [saveMemory] : []),
               evidence.tool,
               ...schedulingTools(
                 this.host.schedules,
@@ -567,6 +715,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 snapshot.execution,
                 {
                   prompt: snapshot.prompt,
+                  selectedSkills,
                   purpose: `${snapshot.profile.name} session`,
                   workspace,
                   sharedComputer,
@@ -581,7 +730,12 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                           .filter(Boolean)
                           .join("\n\n")
                       : systemInstructions,
-                  turnInstructions: historyInstructions(input.continue_message_id),
+                  turnInstructions: [
+                    historyInstructions(input.continue_message_id),
+                    memoryInstructions,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n"),
                   conversation: snapshot.conversation,
                   originalPrompt: snapshot.originalPrompt,
                   viberSession: {
@@ -589,17 +743,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                     messageId: input.request_id,
                     checkoutSessionId: checkout?.sessionId,
                   },
-                  memory: {
-                    service: memory,
-                    scope,
-                    suggest: suggestionSignal
-                      ? (value) => {
-                          if (!suggestionSignal.aborted && suggestions.length < 3) {
-                            suggestions.push(value);
-                          }
-                        }
-                      : undefined,
-                  },
+                  memory: { service: memory, scope },
                 },
               );
             } finally {
@@ -631,10 +775,33 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             : await run();
 
           this.store.finish(input.request_id, "completed", output);
-          if (suggestionSignal) {
-            memory.learn(scope, input.content, suggestions, suggestionSignal);
+          if (suggestionSignal && suggestions.length) {
+            void memory.learn(
+              scope,
+              input.content,
+              suggestions,
+              suggestionSignal,
+              compare,
+              (outcomes) => {
+                memoryOutcomes.push(...outcomes);
+                if (outcomes.length !== suggestions.length || outcomes.includes("skipped")) {
+                  memoryRejections.push(saveFailure);
+                }
+
+                memoryActivity("completed");
+              },
+            );
+          } else if (memoryRequests) {
+            memoryActivity("completed");
           }
         } catch (error) {
+          this.host.db.run(
+            `UPDATE utility_events SET data=json_set(data,'$.status','interrupted') WHERE kind='context.activity'
+              AND json_extract(data,'$.tool')='save_memory' AND json_extract(data,'$.status')='pending'
+              AND run_id=(SELECT run_id FROM viber_messages WHERE id=?)`,
+            input.request_id,
+          );
+
           this.store.finish(
             input.request_id,
             signal.aborted ? (this.state.closed ? "interrupted" : "cancelled") : "failed",

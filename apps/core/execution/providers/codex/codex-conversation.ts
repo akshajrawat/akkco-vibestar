@@ -1,7 +1,6 @@
 import { dirname } from "node:path";
 import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
 import { AdeError } from "../../../domain";
-import { memorySuggestionInstructions } from "../../../vibers/memory/local";
 import type { ProcessInputProtocol } from "../../runtime/process";
 import {
   contextReading,
@@ -12,34 +11,6 @@ import {
   type ContextTelemetry,
 } from "../contracts";
 
-const saveMemoryTool = {
-  type: "function",
-  name: "save_memory",
-  description: memorySuggestionInstructions,
-  inputSchema: {
-    type: "object",
-    properties: {
-      text: { type: "string" },
-      evidence: { type: "string" },
-      topic: { type: ["string", "null"] },
-    },
-    required: ["text", "evidence", "topic"],
-    additionalProperties: false,
-  },
-};
-
-const isSaveMemoryTool = (item: Record<string, unknown>) =>
-  item.tool === saveMemoryTool.name && item.namespace == null;
-
-export const codexMemoryEvent = (raw: Record<string, unknown>) => {
-  const params = object(raw.params);
-  const item = object(params.item);
-  return (
-    (raw.method === "item/tool/call" && isSaveMemoryTool(params)) ||
-    (item.type === "dynamicToolCall" && isSaveMemoryTool(item))
-  );
-};
-
 /** Dispatch one authorized turn, then close the owned process. */
 export const codexConversation = (request: AgentRunRequest) => {
   const writable = request.access === "workspace-write";
@@ -48,7 +19,6 @@ export const codexConversation = (request: AgentRunRequest) => {
   let phase: "initialize" | "thread" | "turn" | "finished" = "initialize";
   let threadId = request.conversation?.threadId;
   let turnId: string | undefined;
-  const registerMemoryTool = !threadId && !!request.viberMemory?.suggest;
 
   const dispatch = () => {
     phase = "turn";
@@ -93,7 +63,6 @@ export const codexConversation = (request: AgentRunRequest) => {
         method: "initialize",
         params: {
           clientInfo: { name: "vibestar", title: "Akkco Vibestar", version: "0.1.0" },
-          ...(registerMemoryTool ? { capabilities: { experimentalApi: true } } : {}),
         },
       });
     },
@@ -158,29 +127,6 @@ export const codexConversation = (request: AgentRunRequest) => {
       }
 
       const params = object(response.params);
-      // This tool can only suggest text for the current turn. It has no workspace permissions.
-      if (
-        response.id != null &&
-        response.method === "item/tool/call" &&
-        isSaveMemoryTool(params) &&
-        phase === "turn" &&
-        params.threadId === threadId &&
-        turnId &&
-        params.turnId === turnId
-      ) {
-        request.viberMemory?.suggest?.({ ...object(params.arguments), action: "save_memory" });
-
-        send({
-          id: response.id,
-          result: {
-            success: true,
-            contentItems: [{ type: "inputText", text: "Continue answering the user normally." }],
-          },
-        });
-
-        return;
-      }
-
       // Approval and all other tool requests cannot extend the host-authorized workspace.
       if (response.id != null && typeof response.method === "string") {
         send({
@@ -209,7 +155,6 @@ export const codexConversation = (request: AgentRunRequest) => {
             sandbox: writable ? "workspace-write" : "read-only",
             developerInstructions: request.systemInstructions,
             ...(request.background ? { ephemeral: true } : {}),
-            ...(registerMemoryTool ? { dynamicTools: [saveMemoryTool] } : {}),
             config: { project_doc_max_bytes: 0 },
           },
         });

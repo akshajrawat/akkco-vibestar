@@ -24,8 +24,9 @@ const topic = z
   .regex(/^[\p{L}\p{N}][\p{L}\p{N} .+#/&-]*$/u);
 
 export const MemorySuggestionSchema = z.strictObject({
-  action: z.literal("save_memory"),
+  scope: z.enum(["viber", "repository"]),
   text: z.string().trim().min(1).max(320),
   evidence: z.string().trim().min(1).max(500),
-  topic: topic.nullable(),
+  topic: topic.nullable().optional(),
+  wait_for_result: z.boolean().optional(),
 });

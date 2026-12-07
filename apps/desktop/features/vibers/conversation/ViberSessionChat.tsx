@@ -16,6 +16,7 @@ import { getTaskView, useTaskView, updateTaskView } from "../../chat/drafts";
 import { Button } from "../../../components/ui/button";
 import { ProviderIcon } from "../../../components/ui/ProviderIcon";
 import { Composer, composerContent } from "../../chat/Composer";
+import { splitSkillReferences } from "../../chat/SkillChips";
 import { ChatSurface } from "../../chat/ChatSurface";
 import { AgentTimeline } from "../../chat/AgentTimeline";
 import { RunError } from "../../chat/RunError";
@@ -315,7 +316,7 @@ const SessionChat = ({
       requestId = request.id;
       setSubmitted(pendingViberMessage(request.id, sessionId, content));
       if (clearDraft) {
-        updateTaskView(id, { draft: "", draftContext: [] });
+        updateTaskView(id, { draft: "", draftContext: [], draftSkills: [] });
       }
 
       const message = await rpc<ViberMessage>("viber.session.send", {
@@ -350,6 +351,7 @@ const SessionChat = ({
           updateTaskView(id, {
             draft: previousDraft.draft,
             draftContext: previousDraft.draftContext,
+            draftSkills: previousDraft.draftSkills,
           });
         }
 
@@ -534,9 +536,10 @@ const SessionChat = ({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() =>
-                      updateTaskView(id, { draft: originalTurn.content, draftContext: [] })
-                    }
+                    onClick={() => {
+                      const { text, skills } = splitSkillReferences(originalTurn.content);
+                      updateTaskView(id, { draft: text, draftSkills: skills, draftContext: [] });
+                    }}
                   >
                     Edit original prompt
                   </Button>
@@ -553,6 +556,8 @@ const SessionChat = ({
             placeholder={`Ask ${profile.name} anything…`}
             sendLabel="Send message"
             onSend={() => void send()}
+            skillScope={{ session_id: sessionId, profile_id: profile.id }}
+            skillProviderRevision={settings?.disabled_providers?.join(",")}
             onContinue={
               eligibleContinueMessageId && !active
                 ? {

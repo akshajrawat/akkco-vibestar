@@ -474,6 +474,7 @@ export const App = () => {
                     key={chatProfile.id}
                     profile={chatProfile}
                     profiles={profiles}
+                    repositories={snapshot?.repositories}
                     revision={revision}
                     computerSupported={computerSupported}
                     settings={snapshot?.settings}

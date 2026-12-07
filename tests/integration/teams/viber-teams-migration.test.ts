@@ -26,7 +26,7 @@ const createDataRoot = async () => {
 const tableNames = (engine: Engine) =>
   engine.db
     .all<{ name: string }>(
-      "SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'viber_team%' ORDER BY name",
+      "SELECT name FROM pragma_table_list WHERE type IN ('table','virtual') AND name LIKE 'viber_team%' ORDER BY name",
     )
     .map(({ name }) => name);
 
@@ -188,6 +188,7 @@ it("migrates draft team metadata and drops handoff-only tables while preserving 
 
     expect(tableNames(engine)).toEqual([
       "viber_team_messages",
+      "viber_team_messages_fts",
       "viber_team_participants",
       "viber_team_removals",
       "viber_team_threads",
@@ -248,6 +249,7 @@ it("adds current team tables to a draft schema-0 database that has no team data"
 
     expect(tableNames(engine)).toEqual([
       "viber_team_messages",
+      "viber_team_messages_fts",
       "viber_team_participants",
       "viber_team_removals",
       "viber_team_threads",

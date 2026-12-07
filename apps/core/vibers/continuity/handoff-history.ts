@@ -21,6 +21,7 @@ interface HistoryRow {
   status: string;
   content: string;
   continuation: string | null;
+  created_at: string;
 }
 
 export const loadHandoffHistory = (
@@ -54,7 +55,7 @@ export const loadHandoffHistory = (
 
   const rows = db.all<HistoryRow>(
     `WITH eligible AS (
-      SELECT m.rowid,m.id,m.run_id,m.role,m.status,m.content,m.timeline_kind,
+      SELECT m.rowid,m.id,m.run_id,m.role,m.status,m.content,m.timeline_kind,m.created_at,
         json_extract(m.configuration,'$.continue_message_id') AS continuation,
         EXISTS (SELECT 1 FROM viber_memory_private_runs p WHERE p.run_id=m.run_id) AS private
       FROM viber_messages m LEFT JOIN utility_runs r ON r.id=m.run_id
@@ -63,7 +64,7 @@ export const loadHandoffHistory = (
           OR (? AND m.status<>'pending'))
         AND (? IS NULL OR r.conversation_id IS NOT ? OR r.provider IS NOT ?)
     )
-    SELECT rowid,0 AS sequence,'message' AS kind,id,role,status,content,continuation
+    SELECT rowid,0 AS sequence,'message' AS kind,id,role,status,content,continuation,created_at
       FROM eligible WHERE id<>? AND (role='user' OR (NOT private AND (? OR run_id IS NOT NULL OR content<>?)))
     UNION ALL
     SELECT m.rowid,e.id,e.kind,'event:'||e.id,'assistant',m.status,
@@ -71,7 +72,7 @@ export const loadHandoffHistory = (
         CASE WHEN json_extract(e.raw,'$.event')='step_update'
           AND json_extract(e.raw,'$.step_update.text') IS NULL
           THEN json_remove(e.data,'$.text') ELSE e.data END
-        ELSE e.data END,NULL
+        ELSE e.data END,NULL,e.timestamp
       FROM eligible m JOIN utility_events e ON e.run_id=m.run_id
       WHERE m.role='user' AND m.timeline_kind IS NULL AND NOT m.private AND e.stream='stdout'
         AND (e.kind='command.finished' OR e.kind='command.started' OR e.kind='command.output'
@@ -100,6 +101,7 @@ export const loadHandoffHistory = (
         role: row.role,
         kind: "message",
         status: row.status,
+        created_at: row.created_at,
         content:
           row.role === "user"
             ? withoutAttachments(row.continuation ? continueLabel : row.content)
@@ -125,6 +127,7 @@ export const loadHandoffHistory = (
           role: "assistant",
           kind: "message",
           status: row.status,
+          created_at: row.created_at,
           content,
         } as const;
 
@@ -154,6 +157,7 @@ export const loadHandoffHistory = (
             role: "assistant",
             kind: "command",
             status: text(data.status) || "completed",
+            created_at: row.created_at,
             content: [
               command && `Command: ${command}`,
               typeof data.exit_code === "number" && `Exit code: ${data.exit_code}`,

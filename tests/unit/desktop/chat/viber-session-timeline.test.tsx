@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 import { AgentTimeline } from "../../../../apps/desktop/features/chat/AgentTimeline";
 import type { AgentEvent, Run } from "../../../../apps/desktop/lib/types";
@@ -389,4 +389,275 @@ it("shows the sending Viber's avatar and bubble color instead of the generic lab
   expect(bubble.style.getPropertyValue("--viber-message-bg")).toBe("#123456");
   expect(bubble.querySelector("h3")?.textContent).toBe("Reviewer · completed");
   expect(bubble.querySelector("strong")?.textContent).toBe("good");
+});
+
+it("opens per-reply native activity for context source/count and updates background memory from queued to saved", () => {
+  const completedRun: Run = {
+    ...run,
+    status: "completed",
+    ended_at: "2026-11-17T12:00:05.000Z",
+    output: JSON.stringify({ summary: "Here is the summary." }),
+  };
+
+  const contextEvent: AgentEvent = {
+    ...event,
+    id: 1,
+    kind: "context.activity",
+    data: JSON.stringify({
+      tool: "get_context",
+      status: "completed",
+      source: "both",
+      count: 3,
+      query: "release notes",
+    }),
+    stream: "host",
+  };
+
+  const queuedMemoryEvent: AgentEvent = {
+    ...event,
+    id: 2,
+    kind: "context.activity",
+    data: JSON.stringify({
+      call_id: "memory-save",
+      tool: "save_memory",
+      status: "pending",
+      count: 1,
+    }),
+    stream: "host",
+  };
+
+  const view = render(
+    <AgentTimeline typing runs={[completedRun]} events={[contextEvent, queuedMemoryEvent]} />,
+  );
+
+  expect(screen.getByText("Here is the summary.")).toBeTruthy();
+
+  const contextStatus = screen.getByText("Context fetched");
+  const contextDetails = contextStatus.closest("details")!;
+  expect(contextDetails.open).toBe(false);
+
+  fireEvent.click(contextDetails.querySelector("summary")!);
+  expect(contextDetails.open).toBe(true);
+  expect(contextDetails.textContent).toContain("Memory and chat history · 3 results");
+  expect(contextDetails.textContent).toContain("release notes");
+
+  const memoryStatus = screen.getByText("Memory queued");
+  const memoryDetails = memoryStatus.closest("details")!;
+  expect(memoryDetails.open).toBe(false);
+  fireEvent.click(memoryDetails.querySelector("summary")!);
+  expect(memoryDetails.open).toBe(true);
+  expect(memoryDetails.textContent).not.toContain("suggestion");
+
+  const savedMemoryEvent: AgentEvent = {
+    ...queuedMemoryEvent,
+    id: 3,
+    data: JSON.stringify({
+      call_id: "memory-save",
+      tool: "save_memory",
+      status: "completed",
+      outcomes: ["saved"],
+      count: 1,
+    }),
+  };
+
+  view.rerender(
+    <AgentTimeline
+      typing
+      runs={[completedRun]}
+      events={[contextEvent, queuedMemoryEvent, savedMemoryEvent]}
+    />,
+  );
+
+  expect(screen.queryByText("Memory queued")).toBeNull();
+
+  const savedStatus = screen.getByText("Memory saved");
+  const savedDetails = savedStatus.closest("details")?.textContent;
+
+  expect(savedDetails).toContain("1 saved");
+  expect(savedDetails).not.toContain("suggestion");
+  expect(savedDetails).not.toContain("0 updated");
+  expect(savedDetails).not.toContain("0 already remembered");
+});
+
+it("groups multiple get_context lookups and shows memory rejection reasons without zero counters", () => {
+  const completedRun: Run = {
+    ...run,
+    status: "completed",
+    ended_at: "2026-11-17T12:00:05.000Z",
+    output: JSON.stringify({ summary: "Checked memory and history." }),
+  };
+
+  const memoryLookup: AgentEvent = {
+    ...event,
+    id: 10,
+    kind: "context.activity",
+    data: JSON.stringify({
+      tool: "get_context",
+      status: "completed",
+      source: "memory",
+      count: 2,
+      query: "python preference",
+    }),
+    stream: "host",
+  };
+
+  const historyLookup: AgentEvent = {
+    ...event,
+    id: 11,
+    kind: "context.activity",
+    data: JSON.stringify({
+      tool: "get_context",
+      status: "completed",
+      source: "history",
+      count: 1,
+      query: "release notes",
+    }),
+    stream: "host",
+  };
+
+  const rejectedMemory: AgentEvent = {
+    ...event,
+    id: 12,
+    kind: "context.activity",
+    data: JSON.stringify({
+      call_id: "memory-save",
+      tool: "save_memory",
+      status: "completed",
+      outcomes: ["skipped"],
+      reasons: ["No repository is attached to this chat."],
+      count: 1,
+    }),
+    stream: "host",
+  };
+
+  render(
+    <AgentTimeline
+      typing
+      runs={[completedRun]}
+      events={[memoryLookup, historyLookup, rejectedMemory]}
+    />,
+  );
+
+  expect(screen.getAllByText(/Context fetched/)).toHaveLength(1);
+  const groupedStatus = screen.getByText("Context fetched · 2 lookups");
+  const groupedDetails = groupedStatus.closest("details")!;
+  fireEvent.click(groupedDetails.querySelector("summary")!);
+  expect(groupedDetails.textContent).toContain("Memory · 2 results");
+  expect(groupedDetails.textContent).toContain("python preference");
+  expect(groupedDetails.textContent).toContain("Chat history · 1 result");
+  expect(groupedDetails.textContent).toContain("release notes");
+
+  const memoryStatus = screen.getByText("No memory saved");
+  const memoryDetails = memoryStatus.closest("details")!;
+  fireEvent.click(memoryDetails.querySelector("summary")!);
+  expect(memoryDetails.textContent).toContain("No repository is attached to this chat.");
+  expect(memoryDetails.textContent).not.toContain("suggestion");
+  expect(memoryDetails.textContent).not.toContain("0 saved");
+  expect(memoryDetails.textContent).not.toContain("0 updated");
+  expect(memoryDetails.textContent).not.toContain("0 already remembered");
+});
+
+it("renders assistant markdown semantics, table scroll wrapper, code copy/wrap controls, and safe external links", async () => {
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn().mockResolvedValue(undefined);
+
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+
+  try {
+    const markdownReply = [
+      "# Heading 1",
+      "",
+      "## Heading 2",
+      "",
+      "1. First step",
+      "   - Nested bullet",
+      "",
+      "- [x] Done task",
+      "- [ ] Pending task",
+      "",
+      "> Quoted note",
+      "",
+      "Use `npm test` before shipping.",
+      "",
+      "| Column | Status |",
+      "| --- | --- |",
+      "| Build | Ready |",
+      "",
+      "```ts",
+      "const value = 42;",
+      "```",
+      "",
+      "See [Docs](https://example.com/docs) and [Ignore](javascript:alert(1)).",
+    ].join("\n");
+
+    render(
+      <AgentTimeline
+        runs={[]}
+        events={[]}
+        messages={[
+          {
+            id: "assistant-markdown",
+            role: "assistant",
+            content: markdownReply,
+            created_at: run.started_at,
+            status: "completed",
+          },
+        ]}
+      />,
+    );
+
+    const bubble = document.querySelector<HTMLElement>('[data-message-id="assistant-markdown"]')!;
+    const scoped = within(bubble);
+
+    expect(bubble.querySelector("h1")?.textContent).toBe("Heading 1");
+    expect(bubble.querySelector("h2")?.textContent).toBe("Heading 2");
+    expect(bubble.querySelector("ol > li ul > li")?.textContent).toBe("Nested bullet");
+
+    const checkboxes = bubble.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0].checked).toBe(true);
+    expect(checkboxes[1].checked).toBe(false);
+
+    expect(bubble.querySelector("blockquote")?.textContent).toContain("Quoted note");
+
+    const inlineCode = Array.from(bubble.querySelectorAll("code")).find(
+      (node) => !node.closest("pre"),
+    );
+
+    expect(inlineCode?.textContent).toBe("npm test");
+
+    const table = bubble.querySelector("table")!;
+    expect(table.querySelectorAll("thead th").length).toBe(2);
+    expect(table.querySelector("tbody td")?.textContent).toBe("Build");
+    const tableRegion = scoped.getByRole("region", { name: "Scrollable table" });
+    expect(tableRegion.contains(table)).toBe(true);
+
+    const codeBlock = bubble.querySelector<HTMLElement>(".code-block")!;
+    expect(within(codeBlock).getByText("ts")).toBeTruthy();
+    expect(codeBlock.getAttribute("data-wrap")).toBe("false");
+
+    fireEvent.click(within(codeBlock).getByRole("button", { name: "Copy code" }));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(String(writeText.mock.calls[0][0]).trimEnd()).toBe("const value = 42;");
+    expect(await within(codeBlock).findByRole("button", { name: "Code copied" })).toBeTruthy();
+
+    const wrapToggle = within(codeBlock).getByRole("button", { name: "Wrap code lines" });
+    expect(wrapToggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(wrapToggle);
+    expect(wrapToggle.getAttribute("aria-pressed")).toBe("true");
+    expect(codeBlock.getAttribute("data-wrap")).toBe("true");
+
+    const safeLink = scoped.getByRole("link", { name: "Docs" });
+    expect(safeLink.getAttribute("href")).toBe("https://example.com/docs");
+    expect(bubble.querySelector('a[href^="javascript:"]')).toBeNull();
+  } finally {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    } else {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  }
 });

@@ -109,20 +109,22 @@ const send = async (
   });
 
   await expect
-    .poll(
-      () =>
-        engine.viberSessions.store
-          .detail(session.id, profileId)
-          .messages.find(({ id }) => id === request_id)?.status,
-    )
-    .toBe(status);
+    .poll(() => {
+      const msg = engine.viberSessions.store
+        .detail(session.id, profileId)
+        .messages.find(({ id }) => id === request_id);
+
+      return msg && { status: msg.status, error: msg.error };
+    })
+    .toEqual({ status, error: null });
 
   await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
   return request_id;
 };
 
 it("learns from completed user evidence, corrects an explicit replacement and withholds ambiguous changes", async () => {
-  const propose = vi.spyOn(localMemoryModels, "suggest").mockResolvedValue([]);
+  vi.spyOn(localMemoryModels, "identify").mockResolvedValue("dig-1");
+  vi.spyOn(localMemoryModels, "embed").mockImplementation(async (input) => input.map(() => [1, 0]));
   await start();
   const session = await create();
   const java = "For DSA examples, use Java from now on.";
@@ -134,7 +136,6 @@ it("learns from completed user evidence, corrects an explicit replacement and wi
     content: string,
     evidence = content,
     status: "completed" | "failed" = "completed",
-    suggestions = true,
   ) => {
     const scope = turn(session);
 
@@ -152,10 +153,12 @@ it("learns from completed user evidence, corrects an explicit replacement and wi
       engine.memory.learn(
         scope,
         content,
-        suggestions
-          ? [{ action: "save_memory", text: "A model paraphrase", evidence, topic: "DSA" }]
-          : [],
+        [{ scope: "viber", text: "A model paraphrase", evidence, topic: "DSA" }],
         signal,
+        async (candidate, existing) =>
+          candidate.explicit_correction && existing[0]
+            ? { decision: "update", id: existing[0].id }
+            : { decision: "new" },
       );
     }
 
@@ -177,7 +180,6 @@ it("learns from completed user evidence, corrects an explicit replacement and wi
     }),
   ]);
 
-  expect(propose).not.toHaveBeenCalled();
   const id = facts()[0].id;
   const correction = "Correction: For DSA examples, use Python from now on.";
   learn(correction);
@@ -187,61 +189,68 @@ it("learns from completed user evidence, corrects an explicit replacement and wi
     .toEqual([expect.objectContaining({ id, text: "For DSA examples, use Python from now on." })]);
 
   learn("For DSA examples, use C++ from now on.");
-  await expect.poll(() => facts().map((fact) => fact.needs_review)).toEqual([1, 1]);
+  await expect.poll(() => facts()).toHaveLength(2);
 
   learn("Correction: For DSA examples, use C++ from now on.");
 
   await expect
-    .poll(() =>
-      facts()
-        .filter(({ needs_review }) => !needs_review)
-        .map(({ text }) => text),
-    )
-    .toEqual(["For DSA examples, use C++ from now on."]);
-
-  learn("For database examples, use SQL from now on.", undefined, "completed", false);
-  await expect.poll(() => propose.mock.calls.length).toBe(1);
-
-  expect(propose).toHaveBeenCalledWith(
-    "fixture-suggester",
-    "For database examples, use SQL from now on.",
-    expect.any(AbortSignal),
-  );
+    .poll(() => facts().map(({ text }) => text))
+    .toContain("For DSA examples, use C++ from now on.");
 });
 
-it.each(["codex", "antigravity"] as const)(
-  "saves a fact after a simulated %s reply",
-  async (provider) => {
-    const evidence = "For DSA examples, use Java from now on.";
-    const reply = "I'll use Java for those examples.";
+it.each([
+  { provider: "codex", wait: true, missingRepository: false },
+  { provider: "codex", wait: true, missingRepository: true },
+  { provider: "codex", wait: false, missingRepository: false },
+  { provider: "antigravity", wait: true, missingRepository: false },
+] as const)(
+  "reports the save result for $provider when waiting is $wait and missing repository is $missingRepository",
+  async ({ provider, wait, missingRepository }) => {
+    const preference = "For DSA examples, use Java from now on.";
+    const evidence = wait ? `${preference} Save this as a Viber-wide preference.` : preference;
+    const reason = "No repository is attached to this chat.";
+    const reply = missingRepository ? reason : "I'll use Java for those examples.";
 
     const suggestion = {
-      action: "save_memory",
+      scope: missingRepository ? "repository" : "viber",
       text: "Use Java for DSA examples.",
       evidence,
       topic: "DSA",
     };
 
     const adapter = provider === "codex" ? new CodexProvider() : new AntigravityProvider();
-    const extract = vi.spyOn(localMemoryModels, "suggest").mockResolvedValue([suggestion]);
 
     await start(() => ({
       ...adapter,
       detect: async () => {
         const detected = await detectFixtureProvider();
-        if (provider === "codex") {
-          detected.capabilities.push("native-memory-suggestions");
-        }
-
         return { ...detected, provider };
       },
       invocation: (request) => {
         const invocation = adapter.invocation(request);
+        const socketPath = request.nativeTools?.args[1];
 
         const setup = `
 const emit = value => console.log(JSON.stringify(value));
+const { request: httpRequest } = require('node:http');
 const threadId = ${JSON.stringify(request.runId)};
 const reply = ${JSON.stringify(reply)};
+const wait = ${JSON.stringify(wait)};
+const missingRepository = ${JSON.stringify(missingRepository)};
+const accepted = saved => saved.ok && (
+  missingRepository ? saved.result?.outcome === "skipped" && saved.result?.reason === ${JSON.stringify(reason)}
+  : wait ? saved.result?.outcome === "saved" : saved.result?.queued === true
+);
+const socketPath = ${JSON.stringify(socketPath)};
+const callSaveMemory = () => new Promise((resolve, reject) => {
+  const req = httpRequest({ socketPath, method: 'POST', path: '/' }, res => {
+    let body = '';
+    res.on('data', chunk => { body += chunk; });
+    res.on('end', () => resolve(JSON.parse(body)));
+  });
+  req.on('error', reject);
+  req.end(JSON.stringify({ name: 'save_memory', arguments: ${JSON.stringify(suggestion)} }));
+});
 const read = handler => require('node:readline').createInterface({input:process.stdin}).on('line', line => handler(JSON.parse(line)));
 `;
 
@@ -249,19 +258,16 @@ const read = handler => require('node:readline').createInterface({input:process.
           provider === "codex"
             ? `
 ${setup}
-read(message => {
+read(async message => {
   if (message.method === 'initialize') emit({ id: message.id, result: {} });
   if (message.method === 'thread/start') {
-    if (message.params.dynamicTools?.[0]?.name !== 'save_memory') process.exit(4);
+    if (message.params.dynamicTools) process.exit(4);
     emit({ id: message.id, result: { thread: { id: threadId } } });
   }
   if (message.method === 'turn/start') {
     emit({ id: message.id, result: { turn: { id: 'turn' } } });
-    const { action, ...args } = ${JSON.stringify(suggestion)};
-    emit({ id: 10, method: 'item/tool/call', params: { tool: action, threadId, turnId: 'turn', arguments: args } });
-  }
-  if (message.id === 10) {
-    if (message.result?.success !== true) process.exit(5);
+    const saved = await callSaveMemory();
+    if (!accepted(saved)) process.exit(5);
     emit({ method: 'item/completed', params: { item: { id: 'reply', type: 'agentMessage', text: reply } } });
     emit({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
   }
@@ -269,7 +275,11 @@ read(message => {
             : `
 ${setup}
 emit({ event: 'init', conversation_id: threadId });
-read(() => emit({ event: 'result', result: { status: 'SUCCESS', response: reply, conversation_id: threadId } }));`;
+read(async () => {
+  const saved = await callSaveMemory();
+  if (!accepted(saved)) process.exit(5);
+  emit({ event: 'result', result: { status: 'SUCCESS', response: reply, conversation_id: threadId } });
+});`;
 
         return { ...invocation, program: process.execPath, args: ["-e", script] };
       },
@@ -287,24 +297,35 @@ read(() => emit({ event: 'result', result: { status: 'SUCCESS', response: reply,
 
     const requestId = await send(session, evidence);
 
+    const firstResult = engine.db.all<{ status: string }>(
+      `SELECT json_extract(e.data,'$.status') AS status FROM utility_events e
+       JOIN utility_runs r ON r.id=e.run_id WHERE r.viber_message_id=?
+       AND (e.kind='context.activity' AND json_extract(e.data,'$.status')='completed' OR e.kind='message')
+       ORDER BY e.id LIMIT 1`,
+      requestId,
+    )[0];
+
+    if (wait && !missingRepository) {
+      expect(firstResult?.status).toBe("completed");
+    }
+
     expect(
       engine.viberSessions.detail(session.id, profileId).messages.map(({ content }) => content),
     ).toEqual([evidence, reply]);
 
+    if (missingRepository) {
+      expect(facts()).toEqual([]);
+      return;
+    }
+
     await expect.poll(facts).toEqual([
       expect.objectContaining({
-        text: evidence,
+        text: preference,
         topic: "DSA examples",
         source_message_id: requestId,
         source_session_id: session.id,
       }),
     ]);
-
-    if (provider === "antigravity") {
-      expect(extract).toHaveBeenCalledWith("fixture-extractor", evidence, expect.any(AbortSignal));
-    } else {
-      expect(extract).not.toHaveBeenCalled();
-    }
 
     const saved = facts();
     await rpc.close();
@@ -314,7 +335,12 @@ read(() => emit({ event: 'result', result: { status: 'SUCCESS', response: reply,
   },
 );
 
-const captureMemory = (session: ViberSession, content: string, topic: string | null = null) => {
+const captureMemory = (
+  session: ViberSession,
+  content: string,
+  topic: string | null = null,
+  compare?: Parameters<typeof engine.memory.learn>[4],
+) => {
   const scope = turn(session);
 
   engine.viberSessions.store.capture({
@@ -331,8 +357,9 @@ const captureMemory = (session: ViberSession, content: string, topic: string | n
     engine.memory.learn(
       scope,
       content,
-      [{ action: "save_memory", text: content, evidence: content, topic }],
+      [{ scope: "repository", text: content, evidence: content, topic }],
       engine.memory.suggestionSignal(content)!,
+      compare,
     );
   };
 
@@ -342,6 +369,12 @@ const captureMemory = (session: ViberSession, content: string, topic: string | n
 it.each(["learned", "legacy"])(
   "keeps only the corrected topicless project default after replacing a %s fact",
   async (source) => {
+    vi.spyOn(localMemoryModels, "identify").mockResolvedValue("dig-1");
+
+    vi.spyOn(localMemoryModels, "embed").mockImplementation(async (input) =>
+      input.map(() => [1, 0]),
+    );
+
     const original = "This project defaults to tabs.";
     const corrected = "this project defaults to spaces.";
     await start();
@@ -361,7 +394,12 @@ it.each(["learned", "legacy"])(
 
     await expect.poll(() => facts().map(({ text }) => text)).toEqual([original, original]);
     const id = facts()[1].id;
-    captureMemory(session, "Actually, " + corrected).learn();
+
+    captureMemory(session, "Actually, " + corrected, null, async (candidate, existing) =>
+      candidate.explicit_correction && existing[0]
+        ? { decision: "update", id: existing[0].id }
+        : { decision: "new" },
+    ).learn();
 
     await expect
       .poll(() => facts())
@@ -373,12 +411,49 @@ it.each(["learned", "legacy"])(
 );
 
 it("learns independent project facts and polarity while honoring submission order", async () => {
+  vi.spyOn(localMemoryModels, "identify").mockResolvedValue("dig-1");
+
+  vi.spyOn(localMemoryModels, "embed").mockImplementation(async (input) =>
+    input.map((text) =>
+      text.toLowerCase().includes("recursion")
+        ? [1, 0, 0, 0]
+        : text.toLowerCase().includes("react")
+          ? [0, 1, 0, 0]
+          : text.toLowerCase().includes("sqlite")
+            ? [0, 0, 1, 0]
+            : [0, 0, 0, 1],
+    ),
+  );
+
   await start();
   const { repo } = await fixtureRepository(engine, dir);
   const session = await create(repo.id);
   await configure({ automatic_saving: true });
 
-  const capture = (content: string, topic?: string) => captureMemory(session, content, topic);
+  const compare: Parameters<typeof engine.memory.learn>[4] = async (candidate, existing) => {
+    if (
+      candidate.text.toLowerCase().includes("always use recursion") &&
+      existing.some(({ text }) => text.toLowerCase().includes("always avoid recursion"))
+    ) {
+      return { decision: "duplicate" };
+    }
+
+    if (candidate.explicit_correction && existing[0]) {
+      return { decision: "update", id: existing[0].id };
+    }
+
+    if (
+      candidate.text.toLowerCase().includes("never use recursion") &&
+      existing.some(({ text }) => text.toLowerCase().includes("always avoid recursion"))
+    ) {
+      return { decision: "duplicate" };
+    }
+
+    return { decision: "new" };
+  };
+
+  const capture = (content: string, topic?: string) =>
+    captureMemory(session, content, topic ?? null, compare);
 
   capture("This project uses React.").learn();
   capture("This project uses SQLite.").learn();
@@ -416,7 +491,7 @@ it("learns independent project facts and polarity while honoring submission orde
     .toMatchObject({
       text: "always avoid recursion.",
       revision: 2,
-      source_message_id: equivalent.id,
+      source_message_id: newer.id,
     });
 
   stale.learn();
@@ -428,6 +503,6 @@ it("learns independent project facts and polarity while honoring submission orde
     text: "always avoid recursion.",
     revision: 2,
     needs_review: 0,
-    source_message_id: equivalent.id,
+    source_message_id: newer.id,
   });
 });

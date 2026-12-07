@@ -1,4 +1,3 @@
-import { defaultViberMemorySettings } from "../../../core/vibers/memory/contracts";
 import type { Settings } from "../../lib/types";
 import { Select } from "../../components/ui/Select";
 
@@ -118,10 +117,6 @@ export const GeneralSettings = ({
                 viber_memory: {
                   ...value.viber_memory,
                   automatic_saving: enabled,
-                  suggestion_model:
-                    enabled && !value.viber_memory.suggestion_model
-                      ? defaultViberMemorySettings.suggestion_model
-                      : value.viber_memory.suggestion_model,
                 },
               });
             }}

@@ -717,40 +717,57 @@ it("reads saved history across resets and fresh threads while keeping it scoped 
   provider.mode = "wait";
   const current = await send(session, { content: "Current instruction", new_thread: true });
 
-  await expect
-    .poll(() => provider.requests.at(-1)?.nativeToolNames)
-    .toContain("read_conversation_history");
+  await expect.poll(() => provider.requests.at(-1)?.nativeToolNames).toContain("get_context");
 
-  const tool = engine.viberSessions.store.historyTool(session.id, current.id);
-  const read = (args: object) => tool.run(args, new AbortController().signal);
-
-  expect(read({})).toMatchObject({
-    items: [
-      { id: historical.id, role: "user" },
-      { role: "assistant" },
-      { role: "user" },
-      { id: oldReply.id, role: "assistant" },
-      { id: cleared.id, role: "user" },
-    ],
-    next_offset: null,
+  const tool = engine.viberSessions.store.contextTool({
+    profileId: session.profile_id,
+    sessionId: session.id,
+    messageId: current.id,
+    repositoryId: session.repository_id,
+    provider: session.selection.provider,
   });
 
-  expect(read({ item_id: cleared.id })).toMatchObject({ content: "Before the reset" });
-  expect(read({ item_id: oldReply.id })).toMatchObject({ content: oldReply.content });
+  const read = (args: object) => tool.run(args, new AbortController().signal);
+
+  await expect(read({})).resolves.toMatchObject({
+    history: {
+      items: [
+        { id: historical.id, role: "user" },
+        { role: "assistant" },
+        { role: "user" },
+        { id: oldReply.id, role: "assistant" },
+        { id: cleared.id, role: "user" },
+      ],
+      next_offset: null,
+    },
+  });
+
+  await expect(read({ item_id: cleared.id })).resolves.toMatchObject({
+    history: { content: "Before the reset" },
+  });
+
+  await expect(read({ item_id: oldReply.id })).resolves.toMatchObject({
+    history: { content: oldReply.content },
+  });
+
   expect(provider.requests.at(-1)?.prompt).not.toContain("Before the reset");
 
-  const first = read({ item_id: historical.id }) as { content: string; next_offset: number };
-
-  const rest = read({ item_id: historical.id, offset: first.next_offset }) as {
-    content: string;
-    next_offset: null;
+  const first = (await read({ item_id: historical.id })) as {
+    history: { content: string; next_offset: number };
   };
 
-  expect(first.content + rest.content).toBe(longText);
-  expect(rest.next_offset).toBeNull();
+  const rest = (await read({
+    item_id: historical.id,
+    offset: first.history.next_offset,
+  })) as {
+    history: { content: string; next_offset: null };
+  };
+
+  expect(first.history.content + rest.history.content).toBe(longText);
+  expect(rest.history.next_offset).toBeNull();
   for (const item of [outside, privateReply, current]) {
-    expect(read({ item_id: item.id })).toEqual({
-      error: "History item is unavailable in this conversation.",
+    await expect(read({ item_id: item.id })).resolves.toMatchObject({
+      history: { error: "History item is unavailable in this conversation." },
     });
   }
 
@@ -761,9 +778,9 @@ it("reads saved history across resets and fresh threads while keeping it scoped 
 
   await settled(session, "cancelled");
 
-  expect(read({ item_id: historical.id })).toEqual({
-    error: "History item is unavailable in this conversation.",
-  });
+  await expect(read({ item_id: historical.id })).rejects.toThrow(
+    "Context is available only to the active turn.",
+  );
 });
 
 it("grounds a follow-up about Continue in the interrupted message saved by Vibestar", async () => {
@@ -809,28 +826,39 @@ it("grounds a follow-up about Continue in the interrupted message saved by Vibes
   await expect.poll(() => provider.requests.at(-1)?.prompt).toBe(followup.content);
 
   expect(provider.requests.at(-1)?.systemInstructions).toContain(
-    "Use read_conversation_history before answering questions about earlier messages",
+    "Use get_context before answering questions about earlier messages",
   );
 
-  const tool = engine.viberSessions.store.historyTool(session.id, followup.id);
-  const signal = new AbortController().signal;
-
-  expect(tool.run({}, signal)).toMatchObject({
-    latest_continuation: { id: continuation.id, continue_message_id: interrupted.id },
-    items: expect.arrayContaining([
-      {
-        id: continuation.id,
-        role: "user",
-        kind: "message",
-        status: "completed",
-        continue_message_id: interrupted.id,
-      },
-    ]),
+  const tool = engine.viberSessions.store.contextTool({
+    profileId: session.profile_id,
+    sessionId: session.id,
+    messageId: followup.id,
+    repositoryId: session.repository_id,
+    provider: session.selection.provider,
   });
 
-  expect(tool.run({ item_id: interrupted.id }, signal)).toMatchObject({
-    status: "cancelled",
-    content: "niceone",
+  const signal = new AbortController().signal;
+
+  await expect(tool.run({}, signal)).resolves.toMatchObject({
+    history: {
+      latest_continuation: { id: continuation.id, continue_message_id: interrupted.id },
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          id: continuation.id,
+          role: "user",
+          kind: "message",
+          status: "completed",
+          continue_message_id: interrupted.id,
+        }),
+      ]),
+    },
+  });
+
+  await expect(tool.run({ item_id: interrupted.id }, signal)).resolves.toMatchObject({
+    history: {
+      status: "cancelled",
+      content: "niceone",
+    },
   });
 });
 

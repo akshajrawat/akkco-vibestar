@@ -334,7 +334,7 @@ it("creates and resumes a team watch and posts its change in the team chat", asy
   provider.script = () => [
     call("computer_browser", { action: "open", url: browserTarget }),
     call("trigger", monitor("Watch the team target")),
-    call("read_conversation_history"),
+    call("get_context"),
   ];
 
   const content = "@Implementer watch the target.";
@@ -353,7 +353,7 @@ it("creates and resumes a team watch and posts its change in the team chat", asy
 
   expect(JSON.parse(reply.content)[2]).toMatchObject({
     ok: true,
-    result: { items: [{ role: "user", status: "completed" }] },
+    result: { history: { items: [{ role: "user", status: "completed" }] } },
   });
 
   const teamList = () =>
@@ -1292,6 +1292,11 @@ it("carries forward legacy viber_pr_watches and old github rows without reviving
     ),
   ).toEqual([{ sealed: "text" }]);
 
+  engine.db.run("DROP TRIGGER viber_messages_fts_insert");
+  engine.db.run("DROP TRIGGER viber_messages_fts_update");
+  engine.db.run("DROP TRIGGER viber_messages_fts_delete");
+  engine.db.run("DROP TRIGGER viber_messages_fts_private");
+  engine.db.run("DROP TABLE viber_messages_fts");
   engine.db.run("ALTER TABLE viber_messages DROP COLUMN timeline_kind");
   engine.db.run("ALTER TABLE viber_schedules ADD COLUMN account TEXT");
 

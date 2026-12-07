@@ -142,12 +142,18 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Viber["Completed Viber turn"] --> Suggest["Model suggests a lasting fact"]
-    Settings["General Settings · Enable Memory"] --> Learn["Automatic saving"]
-    Learn --> Suggest --> Evidence["Validate user evidence"]
-    Evidence --> Storage["Local SQLite · Viber and repository/topic scope"]
-    Evidence -- "Correction to the repository's indentation default" --> Replace["Replace the previous fact"] --> Storage
-    Storage -. "Never sent to providers" .-> Providers["Provider turns"]
+    Viber["Viber chat turn"] --> Save["save_memory · Suggest a lasting fact"]
+    Save --> Evidence["Validate evidence and scope"]
+    Evidence --> Deduplicate["Exact match · Local vectors · Provider comparison when needed"]
+    Deduplicate --> Reply["Explicit save · Reply with the outcome"]
+    Deduplicate --> Background["Automatic suggestion · Save after the reply"]
+    Deduplicate --> Memory["SQLite · Per-Viber and repository memory"]
+    Viber --> Context["get_context · On demand"]
+    Context --> Memory
+    Context --> History["SQLite FTS5 · Saved messages and Continue references"]
+    Deduplicate --> SaveStatus["Expandable save outcome or reason"]
+    Context --> LookupActivity["One expandable lookup group per reply"]
+    Viber --> MarkdownReply["Reply · Structured Markdown, code controls, scrollable tables"]
 ```
 
 ```mermaid
@@ -274,6 +280,10 @@ flowchart LR
 ```mermaid
 flowchart LR
     Chat["Viber chat"] --> Provider["Codex · Claude Code · Antigravity"]
+    Chat -->|"Type $ or /"| Picker["Skills · Enabled providers and conversation workspace"]
+    Picker -->|"Select"| Chips["Removable skill chips"]
+    Chips -->|"Send"| Provider
+    Chips -->|"Sent"| SkillBadge["Skill badges in the conversation"]
     Chat --> OpenCode["OpenCode · Reminders"] --> Schedules
     Provider --> Skill["Read built-in scheduling skill"]
     Provider --> Tools["List, create, update or delete via native tools"]

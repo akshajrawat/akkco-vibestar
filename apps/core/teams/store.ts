@@ -6,7 +6,9 @@ import { redact } from "../execution/runtime/process";
 import type { Database } from "../storage/database";
 import { ViberWorkspaceSchema, type AgentProfile, type ViberWorkspace } from "../vibers/contracts";
 import { threadConfiguration, ViberStore } from "../vibers/store";
-import { historyTool, type HistoryItem } from "../vibers/continuity/handoff";
+import type { HistoryItem } from "../vibers/continuity/handoff";
+import { contextTool } from "../vibers/continuity/context";
+import { searchHistory } from "../vibers/continuity/history-search";
 import { ConversationSelectionSchema } from "../vibers/contracts";
 import {
   teamMessagePageSize,
@@ -375,16 +377,19 @@ export class TeamStore {
     );
   };
 
-  historyTool = (teamId: string, through: number) =>
-    historyTool(() =>
-      this.db.all<HistoryItem>(
-        `SELECT id, CASE WHEN profile_id IS NULL THEN 'user' ELSE 'assistant' END AS role,
-          'message' AS kind,status,sender_name || ': ' || content AS content
+  contextTool = (teamId: string, through: number) =>
+    contextTool({
+      history: () =>
+        this.db.all<HistoryItem>(
+          `SELECT id, CASE WHEN profile_id IS NULL THEN 'user' ELSE 'assistant' END AS role,
+          'message' AS kind,status,created_at,sender_name || ': ' || content AS content
          FROM viber_team_messages WHERE team_id=? AND published_order<=? ORDER BY published_order`,
-        teamId,
-        through,
-      ),
-    );
+          teamId,
+          through,
+        ),
+      search: (query, offset, limit) =>
+        searchHistory(this.db, { teamId, through }, query, offset, limit),
+    });
 
   submit = (input: TeamInput) =>
     this.db.transaction(() => {

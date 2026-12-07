@@ -335,3 +335,119 @@ it("shows an empty context ring and explains a disabled provider only after a se
   expect(rpc.mock.calls.map(([method]) => method)).toEqual(["viber.session.list"]);
   slot.remove();
 });
+
+it("selects a connected repository on the first turn while leaving the default managed workspace intact", async () => {
+  const connected = {
+    id: crypto.randomUUID(),
+    owner: "acme",
+    name: "web-app",
+    upstream_url: "https://github.com/acme/web-app.git",
+    origin_url: null,
+    base_branch: "main",
+    path: "/tmp/web-app",
+    last_fetched: null,
+    created_at: "2026-01-01T00:00:00.000Z",
+    connected: true,
+    clone_status: "ready" as const,
+  };
+
+  const disconnected = {
+    ...connected,
+    id: crypto.randomUUID(),
+    name: "disconnected-app",
+    connected: false,
+  };
+
+  const cloning = {
+    ...connected,
+    id: crypto.randomUUID(),
+    name: "cloning-app",
+    clone_status: "cloning" as const,
+  };
+
+  const sessionId = crypto.randomUUID();
+
+  rpc.mockImplementation(async (method: string) =>
+    method === "viber.session.list" ? [] : { id: sessionId },
+  );
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  const repositories = [connected, disconnected, cloning];
+
+  const view = render(
+    <ViberChat profile={viberProfile} repositories={repositories} revision={0} />,
+  );
+
+  const message = await screen.findByRole("textbox", { name: `Message ${viberProfile.name}` });
+  const workspace = screen.getByRole("combobox", { name: "Chat workspace" });
+  expect(workspace.textContent).toBe("Private workspace");
+
+  fireEvent.click(workspace);
+  expect(screen.getByRole("option", { name: "acme/web-app" })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: "acme/disconnected-app" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "acme/cloning-app" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("option", { name: "acme/web-app" }));
+  expect(workspace.textContent).toBe("acme/web-app");
+
+  fireEvent.change(message, { target: { value: "Inspect repo" } });
+
+  view.rerender(
+    <ViberChat
+      profile={viberProfile}
+      repositories={[{ ...connected, connected: false }]}
+      revision={0}
+    />,
+  );
+
+  expect(screen.getByRole("combobox", { name: "Chat workspace" }).textContent).toBe(
+    "Repository unavailable",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  expect(screen.getByText(/This repository is unavailable/)).toBeTruthy();
+  expect(rpc.mock.calls.some(([method]) => method === "viber.session.create")).toBe(false);
+
+  view.rerender(<ViberChat profile={viberProfile} repositories={repositories} revision={0} />);
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Existing conversation view");
+
+  const { provider, model, effort } = viberProfile.execution;
+
+  expect(rpc).toHaveBeenCalledWith("viber.session.create", {
+    request_id: expect.any(String),
+    profile_id: viberProfile.id,
+    selection: { provider, model, effort },
+    repository_id: connected.id,
+  });
+
+  rpc.mockClear();
+  const defaultProfile = { ...viberProfile, id: crypto.randomUUID() };
+
+  view.rerender(
+    <ViberChat
+      key={defaultProfile.id}
+      profile={defaultProfile}
+      repositories={repositories}
+      revision={0}
+    />,
+  );
+
+  const defaultMessage = await screen.findByRole("textbox", {
+    name: `Message ${defaultProfile.name}`,
+  });
+
+  expect(screen.getByRole("combobox", { name: "Chat workspace" }).textContent).toBe(
+    "Private workspace",
+  );
+
+  fireEvent.change(defaultMessage, { target: { value: "Managed turn" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Existing conversation view");
+
+  expect(rpc).toHaveBeenCalledWith("viber.session.create", {
+    request_id: expect.any(String),
+    profile_id: defaultProfile.id,
+    selection: { provider, model, effort },
+  });
+});

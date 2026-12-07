@@ -1,3 +1,4 @@
+import { historySearchSchema } from "./history-schema";
 import { isDeepStrictEqual } from "node:util";
 import {
   baselineSchema,
@@ -439,7 +440,24 @@ export class Database {
           "CREATE INDEX IF NOT EXISTS utility_events_run ON utility_events(run_id)",
         );
 
+        if (
+          !this.all<{ name: string }>("PRAGMA table_info(viber_memory_details)").some(
+            ({ name }) => name === "merged_sources",
+          )
+        ) {
+          this.run(
+            "ALTER TABLE viber_memory_details ADD COLUMN merged_sources TEXT CHECK(json_valid(merged_sources))",
+          );
+        }
+
         this.connection.exec(teamSchema);
+        for (const team of [false, true]) {
+          const table = team ? "viber_team_messages_fts" : "viber_messages_fts";
+          if (!this.all("SELECT 1 FROM sqlite_schema WHERE name=?", table).length) {
+            this.connection.exec(historySearchSchema(team));
+          }
+        }
+
         this.connection.exec(delegationSchema);
         for (const [column, definition] of Object.entries(delegationColumns)) {
           if (
@@ -750,6 +768,15 @@ export class Database {
 
       this.run(
         "UPDATE viber_team_messages SET status='interrupted',error='Execution core stopped. Send a new message to continue.' WHERE status IN ('running','queued')",
+      );
+
+      this.run(
+        `UPDATE utility_events SET data=json_set(data,'$.status','interrupted')
+         WHERE kind='context.activity' AND json_extract(data,'$.status')='pending'
+           AND NOT EXISTS (SELECT 1 FROM utility_events final
+             WHERE final.run_id=utility_events.run_id AND final.kind='context.activity'
+               AND json_extract(final.data,'$.call_id')=json_extract(utility_events.data,'$.call_id')
+               AND json_extract(final.data,'$.status')='completed')`,
       );
 
       new DelegationStore(this).recover();

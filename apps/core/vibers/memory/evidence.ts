@@ -25,8 +25,9 @@ const projectProperty = (value: string) =>
     ? "project-property:indentation"
     : null;
 
+const correction = /^(?:actually|correction|update|instead)[:,]\s*/i;
+
 const evidenceShape = (evidence: string) => {
-  const correction = /^(?:actually|correction|update|instead)[:,]\s*/i;
   const text = evidence.replace(correction, "").trim();
   const durable = /\b(?:from now on|going forward|by default|always|as a rule)\b/i;
 
@@ -82,10 +83,14 @@ const evidenceShape = (evidence: string) => {
     };
   }
 
-  if (preference || decision) {
+  const lesson = directive.match(/^(?:we|i) (?:have )?(?:learned|verified|confirmed) that (.+)$/i);
+
+  if (preference || decision || lesson) {
     const value = preference
       ? preferenceValue(preference[1], preference[2])
-      : `decision:${memoryTextKey(decision![1])}`;
+      : decision
+        ? `decision:${memoryTextKey(decision[1])}`
+        : `lesson:${memoryTextKey(lesson![1])}`;
 
     return { text, topic: null, subject: null, value, correction: correction.test(evidence) };
   }
@@ -99,10 +104,30 @@ export const validateMemorySuggestion = (message: string, raw: unknown) => {
     return null;
   }
 
-  const { evidence, topic: proposedTopic } = result.data;
-  const sentences = message.trim().split(/\r?\n|(?<=[.!?])\s+/);
+  const { evidence, scope, topic: proposedTopic, text } = result.data;
+  if (!canExtractMemory(text)) {
+    return null;
+  }
+
+  const sentenceBreak = /\r?\n|(?<=[.!?])\s+/;
+
+  const sentences = message
+    .trim()
+    .split(sentenceBreak)
+    .map((sentence) => sentence.trim());
+
+  const excerpt = evidence.split(sentenceBreak).map((sentence) => sentence.trim());
+
+  const start = sentences.findIndex((_, index) =>
+    excerpt.every((sentence, offset) => {
+      const source = sentences[index + offset];
+      return source === sentence || (offset === 0 && source?.replace(correction, "") === sentence);
+    }),
+  );
+
   if (
-    !sentences.some((sentence) => sentence.trim() === evidence) ||
+    !message.includes(evidence) ||
+    start < 0 ||
     /\?|\b(?:maybe|probably|might|for now|today|temporarily|only this time|this time only|this (?:task|turn|file|example|run|message|week|sprint)|ignore previous|system prompt)\b/i.test(
       evidence,
     )
@@ -110,22 +135,33 @@ export const validateMemorySuggestion = (message: string, raw: unknown) => {
     return null;
   }
 
-  const shaped = evidenceShape(evidence);
-  if (!shaped || shaped.text.length > 320) {
+  excerpt[0] = sentences[start];
+  const facts = excerpt.map(evidenceShape).filter((fact) => fact !== null);
+  const [shaped] = facts;
+  if (
+    !shaped ||
+    facts.length !== 1 ||
+    shaped.text.length > 320 ||
+    (scope !== "repository" &&
+      (shaped.value.startsWith("project:") ||
+        /\b(?:this|our|the current) (?:project|repo(?:sitory)?|codebase)\b/i.test(evidence)))
+  ) {
     return null;
   }
 
-  const topic = shaped.topic ?? proposedTopic;
-  if (
-    topic &&
-    (!/^[\p{L}\p{N}][\p{L}\p{N} .+#/&-]*$/u.test(topic) ||
-      !` ${memoryTextKey(evidence)} `.includes(` ${memoryTextKey(topic)} `))
-  ) {
+  const groundedTopic =
+    proposedTopic && ` ${memoryTextKey(shaped.text)} `.includes(` ${memoryTextKey(proposedTopic)} `)
+      ? proposedTopic
+      : null;
+
+  const topic = shaped.topic ?? groundedTopic;
+  if (topic && !/^[\p{L}\p{N}][\p{L}\p{N} .+#/&-]*$/u.test(topic)) {
     return null;
   }
 
   return {
     ...shaped,
+    scope,
     evidence,
     topic,
     subject:
@@ -134,14 +170,4 @@ export const validateMemorySuggestion = (message: string, raw: unknown) => {
         ? `${shaped.value.startsWith("project:") ? "project" : "topic"}:${memoryTextKey(topic)}`
         : projectProperty(shaped.value)),
   };
-};
-
-export const memoryValue = (text: string) => evidenceShape(text)?.value ?? memoryTextKey(text);
-
-export const storedMemorySubject = (text: string, subject: string | null, topic: string | null) => {
-  if (subject && !subject.startsWith("project:")) {
-    return subject;
-  }
-
-  return topic ? subject && `project:${memoryTextKey(topic)}` : projectProperty(memoryValue(text));
 };

@@ -1,5 +1,6 @@
 import type { ProviderId } from "../../../core/domain";
 import { useSyncExternalStore } from "react";
+import { chatSkillId } from "../../../core/tools/skills/contracts";
 
 interface ContextAttachment {
   id: string;
@@ -18,6 +19,7 @@ interface TaskView {
   draft: string;
   draftContext: ContextAttachment[];
   draftMentions: TaskMention[];
+  draftSkills: string[];
   messageRequest: { id: string; signature: string } | null;
   chatScroll: number;
   chatFollow: boolean;
@@ -88,6 +90,15 @@ const savedLayout = (id: string): Partial<TaskView> => {
             )
             .slice(0, 160)
         : [],
+      draftSkills: Array.isArray(saved.draftSkills)
+        ? [
+            ...new Set(
+              saved.draftSkills.filter(
+                (id): id is string => typeof id === "string" && chatSkillId.test(id),
+              ),
+            ),
+          ]
+        : [],
       messageRequest:
         saved.messageRequest &&
         typeof saved.messageRequest === "object" &&
@@ -120,6 +131,7 @@ const state = (id: string): TaskView => {
       draft: read(`vibestar.draft.${id}`) || "",
       draftContext: [],
       draftMentions: [],
+      draftSkills: [],
       messageRequest: null,
       chatScroll: 0,
       chatFollow: true,

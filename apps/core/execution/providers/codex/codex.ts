@@ -23,7 +23,6 @@ export class CodexProvider implements AgentProvider {
     acp: false,
     printConversations: false,
     nativeConversations: true,
-    memory: true,
     systemInstructionsOnce: false,
     schedules: true,
     fixedSessionDirectory: false,
@@ -68,15 +67,10 @@ export class CodexProvider implements AgentProvider {
         "schema",
         "subscription-auth",
         providerCapability.officialCli,
-        "viber-memory",
       ];
 
       if (rootHelp.includes("app-server")) {
         d.capabilities.push(providerCapability.nativeConversations);
-        const version = d.version.match(/^codex-cli (\d+)\.(\d+)\./);
-        if (version && (Number(version[1]) > 0 || Number(version[2]) >= 171)) {
-          d.capabilities.push(providerCapability.nativeMemorySuggestions);
-        }
       }
 
       const login = await capture("codex", ["login", "status"], cwd, signal);

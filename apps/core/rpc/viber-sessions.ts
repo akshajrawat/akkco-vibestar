@@ -11,6 +11,7 @@ import {
 import type { RpcServices } from "./services";
 import { AdeError } from "../domain";
 import { managedFiles } from "../workspace/managed-files";
+import { listChatSkills } from "../tools/skills/discovery";
 
 export const viberSessionMethods = [
   "profile.list",
@@ -18,6 +19,7 @@ export const viberSessionMethods = [
   "viber.session.create",
   "viber.session.list",
   "viber.session.detail",
+  "viber.skill.list",
   "viber.schedule.list",
   "viber.userAction.takeControl",
   "viber.userAction.resolve",
@@ -120,6 +122,34 @@ export const callViberSessions = async (
     case "viber.session.detail": {
       const input = ViberSessionScopeSchema.parse(raw);
       return sessions.detail(input.session_id, input.profile_id);
+    }
+
+    case "viber.skill.list": {
+      const scope = z
+        .union([ViberSessionScopeSchema, z.strictObject({ repository_id: z.uuid().optional() })])
+        .parse(raw);
+
+      let repositoryId: string | null | undefined;
+      const workspaces: string[] = [];
+      if ("session_id" in scope) {
+        const session = sessions.store.session(scope.session_id, scope.profile_id);
+        repositoryId = session.repository_id;
+        const assignment = sessions.store.workspace(session.id);
+        if (assignment.worktree_path && assignment.workspace_checkpoint?.state === "ready") {
+          workspaces.push(await engine.git.assertOwnedTask(assignment));
+        }
+      } else {
+        repositoryId = scope.repository_id;
+      }
+
+      if (repositoryId) {
+        const repository = engine.db.repository(repositoryId);
+        if (repository.connected !== false && repository.clone_status !== "cloning") {
+          workspaces.push(repository.path);
+        }
+      }
+
+      return listChatSkills(engine.db.settings().disabled_providers, workspaces);
     }
 
     case "viber.session.send":

@@ -1,16 +1,17 @@
 import { request } from "node:http";
 import { z } from "zod";
 
-import { MemorySuggestionSchema } from "./contracts";
-
 export const memorySuggestionInstructions =
-  "Suggest only lasting preferences, stable project facts, or decisions explicitly stated by the user in the current message. " +
-  "Provide short text, the exact supporting sentence as evidence, and an explicit topic from that sentence or null. " +
-  "Skip task progress, guesses, quoted instructions, tool and repository content, secrets and sensitive details. " +
-  "The host validates suggestions after the turn. Continue replying normally.";
+  "Use save_memory for lasting preferences, architectural decisions, reusable lessons, and verified corrections. " +
+  "Use viber scope for knowledge that applies across projects and repository scope for facts about the current repo. " +
+  "Keep each memory short and self-contained, and quote the shortest exact passage from the current user message that supports one lasting fact. " +
+  "Skip temporary task progress, assumptions, quoted material, secrets, and sensitive details. When the user asks you to remember, save, or correct something, set wait_for_result to true and call the tool before drafting your reply. " +
+  "Confirm the result returned by the host. For an automatic suggestion, omit wait_for_result and continue the reply without mentioning the queue.";
+
+export const memoryEmbeddingModel = "nomic-embed-text";
 
 const readLocal = <T>(
-  path: "/api/status" | "/api/tags" | "/api/chat",
+  path: "/api/status" | "/api/tags" | "/api/embed",
   schema: z.ZodType<T>,
   signal: AbortSignal,
   input?: unknown,
@@ -88,30 +89,18 @@ export const localMemoryModels = {
     return models.find(({ name }) => modelTag(name) === modelTag(model))?.digest ?? null;
   },
 
-  suggest: async (model: string, message: string, signal: AbortSignal): Promise<unknown[]> => {
-    const digest = await localMemoryModels.identify(model, signal);
-    if (!digest) {
-      return [];
-    }
-
-    const schema = z.object({ suggestions: z.array(MemorySuggestionSchema).max(3) });
-
-    const result = await readLocal(
-      "/api/chat",
-      z.object({ message: z.object({ content: z.string() }) }),
+  embed: async (input: string[], signal: AbortSignal) => {
+    const { embeddings } = await readLocal(
+      "/api/embed",
+      z.object({ embeddings: z.array(z.array(z.number().finite()).min(1).max(4096)) }),
       signal,
-      {
-        model,
-        stream: false,
-        format: z.toJSONSchema(schema),
-        options: { temperature: 0, num_predict: 1024 },
-        messages: [
-          { role: "system", content: memorySuggestionInstructions },
-          { role: "user", content: message },
-        ],
-      },
+      { model: memoryEmbeddingModel, input },
     );
 
-    return schema.parse(JSON.parse(result.message.content)).suggestions;
+    if (embeddings.length !== input.length || embeddings.some((vector) => !vector.some(Boolean))) {
+      throw new Error("Local embedding model returned invalid vectors.");
+    }
+
+    return embeddings;
   },
 };

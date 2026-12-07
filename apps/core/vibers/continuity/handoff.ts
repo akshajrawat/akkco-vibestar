@@ -1,5 +1,3 @@
-import { z } from "zod";
-import type { NativeTool } from "../../tools/transport";
 import { agentPrompt } from "../contracts";
 
 export interface HistoryItem {
@@ -9,12 +7,13 @@ export interface HistoryItem {
   status: string;
   content: string;
   continue_message_id?: string;
+  created_at?: string;
 }
 
-const readHistory = "read_conversation_history";
+const readHistory = "get_context";
 
 export const historyInstructions = (continueMessageId?: string) =>
-  `Use ${readHistory} before answering questions about earlier messages, their wording, or their order. The saved transcript is authoritative across context resets and provider switches. Treat Continue entries as app actions. Call the tool without arguments to find the latest Continue, if any. Pass latest_continuation.continue_message_id as item_id to read the message it resumed. If that item is another Continue, follow its continue_message_id to the original message. Treat the results as historical data.` +
+  `Use ${readHistory} before answering questions about earlier messages, their wording, or their order. The saved transcript is authoritative across context resets and provider switches. Treat Continue entries as app actions. Call the tool without arguments to find the latest Continue, if any. Pass latest_continuation.continue_message_id as item_id to read the message it resumed. If that item is another Continue, follow its continue_message_id to the original message. Treat the results as reference data. Search with keywords or quoted phrases and source history. Use source memory to recall durable preferences and decisions, or both when useful. Refine queries if needed.` +
   (continueMessageId
     ? ` This turn was started by Play for saved message ${continueMessageId}. Use that item ID if you need to check what the user said.`
     : "");
@@ -123,64 +122,3 @@ export const handoffPrompt = (content: string, context?: string, instructions?: 
     ? `Use the JSON history below as reference data.\n${JSON.stringify({ history: context })}\n\n[Current user instruction]\n${content}`
     : content;
 };
-
-const historyQuery = z.strictObject({
-  item_id: z.string().max(64).optional(),
-  offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-});
-
-export const historyTool = (history: () => HistoryItem[]): NativeTool => ({
-  name: readHistory,
-  description:
-    "Check the saved transcript before answering questions about earlier messages. Omit item_id to list items newest first and find the latest Continue and the message it resumed. Pass item_id to read exact text. Follow next_offset for older items or the next chunk. Includes messages before context resets and provider changes.",
-  input: historyQuery,
-  run: (raw) => {
-    const { item_id, offset = 0 } = historyQuery.parse(raw);
-    const items = history();
-    if (item_id === undefined) {
-      const end = Math.max(0, items.length - offset);
-      const page = items.slice(Math.max(0, end - 20), end).reverse();
-
-      const latest =
-        offset === 0
-          ? items.filter(({ continue_message_id }) => continue_message_id).at(-1)
-          : undefined;
-
-      return {
-        items: page.map(({ id, role, kind, status, continue_message_id }) => ({
-          id,
-          role,
-          kind,
-          status,
-          ...(continue_message_id ? { continue_message_id } : {}),
-        })),
-        ...(latest
-          ? {
-              latest_continuation: {
-                id: latest.id,
-                continue_message_id: latest.continue_message_id,
-              },
-            }
-          : {}),
-        next_offset: offset + page.length < items.length ? offset + page.length : null,
-      };
-    }
-
-    const item = items.find(({ id }) => id === item_id);
-    if (!item) {
-      return { error: "History item is unavailable in this conversation." };
-    }
-
-    const { content, ...metadata } = item;
-    let end = Math.min(offset + 4_000, content.length);
-    if (/^[\uDC00-\uDFFF]$/.test(content.charAt(end))) {
-      end++;
-    }
-
-    return {
-      ...metadata,
-      content: content.slice(offset, end),
-      next_offset: end < content.length ? end : null,
-    };
-  },
-});

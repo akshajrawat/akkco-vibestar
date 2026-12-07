@@ -13,7 +13,6 @@ export class OpenCodeProvider implements AgentProvider {
     acp: true,
     printConversations: false,
     nativeConversations: true,
-    memory: true,
     systemInstructionsOnce: false,
     schedules: false,
     fixedSessionDirectory: true,

@@ -1,3 +1,6 @@
+import { contextTool } from "./continuity/context";
+import { searchHistory } from "./continuity/history-search";
+import type { MemoryTurnScope, ViberMemory } from "./memory/memory";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 
@@ -33,7 +36,6 @@ import {
 } from "./contracts";
 import {
   handoffPrompt,
-  historyTool,
   renderSelectedHistory,
   selectHistory,
   type HistoryItem,
@@ -683,22 +685,115 @@ export class ViberSessionStore {
       sessionId,
     )[0]?.rowid ?? 0;
 
-  historyTool = (sessionId: string, messageId: string) =>
-    historyTool(() => {
+  contextTool = (
+    scope: MemoryTurnScope,
+    memory?: ViberMemory,
+    activity?: Parameters<typeof contextTool>[0]["activity"],
+    currentSessionOnly = false,
+    recallRepositoryId = scope.repositoryId,
+  ) => {
+    const frontier = () => {
+      const session = this.activeSession(scope.sessionId, scope.profileId);
+      if (session.repository_id !== scope.repositoryId) {
+        throw new AdeError("isolation", "Context scope does not match this Viber session.");
+      }
+
       const turn = this.db.all<{ rowid: number }>(
         "SELECT rowid FROM viber_messages WHERE session_id=? AND id=? AND role='user' AND status='pending'",
-        sessionId,
-        messageId,
+        scope.sessionId,
+        scope.messageId,
       )[0];
 
       if (!turn) {
-        return [];
+        throw new AdeError("context", "Context is available only to the active turn.");
       }
 
-      return loadHandoffHistory(this.db, sessionId, 0, turn.rowid, {
-        includeSavedTranscript: true,
-      });
+      return turn.rowid;
+    };
+
+    return contextTool({
+      history: (itemId, surrounding) => {
+        const before = frontier();
+        if (!itemId || /^event:\d+$/.test(itemId)) {
+          return loadHandoffHistory(this.db, scope.sessionId, 0, before, {
+            includeSavedTranscript: true,
+          });
+        }
+
+        const item = this.db.all<{ session_id: string; rowid: number }>(
+          `SELECT m.session_id,m.rowid FROM viber_messages m JOIN viber_sessions s ON s.id=m.session_id
+           WHERE m.id=? AND m.rowid<? AND s.profile_id=? AND s.repository_id IS ?
+             AND (?=0 OR s.id=?) AND m.status<>'pending'`,
+          itemId,
+          before,
+          scope.profileId,
+          scope.repositoryId,
+          Number(currentSessionOnly),
+          scope.sessionId,
+        )[0];
+
+        if (!item) {
+          return [];
+        }
+
+        const neighbors = (direction: "earlier" | "later") => {
+          if (!surrounding) {
+            return item.rowid;
+          }
+
+          const earlier = direction === "earlier";
+          return (
+            this.db
+              .all<{ rowid: number }>(
+                `SELECT m.rowid FROM viber_messages m WHERE m.session_id=? AND m.rowid<? AND m.status<>'pending'
+             AND m.rowid${earlier ? "<" : ">"}? AND length(trim(m.content))>0
+             AND (m.role='user' OR NOT EXISTS (SELECT 1 FROM viber_memory_private_runs WHERE run_id=m.run_id))
+             ORDER BY m.rowid ${earlier ? "DESC" : "ASC"} LIMIT ?`,
+                item.session_id,
+                before,
+                item.rowid,
+                surrounding,
+              )
+              .at(-1)?.rowid ?? item.rowid
+          );
+        };
+
+        return loadHandoffHistory(
+          this.db,
+          item.session_id,
+          neighbors("earlier") - 1,
+          neighbors("later") + 1,
+          { includeSavedTranscript: true },
+        );
+      },
+      search: (query, offset, limit) =>
+        searchHistory(
+          this.db,
+          { ...scope, before: frontier(), currentSessionOnly },
+          query,
+          offset,
+          limit,
+        ),
+      recall:
+        memory &&
+        (async (query, offset, limit, signal) => {
+          frontier();
+
+          const result = await memory.recall(
+            { ...scope, repositoryId: recallRepositoryId },
+            query,
+            offset,
+            limit,
+            signal,
+          );
+
+          signal.throwIfAborted();
+          frontier();
+          return result;
+        }),
+      activity,
     });
+  };
 
   private lastUserTurn = (sessionId: string) =>
     this.db.all<{
