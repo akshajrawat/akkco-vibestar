@@ -39,19 +39,7 @@ export const loadHandoffHistory = (
     includeSavedTranscript?: boolean;
   } = {},
 ) => {
-  // Older native threads only wrote a frontier when they received a handoff.
-  const seenThrough =
-    thread &&
-    (thread.history_rowid ??
-      thread.history_after_rowid ??
-      db.all<{ rowid: number }>(
-        `SELECT COALESCE(MAX(CASE WHEN m.status='completed' THEN m.rowid END),MIN(m.rowid),0) AS rowid
-     FROM viber_messages m JOIN utility_runs r ON r.id=m.run_id
-     WHERE m.session_id=? AND m.role='user' AND r.provider=? AND r.conversation_id=?`,
-        sessionId,
-        thread.provider,
-        thread.thread_id,
-      )[0].rowid);
+  const seenThrough = thread && (thread.history_rowid ?? thread.history_after_rowid ?? 0);
 
   const rows = db.all<HistoryRow>(
     `WITH eligible AS (

@@ -218,7 +218,10 @@ export const ViberChat = ({
         followupProvider: null,
         followupModel: null,
         followupEffort: null,
-        draftRepositoryId: "",
+        // A repository picked for the next message while this one was sending stays selected.
+        ...(getTaskView(draftId).draftRepositoryId === repositoryId
+          ? { draftRepositoryId: "" }
+          : {}),
         messageRequest: null,
       });
 

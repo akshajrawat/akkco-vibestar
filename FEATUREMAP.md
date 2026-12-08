@@ -160,7 +160,7 @@ flowchart LR
     SyncButton["Sync memory · Bottom of the left sidebar"] --> Manual["Manual sync · Also consolidates every saved document"]
     Manual --> Cycle
     Cycle --> Used["Each Viber with new chat messages · One at a time"]
-    Used --> Model["Memory model · Automatic or chosen · Isolated read-only turn"]
+    Used --> Model["Memory model · Cheapest background-capable model unless chosen · Isolated read-only turn"]
     Model --> Document["Viber memory document · SQLite"]
     Model -->|All Vibers failed| Retry["Retry in one hour · Error dot on Sync memory"]
     Popover["Context ring · Memory tab"] -->|Edit and save| Document
@@ -313,7 +313,6 @@ flowchart LR
     Destination -->|Continue after sign-in| Runtime
     Runtime -->|Sign-in requires page scripts or tab storage| Unsupported["Pause and report unsupported sign-in"]
     Schedules --> Panel["Computer panel · Name, cadence and next run in local time"]
-    Legacy["Legacy watch data"] --> Backup["Save the original SQLite database for rollback"] --> Schedules
 ```
 
 ```mermaid

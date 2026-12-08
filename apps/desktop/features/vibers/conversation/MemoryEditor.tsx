@@ -99,7 +99,7 @@ export const MemoryEditor = ({
       <textarea
         aria-label="Memory"
         value={edit?.text ?? saved.content}
-        readOnly={!enabled}
+        readOnly={!enabled || saving}
         placeholder={
           enabled
             ? "Nothing remembered yet. Memory sync adds lasting facts from your chats, or write them here."
@@ -129,7 +129,7 @@ export const MemoryEditor = ({
       {enabled && (
         <div className="context-memory-actions">
           {(newer || error) && (
-            <Button variant="secondary" onClick={reload}>
+            <Button variant="secondary" disabled={saving} onClick={reload}>
               Reload
             </Button>
           )}

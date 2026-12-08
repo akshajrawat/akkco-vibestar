@@ -377,6 +377,89 @@ it("never overwrites an edit the user saved while the model was updating", async
   });
 });
 
+it("retries a failed manual sync after an hour instead of waiting for the weekly run", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
+  configure({ interval: "7d" });
+
+  const complete = vi.fn<Complete>(async () => reply("- Prefers tabs"));
+  const cycle = cycleWith(complete);
+  message(sessionFor(builder), "Prefer tabs.");
+  cycle.start();
+  await vi.waitFor(() => expect(cycle.status().last_run_at).not.toBeNull());
+  await settled(cycle);
+
+  await vi.advanceTimersByTimeAsync(hour);
+  complete.mockRejectedValue(new Error("Codex is unavailable"));
+  cycle.sync();
+  await vi.waitFor(() => expect(cycle.status().last_error).toBe("Codex is unavailable"));
+  await settled(cycle);
+
+  expect(cycle.nextRunAt()).toBeLessThanOrEqual(Date.now() + hour);
+});
+
+it("resumes a manual sync that storage maintenance interrupted, unless it is cancelled meanwhile", async () => {
+  const instructions: string[] = [];
+  let hold = true;
+
+  const cycle = cycleWith(async (value, _prompt, signal) => {
+    instructions.push(value);
+    if (!hold) {
+      return reply("- Synced");
+    }
+
+    // Each held run ends only when it is stopped.
+    return new Promise<string>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+    });
+  });
+
+  configure({ interval: "manual" });
+  message(sessionFor(builder), "Use Vitest.");
+  cycle.start();
+
+  // With a manual interval, any run that starts is a manual sync.
+  cycle.sync();
+  await vi.waitFor(() => expect(instructions).toHaveLength(1));
+  await cycle.pause();
+  cycle.wake();
+  expect(cycle.status().running).toBe(false);
+
+  hold = false;
+  cycle.resume();
+  await vi.waitFor(() => expect(instructions).toHaveLength(2));
+  await settled(cycle);
+  expect(cycle.documents.get(builder).content).toBe("- Synced");
+
+  // A Stop while maintenance drains the run is not undone when maintenance ends.
+  hold = true;
+  cycle.sync();
+  await vi.waitFor(() => expect(instructions).toHaveLength(3));
+  const paused = cycle.pause();
+  await cycle.abort();
+  await paused;
+  cycle.resume();
+  expect(cycle.status().running).toBe(false);
+
+  // A sync requested during maintenance waits for it instead of starting at once.
+  await cycle.pause();
+  hold = false;
+  cycle.sync();
+  expect(cycle.status().running).toBe(false);
+  cycle.resume();
+  await vi.waitFor(() => expect(instructions).toHaveLength(4));
+  await settled(cycle);
+
+  // Turning memory off while paused drops the interrupted sync.
+  hold = true;
+  cycle.sync();
+  await vi.waitFor(() => expect(instructions).toHaveLength(5));
+  await cycle.pause();
+  configure({ enabled: false, interval: "manual" });
+  cycle.resume();
+  expect(cycle.status().running).toBe(false);
+  expect(instructions).toHaveLength(5);
+});
+
 it("runs a manual sync requested during an automatic run once that run finishes", async () => {
   const pending = deferred();
   const instructions: string[] = [];
@@ -570,6 +653,19 @@ it("offers only providers with isolated turns and picks the cheapest connected m
   await expect(
     selectMemoryModel({ ...settings, disabled_providers: ["codex", "claude"] }, detect, signal),
   ).rejects.toThrow("Memory needs a connected");
+
+  // Background memory turns need ACP for Antigravity, even when its model is the cheapest.
+  detections.antigravity = catalog("antigravity", ["gemini-2.5-flash-lite"]);
+
+  await expect(
+    selectMemoryModel({ ...settings, disabled_providers: ["claude"] }, detect, signal),
+  ).resolves.toEqual({ provider: "codex", model: "gpt-6.1-sol", effort: "low" });
+
+  detections.antigravity = { ...detections.antigravity, capabilities: ["acp"] };
+
+  await expect(
+    selectMemoryModel({ ...settings, disabled_providers: ["claude"] }, detect, signal),
+  ).resolves.toEqual({ provider: "antigravity", model: "gemini-2.5-flash-lite", effort: "low" });
 });
 
 it("re-arms or cancels the timer when the interval changes mid-wait", async () => {

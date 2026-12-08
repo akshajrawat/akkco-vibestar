@@ -82,11 +82,15 @@ export class Engine extends EventEmitter {
   withProfileStorageMaintenance = async <T>(profileId: string, operation: () => Promise<T>) => {
     // A memory run may write to this Viber's document, so it stops before the profile changes.
     // Other Vibers are not delayed: the run restarts once maintenance ends.
-    await this.memory.abort(false);
-    return this.runStorageMaintenance(async () => {
-      await this.schedules.abortForProfile(profileId);
-      return operation();
-    }, this.schedules.activeSignalForProfile(profileId));
+    await this.memory.pause();
+    try {
+      return await this.runStorageMaintenance(async () => {
+        await this.schedules.abortForProfile(profileId);
+        return operation();
+      }, this.schedules.activeSignalForProfile(profileId));
+    } finally {
+      this.memory.resume();
+    }
   };
 
   cleanupBlockers = (idFilter?: string) => this.scheduling.cleanupBlockers(idFilter);

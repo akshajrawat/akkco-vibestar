@@ -25,19 +25,6 @@ CREATE TABLE IF NOT EXISTS viber_delegations(
 );
 
 CREATE INDEX IF NOT EXISTS viber_delegation_origin ON viber_delegations(origin_session_id,created_at);
-`;
-
-/** Columns added after the first delegation schema, which ran delegated tasks outside any chat. */
-export const delegationColumns = {
-  source_name: "TEXT NOT NULL DEFAULT ''",
-  target_session_id: "TEXT REFERENCES viber_sessions(id) ON DELETE SET NULL",
-  target_message_id: "TEXT",
-  awaited: "INTEGER NOT NULL DEFAULT 0",
-  resume_message_id: "TEXT",
-};
-
-/** Created after the column migration, since older tables gain these columns there. */
-export const delegationIndexes = `
 CREATE INDEX IF NOT EXISTS viber_delegation_target ON viber_delegations(target_message_id);
 CREATE INDEX IF NOT EXISTS viber_delegation_resume ON viber_delegations(resume_message_id);
 `;

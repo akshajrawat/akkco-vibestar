@@ -228,22 +228,22 @@ it("places the Computer icon button beside Minimize in TitleBar and omits it fro
 
 const BootHarness = ({
   supported = true,
-  migrationPending = false,
   snapshotReady = true,
   monitor = false,
+  unavailable,
 }: {
   supported?: boolean;
-  migrationPending?: boolean;
   snapshotReady?: boolean;
   monitor?: boolean;
+  unavailable?: { message: string; retry: () => Promise<void> };
 }) => {
-  const computer = useComputer(supported, snapshotReady && !migrationPending, monitor);
+  const computer = useComputer(supported, snapshotReady, monitor);
   return (
     <GlobalNotifications
       preference="necessary"
+      unavailable={unavailable}
       computer={{
         snapshotReady,
-        migrationPending,
         supported,
         status: computer.status,
         didStart: computer.didStart,
@@ -312,7 +312,7 @@ it("auto-starts Shared Computer on initial load, merges WSL + computer progress,
   expect(await screen.findByText("Vibestar ready")).toBeTruthy();
 });
 
-it("handles Linux auto-start without runtime.status events and defers while migration is pending", async () => {
+it("handles Linux auto-start without runtime.status events and defers until the snapshot is ready", async () => {
   rpc.mockImplementation((method: string) => {
     if (method === "computer.status") {
       return Promise.resolve(stopped);
@@ -325,12 +325,28 @@ it("handles Linux auto-start without runtime.status events and defers while migr
     return Promise.resolve({});
   });
 
-  const view = render(<BootHarness migrationPending />);
+  const view = render(<BootHarness snapshotReady={false} />);
   expect(rpc).not.toHaveBeenCalled();
 
-  view.rerender(<BootHarness migrationPending={false} />);
+  view.rerender(<BootHarness />);
   await waitFor(() => expect(rpc).toHaveBeenCalledWith("computer.control", { action: "start" }));
   expect(await screen.findByText("Vibestar ready")).toBeTruthy();
+});
+
+it("offers Retry when the execution core exits without a runtime status, and clears it on recovery", async () => {
+  rpc.mockResolvedValue({});
+  const retry = vi.fn(async () => undefined);
+
+  const view = render(
+    <BootHarness supported={false} unavailable={{ message: "Execution core stopped.", retry }} />,
+  );
+
+  expect(await screen.findByText("Execution core stopped.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledOnce());
+
+  view.rerender(<BootHarness supported={false} />);
+  await waitFor(() => expect(screen.queryByText("Execution core stopped.")).toBeNull());
 });
 
 it("reports a startup RPC failure after the helper has announced progress", async () => {

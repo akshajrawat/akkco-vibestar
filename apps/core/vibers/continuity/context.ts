@@ -4,8 +4,6 @@ import type { HistoryMatch } from "./history-search";
 import type { HistoryItem } from "./handoff";
 
 const input = z.strictObject({
-  /** Earlier versions also searched memory; native threads may still send this. */
-  source: z.literal("history").optional(),
   query: z.string().trim().min(1).max(500).optional(),
   item_id: z.string().min(1).max(64).optional(),
   offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0),

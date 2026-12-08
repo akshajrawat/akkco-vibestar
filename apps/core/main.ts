@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 
@@ -7,8 +9,7 @@ import { z } from "zod";
 import { Engine } from "./execution/engine";
 import { runClaudeToolPolicy, runClaudeWorker } from "./execution/providers/claude/claude-worker";
 import { Rpc } from "./rpc";
-import { AdeError, defaultSettings } from "./domain";
-import { dataRootChoice, chooseDataRoot } from "./storage/bootstrap";
+import { AdeError } from "./domain";
 import { redact } from "./execution/runtime/process";
 import { rpcLineMaxBytes } from "./rpc/validation";
 import { systemTimezone } from "./runtime/timezone";
@@ -23,31 +24,12 @@ const main = async () => {
     .update(await readFile(__filename))
     .digest("hex");
 
-  const bootstrap = await dataRootChoice();
-  let engine: Engine | undefined;
-  let rpc: Rpc | undefined;
-  let initializing: Promise<void> | undefined;
-  let choosing = false;
+  const engine = await Engine.create(
+    process.env.VIBESTAR_HOME || join(homedir(), ".akkco-vibestar"),
+  );
 
-  const start = (root: string) => {
-    if (initializing) {
-      return initializing;
-    }
-
-    initializing = (async () => {
-      engine = await Engine.create(root);
-      rpc = new Rpc(engine);
-      engine.on("event", (event) => process.stdout.write(`${JSON.stringify(event)}\n`));
-    })().finally(() => {
-      initializing = undefined;
-    });
-
-    return initializing;
-  };
-
-  if (!bootstrap.migration) {
-    await start(bootstrap.root);
-  }
+  const rpc = new Rpc(engine);
+  engine.on("event", (event) => process.stdout.write(`${JSON.stringify(event)}\n`));
 
   let stopping = false;
 
@@ -57,9 +39,9 @@ const main = async () => {
     }
 
     stopping = true;
-    engine?.beginShutdown();
-    await rpc?.close();
-    await engine?.close();
+    engine.beginShutdown();
+    await rpc.close();
+    await engine.close();
     process.exit(0);
   };
 
@@ -97,42 +79,9 @@ const main = async () => {
             notification_preferences: 1,
           };
         } else if (request.method === "core.prepareRestart") {
-          if (initializing || choosing) {
-            throw new AdeError("busy", "Runtime initialization is in progress.");
-          }
-
-          engine?.prepareRuntimeRestart();
+          engine.prepareRuntimeRestart();
           result = { ready: true };
-        } else if (!rpc && request.method === "snapshot") {
-          result = {
-            repositories: [],
-            vibers: [],
-            settings: defaultSettings,
-            root: bootstrap.root,
-            migration: bootstrap.migration,
-          };
-        } else if (!rpc && request.method === "storage.chooseRoot" && bootstrap.migration) {
-          if (initializing || choosing) {
-            throw new AdeError("busy", "Data initialization is already in progress");
-          }
-
-          const choice = z
-            .object({ choice: z.enum(["migrate", "old", "fresh"]) })
-            .parse(request.params).choice;
-
-          choosing = true;
-          try {
-            const root = (await chooseDataRoot(bootstrap.migration, choice)) || bootstrap.root;
-            await start(root);
-            result = { root };
-          } finally {
-            choosing = false;
-          }
         } else {
-          if (!rpc) {
-            throw new AdeError("migration", "Choose how to use the existing Vibestar data first");
-          }
-
           result = await rpc.call(request.method, request.params);
         }
 

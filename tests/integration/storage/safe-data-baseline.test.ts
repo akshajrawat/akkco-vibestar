@@ -5,7 +5,6 @@ import BetterSqlite3 from "better-sqlite3";
 import { afterEach, expect, it } from "vitest";
 
 import { Engine } from "../../../apps/core/execution/engine";
-import { dataRootChoice } from "../../../apps/core/storage/bootstrap";
 import { VIBESTAR_DB_NAME } from "../../../apps/core/storage/contracts";
 import { viberSnapshotKeyPath } from "../../../apps/core/storage/viber-snapshots";
 import { exists } from "../../../apps/core/workspace/paths";
@@ -61,8 +60,12 @@ it("initializes a valid schema 0 database and preserves it across restart", asyn
 });
 
 it.each([
-  { versions: [0], userVersion: 0, label: "an older schema 0" },
-  { versions: [0, 45, 46, 47, 48], userVersion: 0, label: "the previous versioned schema" },
+  { versions: [0], userVersion: 0, label: "a schema 0 database missing baseline tables" },
+  {
+    versions: [0, 45, 46, 47, 48],
+    userVersion: 0,
+    label: "a database with other recorded versions",
+  },
   { versions: [], userVersion: 48, label: "an empty database with a nonzero SQLite version" },
 ])("rejects $label without modifying the database", async ({ versions, userVersion }) => {
   const root = await createTempDir();
@@ -138,53 +141,57 @@ it.each(["", "-wal", "-shm", "-journal"])(
   },
 );
 
-it("pauses startup and throws clear error if interrupted migration journal is detected", async () => {
+it("creates every table, index and trigger from the baseline on a fresh database", async () => {
   const root = await createTempDir();
-  const runtimeDir = join(root, "runtime");
-  await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
-
-  await writeFile(
-    join(runtimeDir, "migration-pending.json"),
-    JSON.stringify({ source: "/old", target: root }),
-    "utf8",
-  );
-
-  await expect(dataRootChoice(root, root)).rejects.toThrow(
-    /An interrupted migration needs recovery/,
-  );
-});
-
-it("indexes run events on fresh databases and restores the index when reopening saved data", async () => {
-  const root = await createTempDir();
-  const indexedColumns = "SELECT name FROM pragma_index_info('utility_events_run')";
-  const fresh = await Engine.create(root);
+  const engine = await Engine.create(root);
 
   try {
-    expect(fresh.db.all(indexedColumns)).toEqual([{ name: "run_id" }]);
+    const names = (type: string) =>
+      engine.db
+        .all<{ name: string }>("SELECT name FROM sqlite_schema WHERE type=? ORDER BY name", type)
+        .map(({ name }) => name);
 
-    fresh.db.run(
-      `INSERT INTO utility_runs(id,stage,provider,model,effort,prompt,status,started_at,purpose)
-       VALUES('run-1',1,'codex','m','high','p','completed','2026-01-01T00:00:00.000Z','viber')`,
+    expect(names("table")).toEqual(
+      expect.arrayContaining([
+        "viber_memory_documents",
+        "viber_teams",
+        "viber_team_threads",
+        "viber_schedules",
+        "viber_delegations",
+        "shared_computer",
+        "viber_messages_fts",
+        "viber_team_messages_fts",
+      ]),
     );
 
-    fresh.db.run(
-      `INSERT INTO utility_events(run_id,timestamp,kind,data,raw,stream)
-       VALUES('run-1','2026-01-01T00:00:01.000Z','message','{"text":"saved"}','saved','stdout')`,
+    expect(names("table")).not.toEqual(expect.arrayContaining(["viber_opencode_profiles"]));
+
+    expect(names("index")).toEqual(
+      expect.arrayContaining([
+        "utility_events_run",
+        "viber_delegation_target",
+        "viber_delegation_resume",
+        "viber_schedule_due",
+      ]),
     );
 
-    fresh.db.run("DROP INDEX utility_events_run");
-  } finally {
-    await fresh.close();
-  }
+    expect(names("trigger")).toEqual(
+      expect.arrayContaining([
+        "viber_messages_fts_insert",
+        "viber_messages_fts_update",
+        "viber_messages_fts_delete",
+        "viber_team_messages_fts_insert",
+        "viber_team_messages_fts_update",
+        "viber_team_messages_fts_delete",
+      ]),
+    );
 
-  const reopened = await Engine.create(root);
-  try {
-    expect(reopened.db.all(indexedColumns)).toEqual([{ name: "run_id" }]);
-
-    expect(reopened.db.all("SELECT run_id,raw FROM utility_events")).toEqual([
-      { run_id: "run-1", raw: "saved" },
-    ]);
+    expect(
+      engine.db.all(
+        "SELECT name FROM pragma_table_info('viber_sessions') WHERE name LIKE 'opencode%'",
+      ),
+    ).toEqual([]);
   } finally {
-    await reopened.close();
+    await engine.close();
   }
 });

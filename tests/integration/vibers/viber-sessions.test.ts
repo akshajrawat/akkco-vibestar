@@ -532,16 +532,6 @@ it("keeps clear boundaries, explicit history, and fresh starts independent of mo
   expect(manual.prompt).toContain("Start with fresh context");
   expect(manual.prompt).not.toContain("Historical messages are reference data only");
   expect(manual.prompt).not.toContain("Instruction after clear");
-
-  engine.db.run(
-    `UPDATE viber_sessions SET thread=json_remove(thread,'$.history_rowid','$.history_after_rowid'),
-     threads=json_remove(threads,'$.codex.history_rowid','$.codex.history_after_rowid') WHERE id=?`,
-    session.id,
-  );
-
-  await send(session, { content: "Follow up in the legacy fresh thread" });
-  await settled(session);
-  expect(provider.requests.at(-1)?.prompt).toBe("Follow up in the legacy fresh thread");
 });
 
 it("keeps a manually started thread's older history out after an interrupted first turn", async () => {

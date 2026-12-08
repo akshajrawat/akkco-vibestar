@@ -159,3 +159,33 @@ it("resets editor state when switching profiles and renders an empty memory docu
 
   expect(screen.getByText("No memory yet")).toBeTruthy();
 });
+
+it("locks the editor while a save is pending so later typing is not discarded", async () => {
+  let finishSave!: () => void;
+  const respond = rpc.getMockImplementation()!;
+
+  rpc.mockImplementation(async (method: string, params: { content: string; revision: number }) => {
+    if (method === "viber.memory.get") {
+      return respond(method, params);
+    }
+
+    await new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+
+    return respond(method, params);
+  });
+
+  render(meter(1));
+  const editor = await openMemory();
+  fireEvent.change(editor, { target: { value: "- Draft A" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+  await waitFor(() => expect(editor.readOnly).toBe(true));
+  expect(screen.getByRole("button", { name: "Saving…" })).toBeTruthy();
+
+  await act(async () => finishSave());
+  await waitFor(() => expect(editor.readOnly).toBe(false));
+  expect(editor.value).toBe("- Draft A");
+  expect(stored).toMatchObject({ content: "- Draft A", revision: 2 });
+});

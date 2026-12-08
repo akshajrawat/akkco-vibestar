@@ -104,11 +104,18 @@ export class MemoryCycle {
 
   private started = false;
 
-  private active?: { controller: AbortController; done: Promise<void> };
+  private active?: { controller: AbortController; done: Promise<void>; manual: boolean };
 
   private manualQueued = false;
 
-  private retryAt = 0;
+  /** Open maintenance pauses. No run starts while one is open. */
+  private pauses = 0;
+
+  /** Replaces the interval deadline after a run in which every Viber failed. */
+  private failedRetryAt = 0;
+
+  /** Holds automatic runs back after a run was stopped. */
+  private pausedUntil = 0;
 
   constructor(private readonly host: MemoryCycleHost) {
     this.documents = new MemoryDocuments(host.db);
@@ -144,7 +151,10 @@ export class MemoryCycle {
     }
 
     const last = this.stored().last_run_at;
-    return Math.max(last === null ? 0 : last + memoryIntervalMs[interval], this.retryAt);
+
+    const due = this.failedRetryAt || (last === null ? 0 : last + memoryIntervalMs[interval]);
+
+    return Math.max(due, this.pausedUntil);
   };
 
   status = (): MemoryCycleStatus => {
@@ -163,10 +173,19 @@ export class MemoryCycle {
     this.wake();
   };
 
-  /** Re-arms the timer. The wait is bounded so sleep and clock changes are noticed. */
+  /**
+   * Starts a queued manual run, or re-arms the timer. The wait is bounded so sleep and clock
+   * changes are noticed.
+   */
   wake = () => {
     clearTimeout(this.timer);
-    if (!this.started || this.active || !this.host.canRun()) {
+    if (!this.started || this.active || this.pauses || !this.host.canRun()) {
+      return;
+    }
+
+    if (this.manualQueued && this.settings().enabled) {
+      this.manualQueued = false;
+      this.begin(true);
       return;
     }
 
@@ -178,7 +197,7 @@ export class MemoryCycle {
     this.timer = setTimeout(
       () => {
         const due = this.nextRunAt();
-        if (due !== null && Date.now() >= due) {
+        if (due !== null && Date.now() >= due && !this.pauses && this.host.canRun()) {
           this.begin(false);
         } else {
           this.wake();
@@ -203,7 +222,7 @@ export class MemoryCycle {
       );
     }
 
-    if (this.active) {
+    if (this.active || this.pauses) {
       this.manualQueued = true;
     } else {
       this.begin(true);
@@ -215,7 +234,8 @@ export class MemoryCycle {
   reconfigure = (before: Settings["viber_memory"], after: Settings["viber_memory"]) => {
     if (!after.enabled || JSON.stringify(before.model) !== JSON.stringify(after.model)) {
       void this.abort().finally(() => {
-        this.retryAt = 0;
+        this.failedRetryAt = 0;
+        this.pausedUntil = 0;
         this.wake();
       });
 
@@ -226,22 +246,39 @@ export class MemoryCycle {
   };
 
   /**
-   * Stops the current run. Documents keep every batch saved before it stopped. With `delayRetry`,
-   * the automatic run waits for the retry delay so a stopped run does not restart at once.
+   * Stops the current run and cancels a queued manual run. Documents keep every batch saved before
+   * it stopped. The automatic run waits for the retry delay so it does not restart at once.
    */
-  abort = async (delayRetry = true) => {
+  abort = async () => {
     this.manualQueued = false;
     const active = this.active;
     if (!active) {
       return;
     }
 
-    if (delayRetry) {
-      this.retryAt = Math.max(this.retryAt, Date.now() + memoryRetryDelay);
-    }
-
+    this.pausedUntil = Math.max(this.pausedUntil, Date.now() + memoryRetryDelay);
     active.controller.abort();
     await active.done;
+  };
+
+  /**
+   * Stops the current run for storage maintenance without delaying later runs, and holds new runs
+   * until `resume`. An interrupted manual run is queued again unless it is cancelled meanwhile.
+   */
+  pause = async () => {
+    this.pauses++;
+    clearTimeout(this.timer);
+    const active = this.active;
+    if (active) {
+      this.manualQueued ||= active.manual;
+      active.controller.abort();
+      await active.done;
+    }
+  };
+
+  resume = () => {
+    this.pauses--;
+    this.wake();
   };
 
   stop = () => {
@@ -267,15 +304,10 @@ export class MemoryCycle {
       .finally(() => {
         this.active = undefined;
         this.host.changed();
-        if (this.manualQueued && this.started && this.host.canRun()) {
-          this.manualQueued = false;
-          this.begin(true);
-        } else {
-          this.wake();
-        }
+        this.wake();
       });
 
-    this.active = { controller, done };
+    this.active = { controller, done, manual };
   };
 
   /** Vibers with new messages and, for a manual run, every Viber with a saved document. */
@@ -339,12 +371,13 @@ export class MemoryCycle {
   private finish = (allFailed: boolean, error: string | null) => {
     const state = this.stored();
     if (allFailed) {
-      this.retryAt = Date.now() + memoryRetryDelay;
+      this.failedRetryAt = Date.now() + memoryRetryDelay;
       this.store({ ...state, last_error: error });
       return;
     }
 
-    this.retryAt = 0;
+    this.failedRetryAt = 0;
+    this.pausedUntil = 0;
     this.store({ last_run_at: Date.now(), last_error: error });
   };
 

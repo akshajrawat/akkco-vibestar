@@ -391,7 +391,7 @@ it("shows the sending Viber's avatar and bubble color instead of the generic lab
   expect(bubble.querySelector("strong")?.textContent).toBe("good");
 });
 
-it("shows one quiet lookup trail per reply and ignores saved memory activity from earlier versions", () => {
+it("shows one quiet lookup trail per reply and ignores context activity from other tools", () => {
   const completedRun: Run = {
     ...run,
     status: "completed",
@@ -413,7 +413,7 @@ it("shows one quiet lookup trail per reply and ignores saved memory activity fro
     stream: "host",
   });
 
-  const legacyMemory: AgentEvent = {
+  const otherActivity: AgentEvent = {
     ...event,
     id: 3,
     kind: "context.activity",
@@ -431,7 +431,7 @@ it("shows one quiet lookup trail per reply and ignores saved memory activity fro
     <AgentTimeline
       typing
       runs={[completedRun]}
-      events={[lookup(1, 3, "release notes"), legacyMemory, lookup(2, 1, "deploy steps")]}
+      events={[lookup(1, 3, "release notes"), otherActivity, lookup(2, 1, "deploy steps")]}
     />,
   );
 
@@ -448,9 +448,14 @@ it("shows one quiet lookup trail per reply and ignores saved memory activity fro
   expect(trail.textContent).toContain("Chat history · 1 result");
   expect(trail.textContent).toContain("deploy steps");
 
-  view.rerender(<AgentTimeline typing runs={[completedRun]} events={[legacyMemory]} />);
+  view.rerender(<AgentTimeline typing runs={[completedRun]} events={[otherActivity]} />);
   expect(screen.getByText("Here is the summary.")).toBeTruthy();
   expect(document.querySelector("details.context-trail")).toBeNull();
+
+  // A finished turn holding only such activity has nothing to show, so it leaves no empty turn.
+  const silentRun: Run = { ...completedRun, output: null };
+  view.rerender(<AgentTimeline typing runs={[silentRun]} events={[otherActivity]} />);
+  expect(document.querySelector(".agent-turn")).toBeNull();
 });
 
 it("renders assistant markdown semantics, table scroll wrapper, code copy/wrap controls, and safe external links", async () => {

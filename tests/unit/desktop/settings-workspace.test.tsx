@@ -199,12 +199,18 @@ it("uses switches for Viber sharing under Viber Workspaces", async () => {
 
 it("configures memory in its own section below Viber Workspaces", async () => {
   vi.mocked(useProviders).mockReturnValue({
-    providers: ["codex", "opencode", "claude"].map((provider) => ({
+    providers: [
+      ["codex", "codex-mini"],
+      ["opencode", "opencode-nano"],
+      ["claude", "claude-mini"],
+      // Cheaper, but Antigravity cannot run background memory turns without ACP.
+      ["antigravity", "gemini-nano"],
+    ].map(([provider, model]) => ({
       provider,
       installed: true,
       connected: true,
       version: "fixture",
-      models: [{ id: `${provider}-mini`, supportedEfforts: ["low", "high"] }],
+      models: [{ id: model, supportedEfforts: ["low", "high"] }],
       efforts: ["low", "high"],
       capabilities: [],
       error: null,
@@ -243,25 +249,28 @@ it("configures memory in its own section below Viber Workspaces", async () => {
 
   await waitFor(() => expect(saved()).toEqual({ enabled: true, model: null, interval: "7d" }));
 
-  const model = screen.getByLabelText("Memory model");
-  expect(model.getAttribute("data-value")).toBe("automatic");
-  selectValue(model, "custom");
+  // The cheapest model of the providers that can run memory is shown without being saved.
+  const model = screen.getByLabelText("Model");
+  expect(model.textContent).toMatch(/codex mini/i);
+  expect(saved()).toEqual({ enabled: true, model: null, interval: "7d" });
+
+  // OpenCode and Antigravity without ACP cannot run the isolated memory turns.
+  fireEvent.click(model);
+  expect(screen.getByRole("button", { name: "Codex" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Claude Code" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "OpenCode" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Antigravity" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+  fireEvent.click(screen.getByRole("option", { name: /claude mini/i }));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
 
   await waitFor(() =>
     expect(saved()).toEqual({
       enabled: true,
-      // A chosen model starts at the economical model of the first usable provider.
-      model: { provider: "codex", model: "codex-mini", effort: "low" },
+      model: { provider: "claude", model: "claude-mini", effort: expect.any(String) },
       interval: "7d",
     }),
   );
-
-  // OpenCode cannot run the isolated memory turns, so the picker does not offer it.
-  fireEvent.click(screen.getByLabelText("Model"));
-  expect(screen.getByRole("button", { name: "Codex" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Claude Code" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "OpenCode" })).toBeNull();
-  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
 
   const memory = screen.getByRole("switch", { name: "Enable memory" });
   expect(memory.getAttribute("aria-checked")).toBe("true");
@@ -269,7 +278,7 @@ it("configures memory in its own section below Viber Workspaces", async () => {
   expect(memory.getAttribute("aria-checked")).toBe("false");
   await waitFor(() => expect(saved()).toMatchObject({ enabled: false, interval: "7d" }));
   expect(screen.getByLabelText("Update memory").hasAttribute("disabled")).toBe(true);
-  expect(screen.getByLabelText("Memory model").hasAttribute("disabled")).toBe(true);
+  expect(screen.getByLabelText("Model").hasAttribute("disabled")).toBe(true);
 });
 
 it("groups connections and applies searchable model and provider preferences independently", async () => {

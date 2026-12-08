@@ -3,7 +3,7 @@ import { memoryProviderIds } from "../../../core/domain";
 import { Select } from "../../components/ui/Select";
 import { ViberModelPicker } from "../vibers/ViberModelPicker";
 import { useProviders } from "../../hooks/useWorkspace";
-import { economicalSelection } from "../../../core/vibers/memory/model";
+import { cheapestMemoryModel, runsMemoryInBackground } from "../../../core/vibers/memory/model";
 
 const memoryIntervalOptions: { value: Settings["viber_memory"]["interval"]; label: string }[] = [
   { value: "manual", label: "Manual only" },
@@ -26,25 +26,24 @@ export const GeneralSettings = ({
   setValue: (value: Settings) => void;
   editors: { id: string; label: string }[];
 }) => {
-  const memoryModel = value.viber_memory.model;
   const { providers } = useProviders();
 
-  /** Starts a chosen model at the economical choice of the first usable provider. */
-  const initialMemoryModel = () => {
-    const usable = memoryProviderIds.filter(
-      (provider) => !value.disabled_providers.includes(provider),
-    );
+  const detections = memoryProviderIds.map((provider) => ({
+    provider,
+    detection: providers.find((entry) => entry.provider === provider),
+  }));
 
-    for (const provider of usable) {
-      const detection = providers.find((entry) => entry.provider === provider);
-      const selection = detection && economicalSelection(detection, value.disabled_models);
-      if (selection) {
-        return { provider, ...selection };
-      }
-    }
+  // A saved model stays reachable even when its provider lost the ability, so it can be changed.
+  const memoryProviders = detections
+    .filter(
+      ({ provider, detection }) =>
+        !detection ||
+        runsMemoryInBackground(provider, detection) ||
+        provider === value.viber_memory.model?.provider,
+    )
+    .map(({ provider }) => provider);
 
-    return { provider: usable[0] ?? "codex", model: "", effort: "low" };
-  };
+  const memoryModel = value.viber_memory.model ?? cheapestMemoryModel(detections, value);
 
   return (
     <>
@@ -174,53 +173,35 @@ export const GeneralSettings = ({
           <div className="settings-row">
             <span>
               Memory model
-              <small>Automatic uses the most economical model of your connected providers.</small>
+              <small>Defaults to the most economical model of your connected providers.</small>
             </span>
-            <span className="flex flex-wrap items-center justify-end gap-2">
-              <Select
-                label="Memory model"
-                value={memoryModel ? "custom" : "automatic"}
-                disabled={!value.viber_memory.enabled}
-                onChange={(choice) =>
+            <ViberModelPicker
+              execution={{
+                ...(memoryModel ?? {
+                  provider: memoryProviders[0] ?? "codex",
+                  model: "",
+                  effort: "",
+                }),
+                timeout_secs: 120,
+                access: "read-only",
+                output: "conversation",
+              }}
+              providers={memoryProviders}
+              disabled={!value.viber_memory.enabled}
+              providerPreferences={value}
+              change={({ provider, model, effort }) => {
+                const memoryProvider = memoryProviders.find((id) => id === provider);
+                if (memoryProvider) {
                   setValue({
                     ...value,
                     viber_memory: {
                       ...value.viber_memory,
-                      model: choice === "custom" ? initialMemoryModel() : null,
+                      model: { provider: memoryProvider, model, effort },
                     },
-                  })
+                  });
                 }
-                options={[
-                  { value: "automatic", label: "Automatic" },
-                  { value: "custom", label: "Choose model" },
-                ]}
-              />
-              {memoryModel && (
-                <ViberModelPicker
-                  execution={{
-                    ...memoryModel,
-                    timeout_secs: 120,
-                    access: "read-only",
-                    output: "conversation",
-                  }}
-                  providers={memoryProviderIds}
-                  disabled={!value.viber_memory.enabled}
-                  providerPreferences={value}
-                  change={({ provider, model, effort }) => {
-                    const memoryProvider = memoryProviderIds.find((id) => id === provider);
-                    if (memoryProvider) {
-                      setValue({
-                        ...value,
-                        viber_memory: {
-                          ...value.viber_memory,
-                          model: { provider: memoryProvider, model, effort },
-                        },
-                      });
-                    }
-                  }}
-                />
-              )}
-            </span>
+              }}
+            />
           </div>
           <label className="settings-row">
             <span>

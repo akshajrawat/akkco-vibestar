@@ -5,7 +5,6 @@ import { z } from "zod";
 
 import { AdeError, now, providerIds, type WorkspaceAssignment } from "../domain";
 import type { Database } from "../storage/database";
-import { openCodeRollbackModel } from "../storage/schema";
 import { redact } from "../execution/runtime/process";
 import {
   ConversationOutputSchema,
@@ -54,31 +53,22 @@ type ViberThread = z.infer<typeof ViberThreadSchema>;
 const scheduleRequestDigest = (input: z.output<typeof ViberSessionSendSchema>) =>
   createHash("sha256").update(JSON.stringify(input)).digest("hex");
 
-export const threadConfiguration = (
-  execution: AgentExecution,
-  instructions: string,
-  legacyModel?: string,
-) =>
+export const threadConfiguration = (execution: AgentExecution, instructions: string) =>
   createHash("sha256")
     .update(
       JSON.stringify({
         provider: execution.provider,
-        model: legacyModel,
         access: execution.access,
         instructions,
       }),
     )
     .digest("hex");
 
-// Older threads included the model in the configuration hash.
 const appliedConfiguration = (
   thread: ViberThread,
   execution: AgentExecution,
   instructions: string,
-) =>
-  [undefined, thread.model, ""].some(
-    (model) => thread.configuration === threadConfiguration(execution, instructions, model),
-  );
+) => thread.configuration === threadConfiguration(execution, instructions);
 
 const updatedInstructionsPrompt = (instructions: string, content: string) =>
   agentPrompt(instructions, [
@@ -89,12 +79,6 @@ const updatedInstructionsPrompt = (instructions: string, content: string) =>
     },
     { role: "user", content },
   ]);
-
-const rollbackSelection = {
-  provider: "codex",
-  model: openCodeRollbackModel,
-  effort: "high",
-} as const;
 
 /** Viber profiles and appearances store. */
 export class ViberStore {
@@ -118,28 +102,13 @@ export class ViberStore {
         timestamp,
       );
 
-      const openCode = profile.execution.provider === "opencode";
-
       this.db.run(
         "INSERT INTO agent_profile_revisions VALUES(?,?,?,?)",
         profile.id,
         profile.revision,
-        JSON.stringify(
-          openCode
-            ? { ...profile, execution: { ...profile.execution, ...rollbackSelection } }
-            : profile,
-        ),
+        JSON.stringify(profile),
         timestamp,
       );
-
-      if (openCode) {
-        this.db.run(
-          "INSERT INTO viber_opencode_profiles VALUES(?,?,?)",
-          profile.id,
-          profile.revision,
-          JSON.stringify(profile.execution),
-        );
-      }
 
       return profile;
     });
@@ -149,10 +118,8 @@ export class ViberStore {
     identity.parse(id);
 
     const row = this.db.all<{ revision: number; data: string }>(
-      `SELECT r.revision, CASE WHEN o.execution IS NULL THEN r.data
-          ELSE json_set(r.data,'$.execution',json(o.execution)) END AS data
+      `SELECT r.revision,r.data
         FROM agent_profile_revisions r JOIN agent_profiles p ON p.id=r.profile_id
-        LEFT JOIN viber_opencode_profiles o ON o.profile_id=r.profile_id AND o.revision=r.revision
         WHERE p.id=? AND r.revision=COALESCE(?,p.current_revision)`,
       id,
       revision ?? null,
@@ -307,7 +274,7 @@ export class ViberSessionStore {
         input.request_id,
         profile.id,
         "New chat",
-        JSON.stringify(selection.provider === "opencode" ? rollbackSelection : selection),
+        JSON.stringify(selection),
         JSON.stringify(input),
         timestamp,
         timestamp,
@@ -315,7 +282,6 @@ export class ViberSessionStore {
         JSON.stringify(workspace),
       );
 
-      this.saveSelection(input.request_id, selection);
       return this.session(input.request_id, profile.id);
     });
   };
@@ -333,41 +299,24 @@ export class ViberSessionStore {
   private saveSelection = (
     sessionId: string,
     selection: z.infer<typeof ConversationSelectionSchema>,
-  ) => {
-    if (selection.provider === "opencode") {
-      // Older cores see a selection they refuse to dispatch instead of the previous provider.
-      this.db.run(
-        "UPDATE viber_sessions SET selection=?,opencode_selection=? WHERE id=?",
-        JSON.stringify(rollbackSelection),
-        JSON.stringify(selection),
-        sessionId,
-      );
-    } else {
-      this.db.run(
-        "UPDATE viber_sessions SET selection=? WHERE id=?",
-        JSON.stringify(selection),
-        sessionId,
-      );
-    }
-  };
+  ) =>
+    this.db.run(
+      "UPDATE viber_sessions SET selection=? WHERE id=?",
+      JSON.stringify(selection),
+      sessionId,
+    );
 
   private saveThreads = (
     sessionId: string,
     active: z.infer<typeof ViberThreadSchema> | null,
     threads: Record<string, z.infer<typeof ViberThreadSchema>>,
-  ) => {
-    const { opencode, ...legacyThreads } = threads;
-    const openCodeActive = active?.provider === "opencode";
-
+  ) =>
     this.db.run(
-      "UPDATE viber_sessions SET thread=?,threads=?,opencode_thread=?,opencode_active_thread=? WHERE id=?",
-      active && !openCodeActive ? JSON.stringify(active) : null,
-      JSON.stringify(legacyThreads),
-      opencode ? JSON.stringify(opencode) : null,
-      openCodeActive ? JSON.stringify(active) : null,
+      "UPDATE viber_sessions SET thread=?,threads=? WHERE id=?",
+      active ? JSON.stringify(active) : null,
+      JSON.stringify(threads),
       sessionId,
     );
-  };
 
   session = (sessionId: string, profileId: string) => {
     ViberSessionScopeSchema.parse({ session_id: sessionId, profile_id: profileId });
@@ -376,37 +325,16 @@ export class ViberSessionStore {
       selection: string;
       thread: string | null;
       threads: string | null;
-      opencode_selection: string | null;
-      opencode_thread: string | null;
-      opencode_active_thread: string | null;
     }>("SELECT * FROM viber_sessions WHERE id=? AND profile_id=?", sessionId, profileId)[0];
 
     if (!row) {
       throw new AdeError("not_found", "Viber session not found for this profile.");
     }
 
-    const legacyThread = ViberThreadSchema.safeParse(JSON.parse(row.thread ?? "null")).data;
-
-    const openCodeThread = ViberThreadSchema.safeParse(
-      JSON.parse(row.opencode_thread ?? "null"),
-    ).data;
-
-    const openCodeActive = ViberThreadSchema.safeParse(
-      JSON.parse(row.opencode_active_thread ?? "null"),
-    ).data;
-
     const savedThreads = JSON.parse(row.threads ?? "null");
     const threads: ViberSession["threads"] = {};
-    if (legacyThread && legacyThread.provider !== "opencode") {
-      threads[legacyThread.provider] = legacyThread;
-    }
-
     for (const provider of providerIds) {
-      const saved =
-        provider === "opencode"
-          ? openCodeThread
-          : ViberThreadSchema.safeParse(savedThreads?.[provider]).data;
-
+      const saved = ViberThreadSchema.safeParse(savedThreads?.[provider]).data;
       if (saved?.provider === provider) {
         threads[provider] = saved;
       }
@@ -414,14 +342,8 @@ export class ViberSessionStore {
 
     return ViberSessionSchema.parse({
       ...row,
-      selection: JSON.parse(row.opencode_selection ?? row.selection),
-      thread: row.opencode_active_thread
-        ? openCodeActive?.provider === "opencode"
-          ? openCodeActive
-          : null
-        : legacyThread?.provider !== "opencode"
-          ? (legacyThread ?? null)
-          : null,
+      selection: JSON.parse(row.selection),
+      thread: ViberThreadSchema.safeParse(JSON.parse(row.thread ?? "null")).data ?? null,
       threads,
     });
   };
@@ -603,12 +525,7 @@ export class ViberSessionStore {
 
     const savedRequest = snapshot && JSON.stringify(snapshot.request);
 
-    // Older snapshots stored the redacted request, including for idempotent retries.
-    if (
-      !savedRequest ||
-      (savedRequest !== JSON.stringify(input) &&
-        savedRequest !== JSON.stringify({ ...input, content: redact(input.content) }))
-    ) {
+    if (savedRequest !== JSON.stringify(input)) {
       throw new AdeError(
         "request_conflict",
         "This message request belongs to another session or message.",
@@ -653,7 +570,7 @@ export class ViberSessionStore {
       const timestamp = now();
 
       this.db.run(
-        "UPDATE viber_sessions SET thread=NULL,threads=NULL,opencode_thread=NULL,opencode_active_thread=NULL,updated_at=? WHERE id=?",
+        "UPDATE viber_sessions SET thread=NULL,threads=NULL,updated_at=? WHERE id=?",
         timestamp,
         sessionId,
       );
@@ -929,20 +846,11 @@ export class ViberSessionStore {
         `SELECT 1 FROM viber_sessions s, json_each(s.threads) t
         WHERE s.id<>? AND t.key=? AND json_extract(t.value,'$.thread_id')=?
         UNION ALL
-        SELECT 1 FROM viber_sessions WHERE id<>?
-          AND ?='opencode' AND ? IN (
-            json_extract(opencode_thread,'$.thread_id'),
-            json_extract(opencode_active_thread,'$.thread_id')
-          )
-        UNION ALL
         SELECT 1 FROM viber_team_threads WHERE provider=? AND thread_id=?
         UNION ALL
         SELECT 1 FROM utility_runs
         WHERE viber_session_id IS NOT ? AND json_extract(execution,'$.configuration.provider')=? AND conversation_id=?
         LIMIT 1`,
-        sessionId,
-        provider,
-        threadId,
         sessionId,
         provider,
         threadId,
@@ -1247,7 +1155,7 @@ export class ViberSessionStore {
 
   assertThread = (sessionId: string, provider: AgentExecution["provider"], threadId: string) => {
     const row = this.db.all<{ thread: string | null }>(
-      "SELECT COALESCE(opencode_active_thread,thread) AS thread FROM viber_sessions WHERE id=?",
+      "SELECT thread FROM viber_sessions WHERE id=?",
       sessionId,
     )[0];
 

@@ -118,25 +118,6 @@ describe("domain and persistence", () => {
         interval: "12h",
       });
 
-      const legacy = {
-        ...reopened.settings(),
-        viber_memory: {
-          automatic_saving: false,
-          recall: true,
-          share_with: { codex: true, antigravity: false },
-          embedding_model: "nomic-embed-text",
-          suggestion_model: "qwen2.5:1.5b",
-        },
-      };
-
-      reopened.run("UPDATE settings SET value=? WHERE key='pipeline'", JSON.stringify(legacy));
-
-      expect(reopened.settings().viber_memory).toEqual({
-        enabled: false,
-        model: null,
-        interval: "1d",
-      });
-
       expect(() =>
         reopened.saveSettings({
           ...defaultSettings,

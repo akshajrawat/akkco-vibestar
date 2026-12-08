@@ -120,7 +120,7 @@ it("finds the latest Continue's target even after it scrolls off the first histo
   });
 });
 
-it("searches history, accepts the legacy history source, and rejects other sources", async () => {
+it("searches history and rejects unknown arguments", async () => {
   const activity = vi.fn();
 
   const search = vi.fn(() => [
@@ -155,7 +155,9 @@ it("searches history, accepts the legacy history source, and rejects other sourc
 
   await expect(tool.run({ source: "memory", query: "alpha" }, signal)).rejects.toThrow();
 
-  const result = await tool.run({ source: "history", query: "alpha", limit: 1 }, signal);
+  await expect(tool.run({ source: "history", query: "alpha" }, signal)).rejects.toThrow();
+
+  const result = await tool.run({ query: "alpha", limit: 1 }, signal);
 
   expect(result).toMatchObject({ history: { items: [{ id: "m1" }], next_offset: 1 } });
   expect(result).not.toHaveProperty("memory");

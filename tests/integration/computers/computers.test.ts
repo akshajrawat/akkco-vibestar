@@ -398,14 +398,6 @@ it("requires an explicit confirmation and rejects caller-supplied profiles, moun
   });
 });
 
-it("adds the shared table when reopening an existing schema-0 data root", async () => {
-  engine.db.run("DROP TABLE shared_computer");
-  await engine.close();
-  engine = await Engine.create(join(directory, "data"));
-  expect(engine.db.all("SELECT singleton FROM shared_computer")).toEqual([]);
-  expect(engine.db.all("PRAGMA user_version")).toEqual([{ user_version: 0 }]);
-});
-
 it("allows automatic startup to replace a running desktop from the previous image", async () => {
   bind();
   vi.spyOn(ComputerDocker.prototype, "daemon").mockResolvedValue(daemon);

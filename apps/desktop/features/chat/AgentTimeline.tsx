@@ -49,8 +49,9 @@ export const AgentTimeline = ({
       agentEntries(events).filter(({ event, data }) => {
         if (
           ["run.failed", "run.cancelled"].includes(event.kind) ||
-          (event.kind !== "context.activity" &&
-            /(?:^|__|_)(?:get_context|save_memory)$/.test(String(data.tool)))
+          (event.kind === "context.activity"
+            ? data.tool !== "get_context"
+            : /(?:^|__|_)get_context$/.test(String(data.tool)))
         ) {
           return false;
         }
@@ -269,10 +270,7 @@ export const AgentTimeline = ({
   };
 
   const renderActivity = (rows: typeof entries) => {
-    // Earlier versions also recorded memory saves here; only history lookups are shown.
-    const lookups = rows.filter(
-      ({ event, data }) => event.kind === "context.activity" && data.tool === "get_context",
-    );
+    const lookups = rows.filter(({ event }) => event.kind === "context.activity");
 
     return rows.map((row) => {
       if (row.event.kind !== "context.activity") {

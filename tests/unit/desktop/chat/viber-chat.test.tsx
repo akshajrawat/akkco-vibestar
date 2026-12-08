@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { defaultSettings } from "../../../../apps/core/domain";
 import { ViberChat } from "../../../../apps/desktop/features/vibers/conversation/ViberChat";
 import { TitleBarSlot } from "../../../../apps/desktop/components/ui/TitleBarSlot";
-import { updateTaskView } from "../../../../apps/desktop/features/chat/drafts";
+import { getTaskView, updateTaskView } from "../../../../apps/desktop/features/chat/drafts";
 import { mockDialog } from "../../../helpers/dialog";
 import { viberProfile } from "../../../helpers/viber-fixtures";
 
@@ -519,4 +519,56 @@ it("restores the selected workspace with a retained new-chat draft after the Vib
     "viber.session.create",
     expect.objectContaining({ profile_id: profile.id, repository_id: repository.id }),
   );
+});
+
+it("keeps a repository chosen for the next message while the first message was still sending", async () => {
+  const repository = (name: string) => ({
+    id: crypto.randomUUID(),
+    owner: "acme",
+    name,
+    upstream_url: `https://github.com/acme/${name}.git`,
+    origin_url: null,
+    base_branch: "main",
+    path: `/tmp/${name}`,
+    last_fetched: null,
+    created_at: "2026-01-01T00:00:00.000Z",
+    connected: true,
+    clone_status: "ready" as const,
+  });
+
+  const api = repository("api");
+  const web = repository("web");
+  const profile = { ...viberProfile, id: crypto.randomUUID() };
+  const draftId = `viber:${profile.id}:new-chat`;
+  let finishSend!: () => void;
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.session.list") {
+      return [];
+    }
+
+    if (method === "viber.session.send") {
+      await new Promise<void>((resolve) => {
+        finishSend = resolve;
+      });
+    }
+
+    return { id: crypto.randomUUID() };
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberChat profile={profile} repositories={[api, web]} revision={0} />);
+
+  const message = await screen.findByRole("textbox", { name: `Message ${profile.name}` });
+  fireEvent.click(screen.getByRole("combobox", { name: "Chat workspace" }));
+  fireEvent.click(screen.getByRole("option", { name: "acme/api" }));
+  fireEvent.change(message, { target: { value: "First message" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(finishSend).toBeTypeOf("function"));
+
+  // A remounted composer can pick the next message's repository before this send completes.
+  act(() => updateTaskView(draftId, { draftRepositoryId: web.id }));
+  await act(async () => finishSend());
+
+  expect(getTaskView(draftId).draftRepositoryId).toBe(web.id);
 });
