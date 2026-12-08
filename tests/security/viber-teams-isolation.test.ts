@@ -81,12 +81,7 @@ it("excludes private Viber conversations, memory and other teams from team conte
     )
     .toBe("completed");
 
-  engine.db.run(
-    "INSERT INTO viber_memory_facts(profile_id,id,text) VALUES(?,?,?)",
-    profileId,
-    randomUUID(),
-    memorySentinel,
-  );
+  engine.memory.documents.update(profileId, memorySentinel, 0);
 
   provider.requests.length = 0;
 
@@ -107,6 +102,7 @@ it("excludes private Viber conversations, memory and other teams from team conte
   expect(firstPrompt).not.toContain("Leave Git pushes");
   expect(firstPrompt).not.toContain(privateSentinel);
   expect(firstPrompt).not.toContain(memorySentinel);
+  expect(provider.requests.at(-1)!.systemInstructions ?? "").not.toContain(memorySentinel);
   expect(firstPrompt).not.toContain(teamTwoSentinel);
 
   const second = await saveTeam(rpc, { name: "Team Two" });

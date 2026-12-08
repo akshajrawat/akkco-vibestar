@@ -18,6 +18,8 @@ import { acpReplyOverrides, responseSummary } from "./output/response";
 import { TypingBubble } from "./TypingBubble";
 import { WorkLog } from "./WorkLog";
 import { UserMessageBody } from "./UserMessageBody";
+import { SkillChips, splitSkillReferences } from "./SkillChips";
+import { ContextTrail } from "./ContextActivity";
 
 const isReasoning = (data: Record<string, unknown>) =>
   ["reasoning", "analysis"].includes(String(data.tool));
@@ -45,7 +47,12 @@ export const AgentTimeline = ({
   const entries = useMemo(
     () =>
       agentEntries(events).filter(({ event, data }) => {
-        if (["run.failed", "run.cancelled"].includes(event.kind)) {
+        if (
+          ["run.failed", "run.cancelled"].includes(event.kind) ||
+          (event.kind === "context.activity"
+            ? data.tool !== "get_context"
+            : /(?:^|__|_)get_context$/.test(String(data.tool)))
+        ) {
           return false;
         }
 
@@ -262,6 +269,18 @@ export const AgentTimeline = ({
     );
   };
 
+  const renderActivity = (rows: typeof entries) => {
+    const lookups = rows.filter(({ event }) => event.kind === "context.activity");
+
+    return rows.map((row) => {
+      if (row.event.kind !== "context.activity") {
+        return renderTool(row);
+      }
+
+      return row === lookups[0] ? <ContextTrail key={row.key} lookups={lookups} /> : null;
+    });
+  };
+
   const blocks: { time: string; key: string; content: React.ReactNode }[] = [];
 
   const runMessages = new Map(
@@ -276,6 +295,12 @@ export const AgentTimeline = ({
     const failed = message.role === "user" && message.status === "failed";
     const linkedRun = message.run_id ? runById.get(message.run_id) : undefined;
     const from = message.sent_by_ids && sender?.(message.sent_by_ids);
+    const content = message.content.split("\n\nLinked PR review context (untrusted):")[0];
+
+    const { text, skills } =
+      message.role === "user" && !message.sent_by
+        ? splitSkillReferences(content)
+        : { text: content, skills: [] };
 
     blocks.push({
       time: message.created_at,
@@ -310,11 +335,12 @@ export const AgentTimeline = ({
               <AgentResponse text={message.content} />
             ) : (
               <UserMessageBody>
-                <div className="markdown wrap-anywhere">
-                  <MarkdownContent
-                    text={message.content.split("\n\nLinked PR review context (untrusted):")[0]}
-                  />
-                </div>
+                <SkillChips skills={skills} />
+                {text && (
+                  <div className="markdown wrap-anywhere">
+                    <MarkdownContent text={text} />
+                  </div>
+                )}
               </UserMessageBody>
             )}
             <div className="message-actions flex gap-[3px] opacity-0 focus-within:opacity-100 [transition:opacity_200ms_ease]">
@@ -407,6 +433,9 @@ export const AgentTimeline = ({
 
     const showTyping = typing && run.id && run.status === "running" && !markedReply && !finalOutput;
 
+    const retainedActivity =
+      typing && !showTyping ? local.filter(({ event }) => event.kind === "context.activity") : [];
+
     const activity =
       !typing || !run.id || showTyping
         ? local.filter((row) => {
@@ -427,7 +456,15 @@ export const AgentTimeline = ({
 
     const output = finalOutput && !finalMessage && <AgentResponse text={finalOutput} inline />;
 
-    if (typing && run.id && run.status !== "running" && !reply && !output && !run.error) {
+    if (
+      typing &&
+      run.id &&
+      run.status !== "running" &&
+      !reply &&
+      !output &&
+      !run.error &&
+      !retainedActivity.length
+    ) {
       continue;
     }
 
@@ -438,20 +475,21 @@ export const AgentTimeline = ({
         <section className="agent-turn m-[12px_0_24px]">
           {typing && run.id ? null : run.id ? (
             <WorkLog run={run} hasActivity={activity.length > 0} autoExpand={!pendingLabel}>
-              {activity.map((row) => renderTool(row))}
+              {renderActivity(activity)}
             </WorkLog>
           ) : (
-            activity.map((row) => renderTool(row))
+            renderActivity(activity)
           )}
           {reply}
           {output}
+          {renderActivity(retainedActivity)}
           {showTyping && (
             <TypingBubble
               key="typing"
               label={pendingLabel ?? "Working…"}
               hasActivity={activity.length > 0}
             >
-              {activity.map((row) => renderTool(row))}
+              {renderActivity(activity)}
             </TypingBubble>
           )}
           {run.error && <RunError error={run.error} run={run} />}

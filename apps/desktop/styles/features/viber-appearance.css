@@ -394,7 +394,8 @@
 .viber-chat-page .saved-assistant-message,
 .viber-chat-page .message-event,
 .viber-chat-page .agent-turn > .agent-response {
-  @apply mr-auto rounded-bl-md bg-[#1c1c1f];
+  @apply mr-auto min-w-0 max-w-full rounded-bl-md bg-[#1c1c1f];
+  max-width: min(100%, 76ch);
 }
 
 .viber-chat-page .agent-turn {
@@ -405,10 +406,13 @@
   @apply my-0;
 }
 
-.viber-chat-page .user-message p,
+.viber-chat-page .user-message p {
+  @apply text-[14px] font-normal leading-[1.6];
+}
+
 .viber-chat-page :is(.saved-assistant-message, .message-event) > .agent-response,
 .viber-chat-page .agent-turn > .agent-response {
-  @apply text-[14px] font-normal leading-[1.6];
+  @apply min-w-0 text-[15px] font-normal leading-[1.65];
 }
 
 .viber-chat-page .saved-assistant-message {
@@ -571,10 +575,7 @@
     @apply size-7.5;
   }
 
-  .viber-chat-page .user-message,
-  .viber-chat-page .saved-assistant-message,
-  .viber-chat-page .message-event,
-  .viber-chat-page .agent-turn > .agent-response {
+  .viber-chat-page .user-message {
     @apply max-w-[88%];
   }
 }

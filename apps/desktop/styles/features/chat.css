@@ -1,45 +1,123 @@
-.markdown p {
-  @apply mb-[9px];
+.markdown > :where(p, ul, ol, blockquote, .code-block, .markdown-table, hr) {
+  @apply my-3;
 }
 
-.agent-response > :last-child {
+.markdown > :first-child {
+  @apply mt-0;
+}
+
+.markdown > :last-child {
   @apply mb-0;
 }
 
-.markdown ul,
+.markdown ul {
+  @apply list-disc;
+}
+
 .markdown ol {
-  @apply pl-[21px] m-[8px_0_12px];
+  @apply list-decimal;
 }
 
-.markdown li {
-  @apply mx-0 my-[3px];
+.markdown :where(ul, ol) {
+  @apply ps-[1.45em];
 }
 
-.markdown h1,
-.markdown h2,
+.markdown :where(ul, ol) :where(ul, ol) {
+  @apply mt-1 mb-0;
+}
+
+.markdown ul ul {
+  list-style-type: circle;
+}
+
+.markdown li + li {
+  @apply mt-1;
+}
+
+.markdown li > p + p {
+  @apply mt-2;
+}
+
+.markdown li::marker {
+  color: var(--text-muted);
+}
+
+.markdown .task-list-item {
+  list-style: none;
+}
+
+.markdown .task-list-item input {
+  @apply me-1 align-middle;
+}
+
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  @apply mt-5 mb-2 text-ink-primary font-semibold leading-snug;
+}
+
+.markdown h1 {
+  font-size: 1.45em;
+}
+
+.markdown h2 {
+  font-size: 1.25em;
+}
+
 .markdown h3 {
-  @apply m-[14px_0_7px] text-[14px];
+  font-size: 1.1em;
 }
 
-.markdown pre {
-  @apply px-3 py-2.5 bg-surface-app border border-border-default rounded-control m-[8px_0_14px] overflow-auto;
+.markdown :is(h4, h5, h6) {
+  font-size: 1em;
 }
 
-.markdown code {
-  @apply text-ink-secondary text-[12px];
+.markdown strong {
+  @apply font-semibold;
+}
+
+.markdown > blockquote {
+  @apply border-s-2 border-border-strong ps-3 text-ink-secondary;
+}
+
+.markdown blockquote p + p {
+  @apply mt-2;
+}
+
+.markdown hr {
+  @apply border-border-strong;
+}
+
+.markdown :not(pre) > code {
+  @apply rounded-sm bg-surface-selected px-[0.3em] py-[0.08em] text-ink-primary;
+  font-size: 0.88em;
 }
 
 .markdown a {
-  @apply text-accent-blue underline;
+  @apply text-accent-blue underline underline-offset-[3px] wrap-anywhere;
+}
+
+.markdown-table {
+  @apply max-w-full overflow-x-auto rounded-control border border-border-default;
+  overflow-wrap: normal;
 }
 
 .markdown table {
-  @apply border-collapse;
+  @apply w-full border-collapse text-[0.94em];
 }
 
-.markdown td,
-.markdown th {
-  @apply px-[9px] py-[5px] border border-border-default;
+.markdown thead {
+  @apply bg-surface-elevated;
+}
+
+.markdown :is(td, th) {
+  @apply px-3 py-1.5 border-b border-border-default;
+}
+
+.markdown :is(td, th) + :is(td, th) {
+  @apply border-s border-border-default;
+}
+
+.markdown tbody > tr:last-child > td {
+  @apply border-b-0;
 }
 
 .agent-response > details {
@@ -76,6 +154,21 @@
 
 .tool-event summary > code {
   @apply overflow-hidden text-ellipsis whitespace-nowrap flex-1 text-ink-muted text-[11px];
+}
+
+/* Context lookups stay faint until the reader points at the turn. */
+.context-trail > summary::-webkit-details-marker {
+  @apply hidden;
+}
+
+.context-trail-lookups {
+  @apply opacity-60 [transition:opacity_200ms_ease];
+}
+
+.agent-turn:hover .context-trail-lookups,
+.context-trail[open] .context-trail-lookups,
+.context-trail > summary:focus-visible .context-trail-lookups {
+  @apply opacity-100;
 }
 
 .tool-failed summary {
@@ -154,4 +247,25 @@
   content: "";
   flex: 1 0 0.5rem;
   border-top: 1px solid var(--border);
+}
+
+.composer-mentions.composer-skills {
+  @apply w-full max-h-[min(320px,40vh)];
+}
+
+.composer-skill-chips {
+  @apply mb-1.5 max-h-24 overflow-y-auto;
+}
+
+.composer-skill-chip {
+  @apply inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[12px] font-medium text-accent-purple;
+  background: color-mix(in srgb, var(--accent-purple) 13%, transparent);
+}
+
+.composer-skill-chip button {
+  @apply inline-grid size-4 place-items-center rounded bg-transparent p-0 text-inherit [border:0];
+}
+
+.composer-skill-chip button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--accent-purple) 20%, transparent);
 }

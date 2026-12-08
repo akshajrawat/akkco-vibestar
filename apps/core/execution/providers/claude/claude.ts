@@ -637,7 +637,6 @@ export class ClaudeProvider implements AgentProvider {
     acp: false,
     printConversations: false,
     nativeConversations: true,
-    memory: false,
     systemInstructionsOnce: false,
     schedules: true,
     fixedSessionDirectory: true,

@@ -27,7 +27,6 @@ export class AntigravityProvider implements AgentProvider {
     acp: true,
     printConversations: true,
     nativeConversations: true,
-    memory: true,
     systemInstructionsOnce: true,
     schedules: true,
     fixedSessionDirectory: false,
@@ -96,7 +95,6 @@ export class AntigravityProvider implements AgentProvider {
         "schema",
         "model-discovery",
         providerCapability.officialCli,
-        "viber-memory",
       ];
 
       if ((help.stdout + help.stderr).includes("--conversation")) {

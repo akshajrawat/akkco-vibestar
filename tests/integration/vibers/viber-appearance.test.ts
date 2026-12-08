@@ -9,7 +9,7 @@ import type { AgentProfile } from "../../../apps/core/vibers/contracts";
 import { Rpc } from "../../../apps/core/rpc";
 import { createFixtureEngine } from "../../helpers/fixtures";
 
-it("round-trips appearance and description through profile RPC and database reopen while preserving legacy bytes and revisions", async () => {
+it("round-trips appearance and description through profile RPC and database reopen while preserving saved revisions", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-appearance-"));
   let engine = await createFixtureEngine(dir);
   let rpc = new Rpc(engine);
@@ -30,25 +30,6 @@ it("round-trips appearance and description through profile RPC and database reop
     };
 
     await rpc.call("profile.save", { profile: original, expected_revision: null });
-
-    // Saving writes the current format, so store the bytes a retired release left behind.
-    engine.db.run(
-      "UPDATE agent_profile_revisions SET data=? WHERE profile_id=? AND revision=1",
-      JSON.stringify({
-        ...original,
-        appearance: {
-          version: 1,
-          shape: "capsule",
-          color: "#123aBc",
-          device: "laptop",
-          eyes: "wink",
-          eyebrows: "sharp",
-          glasses: "oversized",
-          accessory: "headphones",
-        },
-      }),
-      original.id,
-    );
 
     const scope = { session_id: randomUUID(), profile_id: original.id };
 
@@ -73,9 +54,9 @@ it("round-trips appearance and description through profile RPC and database reop
         original.id,
       )[0].data;
 
-    const legacy = bytes();
+    const saved = bytes();
     expect(engine.vibers.profile(original.id)).toEqual(original);
-    expect(bytes()).toBe(legacy);
+    expect(bytes()).toBe(saved);
 
     const appearance = {
       ...defaultAppearance(),
@@ -89,7 +70,7 @@ it("round-trips appearance and description through profile RPC and database reop
     await rpc.call("profile.save", { profile, expected_revision: null });
 
     await rpc.call("profile.save", {
-      profile: { ...original, revision: 2, appearance, description: "Legacy Viber, new look" },
+      profile: { ...original, revision: 2, appearance, description: "Same Viber, new look" },
       expected_revision: 1,
     });
 
@@ -118,10 +99,10 @@ it("round-trips appearance and description through profile RPC and database reop
       ...original,
       revision: 2,
       appearance,
-      description: "Legacy Viber, new look",
+      description: "Same Viber, new look",
     });
 
-    expect(bytes()).toBe(legacy);
+    expect(bytes()).toBe(saved);
     expect(await rpc.call("viber.session.detail", scope)).toEqual(conversation);
   } finally {
     await rpc.close();

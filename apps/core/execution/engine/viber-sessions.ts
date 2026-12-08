@@ -8,7 +8,7 @@ import { shellTool } from "../../tools/shell";
 import { browserTool } from "../../tools/computer/browser";
 import { UserActions } from "../../tools/user-actions/service";
 import { skillTool, systemInstructions } from "../../tools/skills/registry";
-
+import { chatSkillInstructions } from "../../tools/skills/discovery";
 import type { Engine } from "../engine";
 import type { AgentRunner } from "../agents/agent-runner";
 import type { EngineScheduling } from "./scheduling";
@@ -16,8 +16,9 @@ import type { ExecutionState } from "./state";
 import { ViberSessionStore, ViberStore } from "../../vibers/store";
 import { ViberSessionSendSchema } from "../../vibers/contracts";
 import { historyInstructions } from "../../vibers/continuity/handoff";
+import { memoryTurnInstructions } from "../../vibers/memory/cycle";
 import { prepareManagedWorkspace } from "../../workspace/managed";
-import { AdeError } from "../../domain";
+import { AdeError, now } from "../../domain";
 import { parseLine } from "../providers/contracts";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../../tools/scheduling/evidence";
 import { providerTraits, routineDiagnostic } from "../providers/registry";
@@ -468,25 +469,45 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             signal,
           );
 
-          const memory = this.host.memory;
+          const repositoryId = this.store.session(input.session_id, input.profile_id).repository_id;
+
+          const selectedSkills =
+            delivered || checkout || snapshot.nativeContinuation
+              ? ""
+              : await chatSkillInstructions(
+                  snapshot.originalPrompt ?? input.content,
+                  snapshot.execution.provider,
+                  this.host.db.settings().disabled_providers,
+                  repositoryId
+                    ? [workspace, this.host.db.repository(repositoryId).path]
+                    : [workspace],
+                );
 
           const scope = {
             profileId: input.profile_id,
             sessionId: input.session_id,
             messageId: input.request_id,
-            repositoryId: this.store.session(input.session_id, input.profile_id).repository_id,
-            provider: snapshot.execution.provider,
+            repositoryId,
           };
 
-          const userMessage =
-            !delivered &&
-            !checkout &&
-            !input.continue_message_id &&
-            !/^\s*\/[\w-]+(?:\s|$)/.test(input.content);
+          const memory =
+            !delivered && !checkout && this.host.db.settings().viber_memory.enabled
+              ? this.host.memory.documents.get(input.profile_id).content
+              : "";
 
-          const suggestionSignal = userMessage ? memory.suggestionSignal(input.content) : undefined;
+          const activity = (data: Record<string, unknown>) => {
+            this.host.db.run(
+              `INSERT INTO utility_events(run_id,timestamp,kind,data,raw,stream)
+               SELECT run_id,?,'context.activity',?,'','host' FROM viber_messages
+               WHERE id=? AND session_id=? AND run_id IS NOT NULL`,
+              now(),
+              JSON.stringify(data),
+              input.request_id,
+              input.session_id,
+            );
 
-          const suggestions: unknown[] = [];
+            this.host.changed(input.session_id);
+          };
 
           signal.throwIfAborted();
 
@@ -502,7 +523,17 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
 
             const tools = [
               skillTool,
-              this.store.historyTool(input.session_id, input.request_id),
+              this.store.contextTool(
+                scope,
+                (result) =>
+                  activity({
+                    tool: "get_context",
+                    status: "completed",
+                    ...result,
+                    query: result.query && redact(result.query),
+                  }),
+                Boolean(checkout),
+              ),
               evidence.tool,
               ...schedulingTools(
                 this.host.schedules,
@@ -567,6 +598,7 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                 snapshot.execution,
                 {
                   prompt: snapshot.prompt,
+                  selectedSkills,
                   purpose: `${snapshot.profile.name} session`,
                   workspace,
                   sharedComputer,
@@ -581,24 +613,18 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
                           .filter(Boolean)
                           .join("\n\n")
                       : systemInstructions,
-                  turnInstructions: historyInstructions(input.continue_message_id),
+                  turnInstructions: [
+                    historyInstructions(input.continue_message_id),
+                    memory && memoryTurnInstructions(memory),
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n"),
                   conversation: snapshot.conversation,
                   originalPrompt: snapshot.originalPrompt,
                   viberSession: {
                     sessionId: input.session_id,
                     messageId: input.request_id,
                     checkoutSessionId: checkout?.sessionId,
-                  },
-                  memory: {
-                    service: memory,
-                    scope,
-                    suggest: suggestionSignal
-                      ? (value) => {
-                          if (!suggestionSignal.aborted && suggestions.length < 3) {
-                            suggestions.push(value);
-                          }
-                        }
-                      : undefined,
                   },
                 },
               );
@@ -631,9 +657,6 @@ ${schedule.instructions}${baseline ? `\n\nPrevious observations (JSON data):\n${
             : await run();
 
           this.store.finish(input.request_id, "completed", output);
-          if (suggestionSignal) {
-            memory.learn(scope, input.content, suggestions, suggestionSignal);
-          }
         } catch (error) {
           this.store.finish(
             input.request_id,

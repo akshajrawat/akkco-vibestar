@@ -4,7 +4,7 @@ import { z } from "zod";
 import { Usage } from "../output/usage";
 import { discoverCodexModels } from "../providers/codex/codex-models";
 import { sandboxInvocation } from "../runtime/sandbox";
-import { mkdir, open, readdir, writeFile, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rm, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -22,9 +22,8 @@ import { BoundedWriter } from "../output/bounded-output";
 import { AgentExecutionSchema, type AgentExecution } from "../contracts";
 import { executionSchema } from "./execution-output";
 import { ViberSessionStore } from "../../vibers/store";
-import type { ViberMemory } from "../../vibers/memory/memory";
-import type { MemoryTurnScope } from "../../vibers/memory/memory";
-import { codexMemoryEvent } from "../providers/codex/codex-conversation";
+import { openNativeTools } from "../../tools/transport";
+import { managedPath } from "../../workspace/paths";
 import {
   object,
   isClaudeCreditsMessage,
@@ -59,7 +58,10 @@ interface AgentRunOptions {
   nativeTools?: NativeToolAttachment;
   systemInstructions?: string;
   turnInstructions?: string;
+  selectedSkills?: string;
   background?: boolean;
+  /** Keeps prompts, logs and output of an isolated utility turn out of saved history; the value replaces failure details. */
+  privateOutput?: string;
   contextPaths?: string[];
   conversation?: { threadId?: string; instructions?: string; context?: string };
   originalPrompt?: string;
@@ -68,11 +70,15 @@ interface AgentRunOptions {
   /** `checkoutSessionId` runs the turn in another Viber session's workspace, for a message it sent. */
   viberSession?: { sessionId: string; messageId: string; checkoutSessionId?: string };
   teamConversation?: TeamConversation;
-  memory?: {
-    service: ViberMemory;
-    scope: MemoryTurnScope;
-    suggest?: (value: unknown) => void;
-  };
+}
+
+interface UtilityTurn {
+  purpose: string;
+  systemInstructions: string;
+  prompt: string;
+  timeout_secs: number;
+  /** Replaces the failure details, which may quote private input. */
+  failure: string;
 }
 
 export class AgentRunner {
@@ -137,6 +143,51 @@ export class AgentRunner {
     execution: AgentExecution,
     options: AgentRunOptions,
   ) => this.execute(owner, signal, execution, options);
+
+  detectProvider = (provider: ProviderId, signal: AbortSignal) =>
+    this.detect(this.providers(0, provider), signal);
+
+  /** Runs a private, read-only turn without tools in an empty workspace and returns its reply. */
+  runUtility = async (
+    selection: { provider: ProviderId; model: string; effort: string },
+    turn: UtilityTurn,
+    signal: AbortSignal,
+  ) => {
+    const cache = await managedPath(this.root, join(this.root, "cache", "utility"));
+    await mkdir(cache, { recursive: true, mode: 0o700 });
+    const workspace = await mkdtemp(join(cache, "utility-"));
+    try {
+      // Background turns run in the sandbox, which requires a native tool endpoint.
+      const tools = await openNativeTools(this.root, [], signal);
+      try {
+        const result = await this.execute(
+          { id: randomUUID() },
+          signal,
+          {
+            ...selection,
+            access: "read-only",
+            output: "conversation",
+            timeout_secs: turn.timeout_secs,
+          },
+          {
+            workspace,
+            nativeTools: tools,
+            background: true,
+            privateOutput: turn.failure,
+            purpose: turn.purpose,
+            systemInstructions: turn.systemInstructions,
+            prompt: turn.prompt,
+          },
+        );
+
+        return String(object(result).summary ?? "");
+      } finally {
+        await tools.close();
+      }
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  };
 
   private execute = async (
     t: { id: string },
@@ -224,7 +275,6 @@ export class AgentRunner {
       team &&
       (!conversation ||
         options.viberSession ||
-        options.memory ||
         t.id !== team.workspace.id ||
         team.workspace.workspace_kind !== "managed" ||
         team.workspace.repo_id !== null)
@@ -274,7 +324,7 @@ export class AgentRunner {
         provider.name,
         config.model,
         config.effort,
-        redact(prompt),
+        options.privateOutput ? "" : redact(prompt),
         now(),
         purpose,
         options.viberSession?.sessionId || null,
@@ -351,21 +401,10 @@ export class AgentRunner {
     let officialCodex = false;
     let completedTurn = false;
     let nativeThreadId: string | null = null;
-    let privateContext = false;
-    const memory = options.memory;
+    const privateContext = Boolean(options.privateOutput);
 
     const schemaPath = join(this.root, "artifacts", `${id}-schema.json`);
     try {
-      if (
-        memory &&
-        resumeThreadId &&
-        memory.service.wasPrivateThread(memory.scope, resumeThreadId)
-      ) {
-        // Threads that previously received recalled memory keep their output private.
-        memory.service.markPrivateRun(id);
-        privateContext = true;
-      }
-
       cwd = assignment ? await this.git.assertOwnedTask(assignment) : options.workspace!;
 
       const sharedComputer = options.sharedComputer && {
@@ -498,7 +537,9 @@ export class AgentRunner {
         id,
       );
 
-      await mkdir(dir, { recursive: true });
+      if (!options.privateOutput) {
+        await mkdir(dir, { recursive: true });
+      }
 
       const outputSchema = provider.outputSchema?.(schema) || schema;
       if (!conversation) {
@@ -567,7 +608,9 @@ export class AgentRunner {
           stage: 0,
           access: execution.access,
           config: selectedConfig,
-          prompt: text + sharedComputerInstructions(sharedComputer),
+          prompt:
+            [text, options.selectedSkills].filter(Boolean).join("\n\n") +
+            sharedComputerInstructions(sharedComputer),
           sharedComputer: Boolean(sharedComputer),
           schemaPath,
           schema: outputSchema,
@@ -581,16 +624,6 @@ export class AgentRunner {
           conversation: thread,
           signal: runSignal,
           onPromptDispatch,
-          viberMemory:
-            memory && provider.traits.memory
-              ? {
-                  suggest: detection.capabilities.includes(
-                    providerCapability.nativeMemorySuggestions,
-                  )
-                    ? memory.suggest
-                    : undefined,
-                }
-              : undefined,
           onStoppedSession:
             viberSession && provider.name === "claude"
               ? (threadId, usable) => {
@@ -680,8 +713,10 @@ export class AgentRunner {
           : undefined,
       );
 
-      stdout = await open(join(dir, `${id}.jsonl`), "a", 0o600);
-      stderr = await open(join(dir, `${id}.stderr.log`), "a", 0o600);
+      if (!options.privateOutput) {
+        stdout = await open(join(dir, `${id}.jsonl`), "a", 0o600);
+        stderr = await open(join(dir, `${id}.stderr.log`), "a", 0o600);
+      }
 
       if (assignment && execution.access === "workspace-write") {
         await this.git.assertWritableWorkspaceEntries(assignment);
@@ -724,10 +759,7 @@ export class AgentRunner {
             raw = { unparsed: line };
           }
 
-          if (
-            (officialCodex && codexMemoryEvent(raw)) ||
-            (stream === "stdout" && provider.shouldObserveStdout?.(raw) === false)
-          ) {
+          if (stream === "stdout" && provider.shouldObserveStdout?.(raw) === false) {
             return;
           }
 
@@ -1052,7 +1084,11 @@ export class AgentRunner {
 
       const status = signal.aborted ? "cancelled" : "failed";
 
-      usage.finish(id, started, status, redact(e instanceof Error ? e.message : String(e)));
+      const diagnostic = options.privateOutput
+        ? options.privateOutput
+        : redact(e instanceof Error ? e.message : String(e));
+
+      usage.finish(id, started, status, diagnostic);
 
       this.db.run(
         `UPDATE ${table} SET status=?,ended_at=?,exit_code=?,output=?,error=?,
@@ -1062,7 +1098,7 @@ export class AgentRunner {
         now(),
         code,
         privateContext || final === undefined ? null : JSON.stringify(final),
-        redact(String(e)),
+        diagnostic,
         Number(usageLimited && status === "failed" && !!options.viberSession),
         id,
       );

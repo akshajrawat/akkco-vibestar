@@ -28,7 +28,6 @@ export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
 export const providerCapability = {
   officialCli: "official-cli",
   nativeConversations: "native-conversations",
-  nativeMemorySuggestions: "native-memory-suggestions",
   acp: "acp",
 } as const;
 
@@ -40,8 +39,6 @@ export interface ProviderTraits {
   printConversations: boolean;
   /** Native sessions can be persisted and resumed. */
   nativeConversations: boolean;
-  /** The provider may suggest Viber memories to save. */
-  memory: boolean;
   /** System instructions need only be sent on the first native turn. */
   systemInstructionsOnce: boolean;
   /** Detached scheduled instructions can run without exposing foreground state. */
@@ -230,9 +227,6 @@ export interface AgentRunRequest {
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };
   signal?: AbortSignal;
   onPromptDispatch?: (supportsSessionResume: boolean) => void;
-  viberMemory?: {
-    suggest?: (value: unknown) => void;
-  };
   onStoppedSession?: (threadId: string, usable: boolean) => void;
   onTranscriptLost?: (threadId: string) => void;
   preload?: {

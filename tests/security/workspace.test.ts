@@ -5,7 +5,6 @@ import { join } from "node:path";
 
 import { createLayout, managedPath, taskRoot } from "../../apps/core/workspace/paths";
 import { checked } from "../../apps/core/execution/runtime/process";
-import { migrateDataRoot } from "../../apps/core/storage/migrate-root";
 import { securityWorkspace } from "./fixtures";
 
 it.each(["worktrees", "repos", "state", "logs", "cache", "artifacts", "runtime", "telemetry"])(
@@ -50,14 +49,6 @@ it("retains the canonical root identity after its original directory is renamed 
   await rename(root, join(dir, "old-root"));
   await symlink(external, root);
   await expect(managedPath(root, "logs/output")).rejects.toThrow("root or path changed");
-});
-
-it("blocks root migration before following an escaping source category", async () => {
-  const { root, dir, source } = await securityWorkspace();
-  await rename(join(root, "state"), join(root, "state-original"));
-  await symlink(source, join(root, "state"));
-  await expect(migrateDataRoot(root, join(dir, "target"))).rejects.toThrow("symlink");
-  expect(await readFile(join(source, "file.txt"), "utf8")).toBe("base\n");
 });
 
 it("hashes exact credential-shaped names, large binary bytes, modes, deletions and symlink targets", async () => {

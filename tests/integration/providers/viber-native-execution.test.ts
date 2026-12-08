@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,6 @@ import { AntigravityProvider } from "../../../apps/core/execution/providers/anti
 import type { AgentRunRequest } from "../../../apps/core/execution/providers/contracts";
 import type { ViberSession } from "../../../apps/core/vibers/contracts";
 import { VIBESTAR_DB_NAME } from "../../../apps/core/storage/contracts";
-import { migrateDataRoot } from "../../../apps/core/storage/migrate-root";
 import { viberSnapshotKeyPath } from "../../../apps/core/storage/viber-snapshots";
 import { exists } from "../../../apps/core/workspace/paths";
 import {
@@ -392,27 +391,6 @@ it.each(["codex", "antigravity"] as const)(
       expect(requests[2].conversation).toEqual({});
       expect(requests[2].cwd).not.toBe(workspace.worktree_path);
 
-      const legacyThread = {
-        ...first.thread!,
-        configuration: createHash("sha256")
-          .update(
-            JSON.stringify({
-              provider: providerName,
-              model: providerName === "codex" ? selection.model : "",
-              access: profile.execution.access,
-              instructions: profile.instructions,
-            }),
-          )
-          .digest("hex"),
-      };
-
-      engine.db.run(
-        "UPDATE viber_sessions SET thread=?,threads=? WHERE id=?",
-        JSON.stringify(legacyThread),
-        JSON.stringify({ [providerName]: legacyThread }),
-        session.id,
-      );
-
       const modelSwitch = "Continue on the newly selected model";
 
       await send({
@@ -433,7 +411,7 @@ it.each(["codex", "antigravity"] as const)(
         model: "other-model",
       });
 
-      expect(changed.thread?.configuration).not.toBe(legacyThread.configuration);
+      expect(changed.thread?.configuration).toBe(first.thread?.configuration);
       expect(changed.selection).toMatchObject({ model: "other-model", effort: "low" });
 
       await send({
@@ -1049,13 +1027,6 @@ it.each(["codex", "antigravity"] as const)(
 
       await expect(rpc.call("repository.remove", { id: repo.id, confirmed: true })).rejects.toThrow(
         "Viber sessions",
-      );
-
-      await rpc.close();
-      await engine.close();
-
-      await expect(migrateDataRoot(engine.root, join(directory, "moved"))).rejects.toThrow(
-        "Viber workspaces",
       );
     } finally {
       await rpc.close();

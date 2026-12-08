@@ -1,9 +1,15 @@
 import { z } from "zod";
-import { defaultViberMemorySettings, ViberMemorySettingsSchema } from "./vibers/memory/contracts";
 
 export interface ActivityBlocker {
   id: string;
-  kind: "viber" | "terminal" | "github_sync" | "repository_scan" | "repository" | "maintenance";
+  kind:
+    | "viber"
+    | "terminal"
+    | "github_sync"
+    | "repository_scan"
+    | "repository"
+    | "maintenance"
+    | "memory";
   label: string;
   session_id?: string;
   stoppable: boolean;
@@ -66,6 +72,33 @@ const ModelIdSchema = z
 const DisabledModelsSchema = z.partialRecord(z.enum(providerIds), z.array(ModelIdSchema).max(1000));
 
 export type DisabledModels = z.infer<typeof DisabledModelsSchema>;
+
+/** Providers that can run isolated background turns, which the memory cycle requires. */
+export const memoryProviderIds = ["codex", "antigravity", "claude"] as const;
+
+export const memoryIntervals = ["manual", "12h", "1d", "2d", "3d", "4d", "5d", "6d", "7d"] as const;
+
+export type MemoryInterval = (typeof memoryIntervals)[number];
+
+const ViberMemorySettingsSchema = z.strictObject({
+  enabled: z.boolean().default(true),
+  /** `null` picks an economical model from the connected providers for each run. */
+  model: z
+    .strictObject({
+      provider: z.enum(memoryProviderIds),
+      model: StageConfigSchema.shape.model,
+      effort: StageConfigSchema.shape.effort,
+    })
+    .nullable()
+    .default(null),
+  interval: z.enum(memoryIntervals).default("1d"),
+});
+
+const defaultViberMemorySettings: z.infer<typeof ViberMemorySettingsSchema> = {
+  enabled: true,
+  model: null,
+  interval: "1d",
+};
 
 export const SettingsSchema = z
   .object({

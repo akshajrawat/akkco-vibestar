@@ -71,7 +71,7 @@ export const callProfiles = async (
           );
 
           engine.teams.store.retire(input.profile_id);
-          engine.db.run("DELETE FROM viber_memory_facts WHERE profile_id=?", input.profile_id);
+          engine.db.run("DELETE FROM viber_memory_documents WHERE profile_id=?", input.profile_id);
 
           engine.db.run(
             "UPDATE viber_sessions SET thread=NULL,threads=NULL WHERE profile_id=?",

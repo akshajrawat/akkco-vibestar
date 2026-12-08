@@ -16,7 +16,6 @@ import { ResizeHandle } from "../components/ui/ResizeHandle";
 import { collapsedSidebarWidth, NavigationSidebar } from "./NavigationSidebar";
 import { usePaneSize } from "../hooks/usePaneSize";
 import { TitleBar } from "./TitleBar";
-import { DataMigration } from "./DataMigration";
 import { notifications as notify } from "../lib/notifications";
 import { GlobalNotifications } from "./GlobalNotifications";
 import { ToolOverlay } from "./ToolOverlay";
@@ -30,18 +29,6 @@ import { useComputer } from "../features/computer/useComputer";
 const minSidebarWidth = 220;
 const maxSidebarWidth = 400;
 const defaultSidebarWidth = 340;
-
-const initialSidebarWidth = () => {
-  const previousWidth = Number(
-    localStorage.getItem("vibestar.navigationWidth") ||
-      localStorage.getItem("vibestar.sidebarWidth"),
-  );
-
-  // Previous defaults saved 238px or 300px even when never resized.
-  return previousWidth && previousWidth !== 238 && previousWidth !== 300
-    ? previousWidth
-    : defaultSidebarWidth;
-};
 
 const subscribeToWindowResize = (onResize: () => void) => {
   window.addEventListener("resize", onResize);
@@ -77,9 +64,8 @@ export const App = () => {
 
   const [computerOpen, setComputerOpen] = useState(false);
   const [runtimePhase, setRuntimePhase] = useState<string>();
-  const [connectionRetry, setConnectionRetry] = useState<{ runtime: boolean; issue?: string }>();
+  const [memoryRequested, setMemoryRequested] = useState(false);
   const snapshotReady = Boolean(snapshot);
-  const migrationPending = Boolean(snapshot?.migration);
   const runtimeFailed = runtimePhase === "failed" || runtimeUnavailable;
 
   const runtimeBusy = Boolean(
@@ -87,57 +73,27 @@ export const App = () => {
   );
 
   const computerSupported = snapshot?.capabilities?.shared_computer === 1;
-  const computerAvailable = computerSupported && snapshotReady && !migrationPending;
+  const computerAvailable = computerSupported && snapshotReady;
 
   const computer = useComputer(
     computerSupported,
-    computerAvailable && !runtimeFailed && !runtimeBusy && !connectionRetry?.runtime,
+    computerAvailable && !runtimeFailed && !runtimeBusy,
     true,
   );
 
   const [computerWidth, setComputerWidth] = usePaneSize("sharedComputerWidth", () => 480, 340, 680);
 
-  const dockerUnavailable =
-    computer.status?.docker?.ready === false && !computer.status.reset_pending;
+  const memoryStatus = snapshot?.memory;
 
-  const connectionIssue = runtimeFailed
-    ? "Execution helper disconnected"
-    : dockerUnavailable
-      ? "Docker disconnected"
-      : connectionRetry?.issue;
-
-  const connectionBusy = Boolean(
-    connectionRetry || runtimeBusy || (!runtimeFailed && computer.status?.status === "starting"),
-  );
-
-  const retryConnection = async () => {
-    if (connectionBusy) {
-      return;
-    }
-
-    setConnectionRetry({ runtime: runtimeFailed, issue: connectionIssue });
+  const syncMemory = async () => {
+    setMemoryRequested(true);
     try {
-      if (runtimeFailed) {
-        await window.vibestar.retryRuntime();
-        await refresh();
-        refreshProfiles();
-        refreshTeams();
-      } else if (computerAvailable) {
-        if (
-          !computer.status?.reset_pending &&
-          (computer.status?.status === "error" || computer.status?.status === "stopped")
-        ) {
-          await computer.retry();
-        } else {
-          await computer.refreshStatus();
-        }
-      } else {
-        await refresh();
-      }
+      await rpc("viber.memory.sync");
+      await refresh();
     } catch (reason) {
-      notify.error(errorMessage(reason), { id: runtimeFailed ? "runtime" : "connection-retry" });
+      notify.error(errorMessage(reason), { id: "memory-sync" });
     } finally {
-      setConnectionRetry(undefined);
+      setMemoryRequested(false);
     }
   };
 
@@ -255,7 +211,7 @@ export const App = () => {
 
   const [sidebarWidth, setSidebarWidth] = usePaneSize(
     "navigationPaneWidth",
-    initialSidebarWidth,
+    () => defaultSidebarWidth,
     minSidebarWidth,
     maxSidebarWidth,
   );
@@ -263,12 +219,12 @@ export const App = () => {
   const windowWidth = useSyncExternalStore(subscribeToWindowResize, getWindowWidth);
 
   useEffect(() => {
-    if (runtimePhase && runtimePhase !== "ready") {
+    if ((runtimePhase && runtimePhase !== "ready") || runtimeUnavailable) {
       notify.dismiss("workspace-error");
     } else if (error) {
       notify.error(error, { id: "workspace-error" });
     }
-  }, [error, runtimePhase]);
+  }, [error, runtimePhase, runtimeUnavailable]);
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -292,23 +248,31 @@ export const App = () => {
     return () => window.removeEventListener("keydown", key);
   }, [toggleSidebar]);
 
+  const runtimeRecovery = useMemo(
+    () =>
+      runtimeUnavailable
+        ? {
+            message: error || "Execution core stopped.",
+            retry: async () => {
+              await window.vibestar.retryRuntime();
+              await refresh();
+              refreshProfiles();
+              refreshTeams();
+            },
+          }
+        : undefined,
+    [runtimeUnavailable, error, refresh, refreshProfiles, refreshTeams],
+  );
+
   const computerBoot = useMemo(
     () => ({
       snapshotReady,
-      migrationPending,
       supported: computerSupported,
       status: computer.status,
       didStart: computer.didStart,
       retry: computer.retry,
     }),
-    [
-      snapshotReady,
-      migrationPending,
-      computerSupported,
-      computer.status,
-      computer.didStart,
-      computer.retry,
-    ],
+    [snapshotReady, computerSupported, computer.status, computer.didStart, computer.retry],
   );
 
   const openViber = useCallback((profile: AgentProfile) => {
@@ -346,7 +310,6 @@ export const App = () => {
   return (
     <div className="desktop-shell flex flex-col">
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {snapshot?.migration && <DataMigration migration={snapshot.migration} refresh={refresh} />}
         <NavigationSidebar
           collapsed={!sidebar}
           toggleSidebar={toggleSidebar}
@@ -405,7 +368,11 @@ export const App = () => {
             }
           }}
           openTool={openTool}
-          connection={{ issue: connectionIssue, busy: connectionBusy, retry: retryConnection }}
+          memory={
+            snapshot?.settings.viber_memory.enabled && memoryStatus
+              ? { ...memoryStatus, busy: memoryRequested || memoryStatus.running, sync: syncMemory }
+              : undefined
+          }
         />
 
         {sidebar && (
@@ -424,6 +391,7 @@ export const App = () => {
             preference={snapshot?.settings.notification_preference}
             onRuntimeStatus={setRuntimePhase}
             computer={computerBoot}
+            unavailable={runtimeRecovery}
           />
           <TitleBar
             profile={activeTeam ? undefined : chatProfile}
@@ -474,6 +442,7 @@ export const App = () => {
                     key={chatProfile.id}
                     profile={chatProfile}
                     profiles={profiles}
+                    repositories={snapshot?.repositories}
                     revision={revision}
                     computerSupported={computerSupported}
                     settings={snapshot?.settings}

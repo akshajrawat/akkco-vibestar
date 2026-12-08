@@ -2,7 +2,12 @@ import { useState } from "react";
 import { Check } from "lucide-react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
-import { defaultSettings, type ProviderPreferences } from "../../../core/domain";
+import {
+  defaultSettings,
+  providerIds,
+  type ProviderId,
+  type ProviderPreferences,
+} from "../../../core/domain";
 import {
   enabledCatalog,
   modelAvailabilityError,
@@ -83,20 +88,21 @@ export const ViberModelPicker = ({
   change,
   disabled = false,
   providerPreferences = defaultSettings,
+  providers: offered = providerIds,
 }: {
   execution: AgentProfile["execution"];
   change: (execution: AgentProfile["execution"]) => void;
   disabled?: boolean;
   providerPreferences?: ProviderPreferences;
+  /** Providers the picker offers; others stay hidden. */
+  providers?: readonly ProviderId[];
 }) => {
   const { disabled_models: disabledModels, disabled_providers: disabledProviders } =
     providerPreferences;
 
   const { providers, loading, error, refresh } = useProviders();
 
-  const enabledProviders = (["codex", "antigravity", "opencode", "claude"] as const).filter(
-    (provider) => !disabledProviders.includes(provider),
-  );
+  const enabledProviders = offered.filter((provider) => !disabledProviders.includes(provider));
 
   const initialProvider = (provider: AgentProfile["execution"]["provider"]) =>
     disabledProviders.includes(provider) ? (enabledProviders[0] ?? provider) : provider;

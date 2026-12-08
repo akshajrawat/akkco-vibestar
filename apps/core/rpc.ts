@@ -9,6 +9,7 @@ import { callViberSessions, viberSessionMethods } from "./rpc/viber-sessions";
 import { callViberTeams, viberTeamMethods } from "./rpc/viber-teams";
 import { callProfiles, profileMethods } from "./rpc/profiles";
 import { callComputers, computerMethods } from "./rpc/computers";
+import { callMemory, memoryMethods } from "./rpc/memory";
 import { StorageService } from "./storage/service";
 
 export class Rpc {
@@ -49,6 +50,7 @@ export class Rpc {
       [viberTeamMethods, callViberTeams],
       [profileMethods, callProfiles],
       [computerMethods, callComputers],
+      [memoryMethods, callMemory],
     ] as const) {
       for (const method of methods) {
         this.handlers.set(method, (method, input) => handler(services, method, input));

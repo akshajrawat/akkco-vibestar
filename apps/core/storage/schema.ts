@@ -1,4 +1,8 @@
-export const viberSchedulesSchema = `
+import { delegationSchema } from "../delegations/schema";
+import { teamSchema } from "../teams/schema";
+import { historySearchSchema } from "./history-schema";
+
+const viberSchedulesSchema = `
 CREATE TABLE IF NOT EXISTS viber_schedules(
   id TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
@@ -43,7 +47,7 @@ CREATE INDEX IF NOT EXISTS viber_schedule_profile ON viber_schedules(profile_id)
 CREATE INDEX IF NOT EXISTS viber_schedule_due ON viber_schedules(next_run_at) WHERE next_run_at IS NOT NULL;
 `;
 
-export const sharedComputerSchema = `
+const sharedComputerSchema = `
 CREATE TABLE IF NOT EXISTS shared_computer(
   singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
   socket TEXT NOT NULL,
@@ -54,6 +58,18 @@ CREATE TABLE IF NOT EXISTS shared_computer(
 `;
 
 export const schemaVersion = 0;
+
+/** One editable memory document per Viber. `scanned_through` is the last folded message rowid. */
+const memoryDocumentsSchema = `
+CREATE TABLE IF NOT EXISTS viber_memory_documents(
+  profile_id TEXT PRIMARY KEY REFERENCES agent_profiles(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK(revision >= 0),
+  updated_at TEXT NOT NULL,
+  updated_by TEXT NOT NULL CHECK(updated_by IN ('user','cycle')),
+  scanned_through INTEGER NOT NULL DEFAULT 0
+);
+`;
 
 export const baselineSchema = `
 CREATE TABLE schema_migrations(
@@ -221,159 +237,13 @@ CREATE TRIGGER viber_session_owner_immutable BEFORE UPDATE OF id,profile_id,conf
 
 CREATE TRIGGER viber_workspace_owner_immutable BEFORE UPDATE OF workspace ON viber_sessions WHEN json_extract(OLD.workspace,'$.id') IS NOT json_extract(NEW.workspace,'$.id') OR json_extract(OLD.workspace,'$.repo_id') IS NOT json_extract(NEW.workspace,'$.repo_id') BEGIN SELECT RAISE(ABORT,'Viber workspace ownership is immutable'); END;
 
-CREATE TABLE viber_memory_facts(
-  profile_id TEXT NOT NULL REFERENCES agent_profiles(id),
-  id TEXT NOT NULL,
-  text TEXT NOT NULL,
-  PRIMARY KEY(profile_id, id)
-);
+CREATE INDEX utility_events_run ON utility_events(run_id);
 
-CREATE TABLE viber_memory_details(
-  profile_id TEXT NOT NULL,
-  fact_id TEXT NOT NULL,
-  repository_id TEXT,
-  topic TEXT,
-  revision INTEGER NOT NULL DEFAULT 1,
-  source_message_id TEXT,
-  source_session_id TEXT,
-  source_at TEXT,
-  evidence TEXT,
-  subject TEXT,
-  needs_review INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY(profile_id,fact_id),
-  FOREIGN KEY(profile_id,fact_id) REFERENCES viber_memory_facts(profile_id,id) ON DELETE CASCADE
-);
-CREATE INDEX viber_memory_scope ON viber_memory_details(profile_id,repository_id,topic);
-
-CREATE TABLE viber_memory_vectors(
-  profile_id TEXT NOT NULL,
-  fact_id TEXT NOT NULL,
-  revision INTEGER NOT NULL,
-  model TEXT NOT NULL,
-  digest TEXT NOT NULL,
-  dimensions INTEGER NOT NULL,
-  vector BLOB NOT NULL,
-  topic_vector BLOB,
-  PRIMARY KEY(profile_id,fact_id),
-  FOREIGN KEY(profile_id,fact_id) REFERENCES viber_memory_details(profile_id,fact_id) ON DELETE CASCADE
-);
-
-CREATE TABLE viber_memory_shares(
-  profile_id TEXT NOT NULL,
-  fact_id TEXT NOT NULL,
-  revision INTEGER NOT NULL,
-  session_id TEXT NOT NULL REFERENCES viber_sessions(id) ON DELETE CASCADE,
-  provider TEXT NOT NULL,
-  thread_id TEXT NOT NULL,
-  sent_at TEXT NOT NULL,
-  in_context INTEGER NOT NULL DEFAULT 1,
-  PRIMARY KEY(profile_id,fact_id,revision,session_id,provider,thread_id),
-  FOREIGN KEY(profile_id,fact_id) REFERENCES viber_memory_facts(profile_id,id) ON DELETE CASCADE
-);
-CREATE INDEX viber_memory_share_thread ON viber_memory_shares(session_id,provider,thread_id);
-
-CREATE TABLE viber_memory_private_runs(
-  run_id TEXT PRIMARY KEY REFERENCES utility_runs(id) ON DELETE CASCADE
-);
+${memoryDocumentsSchema}
 ${sharedComputerSchema}
+${teamSchema}
 ${viberSchedulesSchema}
-`;
-
-// These extensions retain the schema-0 representation consumed by older binaries.
-// Older binaries reject this unknown Codex model instead of silently switching providers.
-export const openCodeRollbackModel = "opencode (requires a newer Vibestar)";
-
-const rollbackSelection = JSON.stringify({
-  provider: "codex",
-  model: openCodeRollbackModel,
-  effort: "high",
-});
-
-// Only an older core writes a dispatchable legacy selection, which abandons the OpenCode choice.
-const legacySelectionTrigger = `
-CREATE TRIGGER viber_legacy_selection AFTER UPDATE OF selection ON viber_sessions
-WHEN json_extract(NEW.selection,'$.model') IS NOT '${openCodeRollbackModel}'
-BEGIN
-  UPDATE viber_sessions SET opencode_selection=NULL, opencode_active_thread=NULL WHERE id=NEW.id;
-END;
-`;
-
-// Earlier builds left a dispatchable legacy selection beside an OpenCode choice.
-export const openCodeRollbackRepair = `
-DROP TRIGGER IF EXISTS viber_legacy_selection;
-UPDATE viber_sessions SET selection='${rollbackSelection}'
-WHERE opencode_selection IS NOT NULL
-  AND json_extract(selection,'$.model') IS NOT '${openCodeRollbackModel}';
-UPDATE agent_profile_revisions
-SET data=json_set(data,'$.execution.model','${openCodeRollbackModel}')
-WHERE json_extract(data,'$.execution.provider')='codex' AND json_extract(data,'$.execution.model')=''
-  AND EXISTS(SELECT 1 FROM viber_opencode_profiles o
-    WHERE o.profile_id=agent_profile_revisions.profile_id
-      AND o.revision=agent_profile_revisions.revision);
-${legacySelectionTrigger}`;
-
-// An older core interrupts OpenCode turns without marking their thread. Keep a thread
-// uncertain while its latest OpenCode turn ended with possible effects.
-export const openCodeThreadReconciliation = `
-UPDATE viber_sessions SET
-  opencode_thread=json_set(opencode_thread,'$.status','uncertain'),
-  opencode_active_thread=CASE
-    WHEN json_extract(opencode_active_thread,'$.thread_id')=json_extract(opencode_thread,'$.thread_id')
-    THEN json_set(opencode_active_thread,'$.status','uncertain') ELSE opencode_active_thread END
-WHERE json_extract(opencode_thread,'$.status')='ready' AND EXISTS(
-  SELECT 1 FROM viber_messages m JOIN utility_runs r ON r.id=m.run_id
-  WHERE m.session_id=viber_sessions.id
-    AND m.status IN ('interrupted','failed','cancelled') AND m.effects<>'none'
-    AND r.provider='opencode'
-    AND COALESCE(r.conversation_id,json_extract(r.execution,'$.resumeThreadId'))
-      =json_extract(viber_sessions.opencode_thread,'$.thread_id')
-    AND NOT EXISTS(
-      SELECT 1 FROM viber_messages later JOIN utility_runs lr ON lr.id=later.run_id
-      WHERE later.session_id=m.session_id AND later.rowid>m.rowid AND later.status='completed'
-        AND lr.provider='opencode'
-        AND lr.conversation_id=json_extract(viber_sessions.opencode_thread,'$.thread_id')));
-`;
-
-export const openCodeCompatibilitySchema = `
-CREATE TABLE IF NOT EXISTS viber_opencode_profiles(
-  profile_id TEXT NOT NULL,
-  revision INTEGER NOT NULL,
-  execution TEXT NOT NULL CHECK(json_valid(execution)),
-  PRIMARY KEY(profile_id, revision),
-  FOREIGN KEY(profile_id, revision) REFERENCES agent_profile_revisions(profile_id, revision) ON DELETE CASCADE
-);
-`;
-
-export const openCodeSessionMigration = `
-ALTER TABLE viber_sessions ADD COLUMN opencode_selection TEXT CHECK(json_valid(opencode_selection));
-ALTER TABLE viber_sessions ADD COLUMN opencode_thread TEXT CHECK(json_valid(opencode_thread));
-ALTER TABLE viber_sessions ADD COLUMN opencode_active_thread TEXT CHECK(json_valid(opencode_active_thread));
-CREATE UNIQUE INDEX viber_opencode_thread ON viber_sessions(json_extract(opencode_thread, '$.thread_id'))
-  WHERE opencode_thread IS NOT NULL;
-
-INSERT INTO viber_opencode_profiles(profile_id,revision,execution)
-SELECT profile_id,revision,json_extract(data,'$.execution') FROM agent_profile_revisions
-WHERE json_extract(data,'$.execution.provider')='opencode';
-UPDATE agent_profile_revisions
-SET data=json_set(data,'$.execution.provider','codex','$.execution.model','${openCodeRollbackModel}','$.execution.effort','high')
-WHERE json_extract(data,'$.execution.provider')='opencode';
-
-UPDATE viber_sessions SET
-  opencode_selection=CASE WHEN json_extract(selection,'$.provider')='opencode' THEN selection END,
-  opencode_thread=COALESCE(json_extract(threads,'$.opencode'),
-    CASE WHEN json_extract(thread,'$.provider')='opencode' THEN thread END),
-  opencode_active_thread=CASE WHEN json_extract(thread,'$.provider')='opencode' THEN thread END,
-  selection=CASE WHEN json_extract(selection,'$.provider')='opencode'
-    THEN '${rollbackSelection}' ELSE selection END,
-  thread=CASE WHEN json_extract(thread,'$.provider')='opencode' THEN NULL ELSE thread END,
-  threads=json_remove(threads,'$.opencode')
-WHERE json_extract(selection,'$.provider')='opencode' OR
-  json_extract(thread,'$.provider')='opencode' OR json_type(threads,'$.opencode') IS NOT NULL;
-
-${legacySelectionTrigger}
-CREATE TRIGGER viber_opencode_clear AFTER INSERT ON viber_messages
-WHEN NEW.role='user' AND NEW.content='/clear' AND NEW.configuration IS NULL AND NEW.status='completed'
-BEGIN
-  UPDATE viber_sessions SET opencode_thread=NULL, opencode_active_thread=NULL WHERE id=NEW.session_id;
-END;
+${delegationSchema}
+${historySearchSchema(false)}
+${historySearchSchema(true)}
 `;

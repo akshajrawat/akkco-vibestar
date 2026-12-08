@@ -165,3 +165,51 @@ it("hides an empty Teams section and exposes team actions on right-click", () =>
     expect(onTeamAction).toHaveBeenLastCalledWith(action, team);
   }
 });
+
+it("shows memory sync progress and the last failure on the sidebar button", () => {
+  const sync = vi.fn(async () => {});
+
+  const sidebar = (memory?: Parameters<typeof NavigationSidebar>[0]["memory"]) => (
+    <NavigationSidebar
+      collapsed={false}
+      width={310}
+      snapshot={null}
+      profiles={[]}
+      previews={[]}
+      profilesError=""
+      createViber={vi.fn()}
+      selectViber={vi.fn()}
+      openTool={vi.fn()}
+      toggleSidebar={vi.fn()}
+      memory={memory}
+    />
+  );
+
+  const status = {
+    running: false,
+    last_run_at: "2026-12-01T09:30:00.000Z",
+    last_error: null,
+    next_run_at: null,
+    busy: false,
+    sync,
+  };
+
+  const view = render(sidebar(status));
+  const button = screen.getByRole("button", { name: "Sync memory" });
+  expect(button.title).toMatch(/^Sync memory · Last synced /);
+  expect(button.querySelector(".sidebar-refresh-dot")).toBeNull();
+  fireEvent.click(button);
+  expect(sync).toHaveBeenCalledOnce();
+
+  view.rerender(sidebar({ ...status, running: true, busy: true }));
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  expect(button.title).toBe("Syncing memory…");
+
+  view.rerender(sidebar({ ...status, last_error: "Codex is unavailable" }));
+  expect(button.title).toBe("Memory sync failed: Codex is unavailable. Click to retry");
+  expect(button.querySelector(".sidebar-refresh-dot")).toBeTruthy();
+
+  view.rerender(sidebar(undefined));
+  expect(screen.queryByRole("button", { name: "Sync memory" })).toBeNull();
+});
