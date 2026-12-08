@@ -4,6 +4,7 @@ import { Button } from "../../components/ui/button";
 import { computerSetupSteps, type ComputerStatus } from "../../../core/computers/contracts";
 import { errorMessage } from "../../lib/api";
 import { ComputerDesktop } from "./ComputerDesktop";
+import { WorkspaceSummary } from "./WorkspaceSummary";
 import { ViberSchedules } from "./ViberSchedules";
 
 const labels: Record<ComputerStatus["status"], string> = {
@@ -75,40 +76,43 @@ export const ComputerPanel = ({
     >
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <h2 className="m-0 text-sm font-semibold">Shared Computer</h2>
-        <div
-          className="flex items-center gap-1.5 rounded-full bg-surface-hover px-2 py-1 text-xs text-ink-secondary"
-          role="status"
-          aria-label={`Computer: ${label}`}
-        >
-          <span aria-hidden="true" className={`size-1.5 rounded-full ${statusColors[state]}`} />
-          {label}
-        </div>
-      </div>
-
-      {supported && control && state !== "starting" ? (
-        <div className="mb-2.5 flex flex-wrap gap-2">
-          {state === "stopped" || state === "error" ? (
+        <div className="flex items-center gap-1.5">
+          {supported && control && (state === "stopped" || state === "error") && (
             <Button
               size="sm"
+              variant="ghost"
+              aria-label="Start Shared Computer"
+              title="Start Shared Computer"
               busy={changing === "start"}
               disabled={Boolean(changing) || Boolean(status?.reset_pending)}
               onClick={() => void change("start")}
             >
-              <Play size={13} /> Start
+              {changing !== "start" && <Play size={14} />} Start
             </Button>
-          ) : null}
-          {state === "ready" || state === "error" ? (
+          )}
+          {supported && control && (state === "ready" || state === "error") && (
             <Button
-              size="sm"
+              size="icon"
+              variant="ghost"
+              aria-label="Restart Shared Computer"
+              title="Restart Shared Computer"
               busy={changing === "restart"}
               disabled={Boolean(changing) || Boolean(status?.reset_pending)}
               onClick={() => void change("restart")}
             >
-              <RotateCw size={13} /> Restart
+              {changing !== "restart" && <RotateCw size={14} />}
             </Button>
-          ) : null}
+          )}
+          <div
+            className="flex items-center gap-1.5 rounded-full bg-surface-hover px-2 py-1 text-xs text-ink-secondary"
+            role="status"
+            aria-label={`Computer: ${label}`}
+          >
+            <span aria-hidden="true" className={`size-1.5 rounded-full ${statusColors[state]}`} />
+            {label}
+          </div>
         </div>
-      ) : null}
+      </div>
 
       {actionError ? (
         <p role="alert" className="mb-2.5 text-xs text-accent-red">
@@ -198,6 +202,9 @@ export const ComputerPanel = ({
         </p>
       ) : (
         <div className="aspect-[8/5] rounded-xl border border-border-default bg-surface-hover" />
+      )}
+      {profileId && !teamId && (
+        <WorkspaceSummary key={profileId} profileId={profileId} revision={revision} />
       )}
       {profileId && (
         <ViberSchedules

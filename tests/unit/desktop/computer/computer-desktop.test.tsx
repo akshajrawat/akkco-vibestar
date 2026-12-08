@@ -85,16 +85,19 @@ it("streams an interactive desktop and releases only its connection on close", a
   const viewer = viewers()[0];
   expect(viewer.url).toBe("ws://127.0.0.1:4000/token");
   expect(viewer.options).toMatchObject({ credentials: { password: "secret" }, shared: true });
-  expect(viewer.viewOnly).toBe(false);
+  expect(viewer.viewOnly).toBe(true);
 
   act(() => {
     viewer.dispatchEvent(new CustomEvent("connect"));
   });
 
-  expect(screen.queryByRole("button", { name: /take control|release control/i })).toBeNull();
+  expect(screen.getByRole("button", { name: "Take control" }).getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+
   expect(screen.queryByText(/viewing only/i)).toBeNull();
   expect(screen.queryByRole("button", { name: "Desktop clipboard" })).toBeNull();
-  expect(screen.getByText(/Press F6/)).toBeTruthy();
+  expect(screen.queryByText(/Press F6/)).toBeNull();
 
   unmount();
   expect(viewer.disconnect).toHaveBeenCalled();
@@ -133,7 +136,7 @@ it("reconnects after an unexpected stream disconnect", async () => {
 
   await waitFor(() => expect(viewers()).toHaveLength(2), { timeout: 2000 });
   expect(connects).toBe(2);
-  expect(screen.getByRole("status").textContent).toContain("Connecting desktop…");
+  expect(screen.getByText("Connecting desktop…")).toBeTruthy();
 });
 
 it("releases a pending desktop connection when the viewer closes", async () => {
@@ -200,18 +203,23 @@ it.each([true, false])("offers keyboard entry and F6 exit (expandable: %s)", asy
   install(rpc);
   render(<ComputerDesktop expandable={expandable} />);
   await waitFor(() => expect(viewers()).toHaveLength(1));
-  expect(screen.queryByRole("button", { name: "Focus desktop" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
 
   act(() => {
     viewers()[0].dispatchEvent(new CustomEvent("connect"));
   });
 
-  const focus = screen.getByRole("button", { name: "Focus desktop" });
+  const focus = screen.getByRole("button", { name: "Take control" });
+  expect(screen.queryByText("You have control")).toBeNull();
   fireEvent.click(focus);
   expect(viewers()[0].focus).toHaveBeenCalledOnce();
+  expect(viewers()[0].viewOnly).toBe(false);
+  expect(screen.getByText("You have control")).toBeTruthy();
 
   fireEvent.keyDown(screen.getByRole("application"), { key: "F6" });
   expect(viewers()[0].blur).toHaveBeenCalledOnce();
+  expect(viewers()[0].viewOnly).toBe(true);
+  expect(screen.queryByText("You have control")).toBeNull();
   expect(document.activeElement).toBe(focus);
 });
 
@@ -267,7 +275,7 @@ it.each([
 
       await act(async () => {});
       expect(viewers()).toHaveLength(1);
-      expect(screen.getByRole("status").textContent).toContain("Connecting desktop…");
+      expect(screen.getByText("Connecting desktop…")).toBeTruthy();
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(11_999);
@@ -331,7 +339,7 @@ it("reconnects after an unexpected clean stream disconnect", async () => {
       viewers()[0].dispatchEvent(new CustomEvent("connect"));
     });
 
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText("Connecting desktop…")).toBeNull();
 
     act(() => {
       viewers()[0].dispatchEvent(new CustomEvent("disconnect", { detail: { clean: true } }));
@@ -347,7 +355,7 @@ it("reconnects after an unexpected clean stream disconnect", async () => {
 
     expect(viewers()).toHaveLength(2);
     expect(connects).toBe(2);
-    expect(screen.getByRole("status").textContent).toContain("Connecting desktop…");
+    expect(screen.getByText("Connecting desktop…")).toBeTruthy();
   } finally {
     vi.useRealTimers();
   }

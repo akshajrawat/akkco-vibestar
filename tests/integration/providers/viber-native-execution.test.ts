@@ -264,13 +264,22 @@ it.each(["codex", "antigravity"] as const)(
       const profile = engine.vibers.profile(profileId);
       const selection = { provider: providerName, model: "next-model", effort: "high" };
 
-      const create = async (pId: string = profileId) =>
-        (await rpc.call("viber.session.create", {
+      const create = async (pId: string = profileId) => {
+        const result = (await rpc.call("viber.session.create", {
           request_id: randomUUID(),
           profile_id: pId,
           repository_id: repo.id,
           selection,
         })) as ViberSession;
+
+        const workspace = engine.viberSessions.store.workspace(result.id);
+
+        await engine.git.prepare(repo, workspace, undefined, (value) =>
+          engine.viberSessions.store.saveWorkspace(result.id, value),
+        );
+
+        return result;
+      };
 
       const session = await create();
 

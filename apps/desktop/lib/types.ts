@@ -24,6 +24,7 @@ export interface Snapshot {
   };
   persistence?: import("../../core/storage/records").PersistenceDiagnostic[];
   repositories: Repository[];
+  docker_workspaces?: { id: string; repository_id: string; branch: string; viber: string }[];
   settings: Settings;
   root: string;
   execution_environment?: { distro: string };

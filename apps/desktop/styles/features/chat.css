@@ -125,16 +125,45 @@
   @apply bg-surface-elevated [border:0] rounded-control;
 }
 
-.chat-input:has(textarea:focus) {
-  @apply [outline:none] [border:0];
+.composer-markdown-editor {
+  @apply text-ink-primary;
 }
 
-.chat-input textarea:focus {
-  @apply [outline:none] [box-shadow:none];
+.chat-input-compact .composer-markdown-editor {
+  --composer-min-height: 24px;
 }
 
-.chat-input textarea {
-  @apply block bg-transparent [border:0] p-[4px_1px_9px] resize-none min-h-15.5 max-h-[180px] text-[13px];
+.composer-markdown-editor .cm-placeholder,
+.composer-markdown-syntax {
+  @apply text-ink-muted;
+}
+
+.composer-markdown-editor .cm-content .composer-markdown-syntax {
+  font-weight: normal;
+}
+
+.composer-markdown-heading {
+  @apply font-bold;
+}
+
+.composer-markdown-heading.heading-1 {
+  font-size: 1.55em;
+}
+
+.composer-markdown-heading.heading-2 {
+  font-size: 1.35em;
+}
+
+.composer-markdown-heading.heading-3 {
+  font-size: 1.18em;
+}
+
+.composer-markdown-code {
+  @apply rounded-sm bg-surface-selected font-mono;
+}
+
+.composer-markdown-link {
+  @apply text-accent-blue;
 }
 
 .viber-context-handoff {

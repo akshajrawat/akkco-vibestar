@@ -23,7 +23,7 @@ export const LocalRepositoryInput = z
 export const ConnectLocalInput = z
   .object({
     verification_id: z.string().uuid(),
-    upstream_remote: z.string().min(1).max(200),
+    upstream_remote: z.string().max(200),
     origin_remote: z.string().min(1).max(200).nullable(),
     base_branch: z.string().min(1).max(200),
   })
@@ -227,6 +227,66 @@ export class RepositoryIndex {
     return path;
   };
 
+  browseDirectories = async (input: z.infer<typeof LocalRepositoryInput>) => {
+    let path: string;
+    let displayPath: string;
+    let parent: string;
+    if (input.environment === "windows") {
+      if (!/^[a-z]:[\\/]/i.test(input.path)) {
+        throw new AdeError("invalid_input", "Enter a Windows drive path.");
+      }
+
+      displayPath = input.path.replaceAll("/", "\\").replace(/\\+$/, "");
+      if (displayPath.length === 2) {
+        displayPath += "\\";
+      }
+
+      const executionPath = await checked("wslpath", ["-u", displayPath], this.root);
+      path = await realpath(executionPath);
+
+      parent =
+        displayPath.length > 3
+          ? displayPath.slice(0, Math.max(3, displayPath.lastIndexOf("\\")))
+          : displayPath;
+    } else {
+      const home = homedir();
+
+      const requested =
+        input.path === "~"
+          ? home
+          : input.path.startsWith("~/")
+            ? join(home, input.path.slice(2))
+            : input.path;
+
+      if (!isAbsolute(requested)) {
+        throw new AdeError("invalid_input", "Enter an absolute folder path or start with ~/.");
+      }
+
+      path = await realpath(requested);
+      displayPath = path;
+      parent = resolve(path, "..");
+    }
+
+    if (
+      path === this.root ||
+      inside(this.root, path) ||
+      /^\/(?:proc|sys|dev|etc|usr|var|run)(?:\/|$)/.test(path)
+    ) {
+      throw new AdeError("isolation", "Select a development folder.");
+    }
+
+    const entries = await readdir(path, { withFileTypes: true });
+    return {
+      path: displayPath,
+      parent,
+      directories: entries
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+        .map((entry) => entry.name)
+        .sort((a, b) => a.localeCompare(b))
+        .slice(0, 500),
+    };
+  };
+
   locateLocal = async (input: z.infer<typeof LocalRepositoryInput>) => {
     const path = await this.resolveLocalPath(input);
     return this.db.repositories().find((repository) => repository.path === path) || null;
@@ -320,7 +380,8 @@ export class RepositoryIndex {
       branches,
       upstream_remote: upstream?.name || null,
       origin_remote: origin?.name || null,
-      base_branch: upstream?.default_branch || null,
+      base_branch:
+        upstream?.default_branch || (branches.includes(local.branch) ? local.branch : null),
     };
   };
 

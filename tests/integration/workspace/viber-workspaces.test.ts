@@ -42,6 +42,12 @@ it("keeps each session's owned workspace and removes it when its Viber is delete
     );
 
     const repository = await create(builtInProfiles.planner, repo.id);
+
+    engine.viberSessions.store.saveWorkspace(repository.id, {
+      ...engine.viberSessions.store.workspace(repository.id),
+      placement: "docker",
+    });
+
     const sibling = await create(builtInProfiles.reviewer);
     const files = await engine.viberSessions.prepareWorkspace(managed.id, profile_id);
 

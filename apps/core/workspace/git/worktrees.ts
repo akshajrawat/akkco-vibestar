@@ -8,6 +8,9 @@ import {
 import { gitChecked, gitExecute, gitCapture } from "./command";
 import {
   mkdir,
+  mkdtemp,
+  rm,
+  unlink,
   readFile,
   stat,
   writeFile,
@@ -94,6 +97,7 @@ export class GitWorkspace {
     path: string,
     signal?: AbortSignal,
     onProgress?: (line: string) => void,
+    https = false,
   ) => {
     if (!inside(join(this.root, "repos"), path)) {
       throw new AdeError("isolation", "Managed clone must stay inside its repository root.");
@@ -106,6 +110,7 @@ export class GitWorkspace {
     const result = await gitExecute({
       program: "git",
       allowLocalTransport: !!this.transport,
+      allowHttpsTransport: https,
       args: [
         "clone",
         "--progress",
@@ -137,6 +142,7 @@ export class GitWorkspace {
       cwd: repo.path,
       signal,
       allowLocalTransport: !!this.transport,
+      allowHttpsTransport: repo.remote_kind === "https",
     });
 
     if (result.code !== 0) {
@@ -160,6 +166,71 @@ export class GitWorkspace {
     repo.source === "imported"
       ? `refs/vibestar/${repo.id}/${branch}`
       : `refs/remotes/upstream/${branch}`;
+
+  prepareLocalCheckout = (repo: Repository, task: WorkspaceAssignment, signal?: AbortSignal) =>
+    this.withLock(repo.id, async () => {
+      signal?.throwIfAborted();
+      const cwd = await realpath(repo.path);
+      if (
+        cwd !== repo.path ||
+        (await realpath(await gitChecked(["rev-parse", "--show-toplevel"], cwd, signal))) !== cwd
+      ) {
+        throw new AdeError("ownership", "The connected checkout has moved.");
+      }
+
+      const gitdir = await this.commonDirectory(cwd);
+      if (
+        gitdir !== join(cwd, ".git") ||
+        (await realpath(await gitChecked(["rev-parse", "--absolute-git-dir"], cwd, signal))) !==
+          gitdir
+      ) {
+        return false;
+      }
+
+      const owner = await readWorktreeOwner(gitdir, "vibestar-task-owner");
+      if (owner && owner !== task.id) {
+        return false;
+      }
+
+      for (const name of [
+        "index.lock",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+      ]) {
+        if (await exists(join(gitdir, name))) {
+          return false;
+        }
+      }
+
+      const branch = await gitCapture(["symbolic-ref", "--short", "HEAD"], cwd, signal);
+      if (branch.code !== 0) {
+        return false;
+      }
+
+      if (task.branch_name && task.branch_name !== branch.stdout.trim()) {
+        throw new AdeError(
+          "ownership",
+          `Restore the checkout to ${task.branch_name} to continue this workspace.`,
+        );
+      }
+
+      const head = await gitChecked(["rev-parse", "HEAD"], cwd, signal);
+      await writeWorktreeOwner(gitdir, "vibestar-task-owner", task.id);
+
+      Object.assign(task, {
+        worktree_path: cwd,
+        branch_name: branch.stdout.trim(),
+        base_commit_sha: head,
+        workspace_mode: "local",
+        branch_owned: false,
+        workspace_checkpoint: { state: "ready", git_common_dir: gitdir },
+      } satisfies Partial<WorkspaceAssignment>);
+
+      return true;
+    });
 
   prepare = async (
     repo: Repository,
@@ -190,12 +261,19 @@ export class GitWorkspace {
         this.taskOperation(repo, t, args, signal, checkpoint, trace);
 
       const baseBranch = t.base_branch || repo.base_branch;
-      await command(this.fetchArgs(repo, baseBranch));
-      repo.last_fetched = now();
+      if (repo.upstream_url) {
+        await command(this.fetchArgs(repo, baseBranch));
+        repo.last_fetched = now();
+      }
+
       await gitChecked(["check-ref-format", "--branch", baseBranch], repo.path, signal);
 
       const base = await gitChecked(
-        ["rev-parse", "--verify", `${this.baseRef(repo, baseBranch)}^{commit}`],
+        [
+          "rev-parse",
+          "--verify",
+          `${repo.upstream_url ? this.baseRef(repo, baseBranch) : `refs/heads/${baseBranch}`}^{commit}`,
+        ],
         repo.path,
         signal,
       );
@@ -296,6 +374,7 @@ export class GitWorkspace {
       cwd: repo.path,
       signal,
       allowLocalTransport: !!this.transport,
+      allowHttpsTransport: repo.remote_kind === "https",
       onSpawn: (pid, identity) => {
         if (finished || !identity || !task.workspace_checkpoint) {
           return;
@@ -345,7 +424,7 @@ export class GitWorkspace {
       );
     }
 
-    if (task.workspace_mode === "source") {
+    if (task.workspace_mode === "source" || task.workspace_mode === "local") {
       await this.assertTask(task);
       if (task.workspace_checkpoint?.state !== "ready") {
         throw new AdeError(
@@ -572,7 +651,11 @@ export class GitWorkspace {
   /** Worktrees require positive ownership, including the Git metadata behind the worktree. */
   assertOwnedTask = async (task: WorkspaceAssignment) => {
     const cwd = await this.assertTask(task);
-    if (task.workspace_kind === "managed" || task.workspace_mode === "source") {
+    if (
+      task.workspace_kind === "managed" ||
+      task.workspace_mode === "source" ||
+      task.workspace_mode === "local"
+    ) {
       return cwd;
     }
 
@@ -603,6 +686,170 @@ export class GitWorkspace {
     return cwd;
   };
 
+  releaseCleanWorktree = (
+    repo: Repository,
+    task: WorkspaceAssignment,
+    save: () => void,
+    signal?: AbortSignal,
+  ) =>
+    this.withLock(repo.id, async () => {
+      if (
+        task.placement !== "docker" ||
+        task.repo_id !== repo.id ||
+        !task.workspace_checkpoint?.git_common_dir
+      ) {
+        throw new AdeError("ownership", "Only an owned Docker worktree can be released.");
+      }
+
+      const cwd = await this.assertOwnedTask(task);
+
+      const changed = await gitChecked(
+        ["status", "--porcelain", "--untracked-files=all", "--ignored"],
+        cwd,
+        signal,
+      );
+
+      const head = await gitChecked(["rev-parse", "HEAD"], cwd, signal);
+      if (changed || head !== task.base_commit_sha) {
+        return { released: false };
+      }
+
+      task.workspace_checkpoint.state = "creating";
+      save();
+      await gitChecked(["worktree", "remove", "--", cwd], repo.path, signal);
+      return { released: true };
+    });
+
+  releaseLocalCheckout = (repo: Repository, task: WorkspaceAssignment) =>
+    this.withLock(repo.id, async () => {
+      if (task.workspace_mode !== "local" || (await realpath(repo.path)) !== task.worktree_path) {
+        throw new AdeError("ownership", "The local checkout location changed.");
+      }
+
+      const common = await this.commonDirectory(repo.path);
+      if (common !== task.workspace_checkpoint?.git_common_dir) {
+        throw new AdeError("ownership", "The local checkout metadata changed.");
+      }
+
+      if ((await readWorktreeOwner(common, "vibestar-task-owner")) === task.id) {
+        await unlink(join(common, "vibestar-task-owner"));
+      }
+    });
+
+  syncCheckout = (
+    repo: Repository,
+    task: WorkspaceAssignment,
+    direction: "toLocal" | "fromLocal",
+    signal: AbortSignal,
+  ) =>
+    this.withLock(repo.id, async () => {
+      if (task.placement !== "docker" || (await realpath(repo.path)) !== repo.path) {
+        throw new AdeError(
+          "isolation",
+          "Sync requires an owned Docker worktree and its registered checkout.",
+        );
+      }
+
+      const worktree = await this.assertOwnedTask(task);
+      const gitdir = await this.commonDirectory(repo.path);
+      if (
+        gitdir !== join(repo.path, ".git") ||
+        (await readWorktreeOwner(gitdir, "vibestar-task-owner"))
+      ) {
+        throw new AdeError("busy", "Release the local checkout before transferring changes.");
+      }
+
+      for (const name of [
+        "index.lock",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+      ]) {
+        if (await exists(join(gitdir, name))) {
+          throw new AdeError("busy", "Finish the local Git operation before transferring changes.");
+        }
+      }
+
+      // Validate both sides before staging into a private index. The real indexes are untouched.
+      await this.assertWritableWorkspaceEntries(task);
+
+      await this.workspaceFingerprint(task, false, true, {
+        physicalDirectory: repo.path,
+        validateOnly: true,
+      });
+
+      const source = direction === "toLocal" ? worktree : repo.path;
+      const target = direction === "toLocal" ? repo.path : worktree;
+      const sourceHead = await gitChecked(["rev-parse", "HEAD"], source, signal);
+      const targetHead = await gitChecked(["rev-parse", "HEAD"], target, signal);
+
+      const ancestor = await gitCapture(
+        ["merge-base", "--is-ancestor", targetHead, sourceHead],
+        source,
+        signal,
+      );
+
+      if (ancestor.code !== 0) {
+        throw new AdeError(
+          "git_conflict",
+          "The destination has different commits. Reconcile the branches before copying changes.",
+        );
+      }
+
+      const temporary = await mkdtemp(join(await managedPath(this.root, "state"), "transfer-"));
+      try {
+        const gitIndexFile = join(temporary, "index");
+
+        const run = (args: string[], cwd: string, input?: string) =>
+          gitExecute({
+            program: "git",
+            args,
+            cwd,
+            signal,
+            rawStdoutForIntegrity: true,
+            ...(cwd === source ? { gitIndexFile } : {}),
+            input,
+          });
+
+        for (const args of [
+          ["read-tree", targetHead],
+          ["add", "--all", "--", "."],
+        ]) {
+          const result = await run(args, source);
+          if (result.code !== 0) {
+            throw new AdeError("git_sync", result.stderr);
+          }
+        }
+
+        const patch = await run(
+          ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "--"],
+          source,
+        );
+
+        if (patch.code !== 0 || patch.stdout_truncated || patch.stdout.includes("\uFFFD")) {
+          throw new AdeError("git_sync", "The change set could not be read in full.");
+        }
+
+        if (!patch.stdout) {
+          return { transferred: false };
+        }
+
+        const result = await run(["apply", "--whitespace=nowarn", "-"], target, patch.stdout);
+        if (result.code !== 0) {
+          throw new AdeError(
+            "git_conflict",
+            `Changes conflict with the destination: ${result.stderr}`,
+          );
+        }
+
+        return { transferred: true };
+      } finally {
+        await rm(temporary, { recursive: true, force: true });
+      }
+    });
+
   removeOwnedWorktree = async (repo: Repository, task: WorkspaceAssignment, save: () => void) =>
     this.withLock(repo.id, async () => {
       const path = await managedPath(this.root, task.worktree_path);
@@ -610,6 +857,7 @@ export class GitWorkspace {
       if (
         task.repo_id !== repo.id ||
         task.workspace_mode === "source" ||
+        task.workspace_mode === "local" ||
         !inside(join(this.root, "worktrees", repo.id), path) ||
         !task.branch_owned ||
         !checkpoint ||

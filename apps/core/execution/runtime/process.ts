@@ -22,6 +22,7 @@ export interface ProcessInputProtocol {
 export interface ProcessRequest {
   rawStdoutForIntegrity?: boolean;
   gitEnvironment?: boolean;
+  gitIndexFile?: string;
   program: string;
   args: string[];
   cwd: string;
@@ -181,6 +182,7 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
               GIT_ATTR_NOSYSTEM: "1",
             }
           : {}),
+        ...(r.gitEnvironment && r.gitIndexFile ? { GIT_INDEX_FILE: r.gitIndexFile } : {}),
         ...(r.wslInterop && process.env.WSL_INTEROP
           ? { WSL_INTEROP: process.env.WSL_INTEROP }
           : {}),

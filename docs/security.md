@@ -86,7 +86,10 @@ No broad recursive data-root reset is permitted.
 
 Core-managed Git operations inspect local/worktree configuration, suppress global/system
 executable configuration and use argv arrays. Agent and verification processes remain
-sandboxed. The application no longer stages, commits or publishes through dedicated RPCs.
+sandboxed. Conversation source-control actions operate on the assigned checkout while its
+Viber is idle. The user initiates staging, commits, pushes and GitHub actions from the
+interface. Pushes use an explicit branch refspec, and pull request actions verify the
+selected head SHA.
 
 Historical Git journals remain protected by persistence/recovery and storage checks.
 No old journal or saved preset can authorize a new commit or push. Contributor hooks
@@ -96,6 +99,10 @@ remain optional user quality checks and their installer preserves private hook p
 
 The Shared Computer runs in an isolated Docker container. The viewer connects through a
 loopback stream. Foreground access follows the Viber Workspace permission for the turn.
+Docker development commands run in separate containers with only the assigned managed
+worktree mounted. The Git directory, user checkout, Shared Computer home and GitHub
+credentials stay on the host. The core brokers GitHub access and transfers changes
+between checkouts with an isolated Git index and conflict detection.
 Scheduled instructions use a read-only run with scoped tools. A schedule can access the
 origins it lists when **Allow Vibers to talk with each other** is enabled. A site that
 requires sign-in can pause the run and open a sign-in request in chat. Page content is

@@ -157,7 +157,7 @@ export const taskRoot = async (
     throw new AdeError("isolation", "Invalid repository ID");
   }
 
-  if (task.workspace_mode === "source") {
+  if (task.workspace_mode === "source" || task.workspace_mode === "local") {
     if (
       !repository ||
       repository.id !== task.repo_id ||
@@ -181,10 +181,11 @@ export const taskRoot = async (
       (await realpath(await gitChecked(["rev-parse", "--show-toplevel"], cwd))) !== cwd ||
       (await readWorktreeOwner(gitdir, "vibestar-task-owner")) !== task.id ||
       (await gitChecked(["symbolic-ref", "--short", "HEAD"], cwd)) !== task.branch_name ||
-      (await gitChecked(
-        ["config", "--local", "--get", `branch.${task.branch_name}.vibestarTask`],
-        cwd,
-      )) !== task.id
+      (task.workspace_mode === "source" &&
+        (await gitChecked(
+          ["config", "--local", "--get", `branch.${task.branch_name}.vibestarTask`],
+          cwd,
+        )) !== task.id)
     ) {
       throw new AdeError(
         "ownership",

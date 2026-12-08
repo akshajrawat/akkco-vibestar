@@ -111,7 +111,6 @@
   @apply flex w-full items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 py-1.5 text-[11px] font-semibold tracking-wide text-ink-muted;
 }
 
-.sidebar-section-header:hover,
 .sidebar-section-header:focus-visible {
   @apply bg-surface-hover text-ink-secondary;
 }
@@ -437,8 +436,9 @@
   @apply col-start-1;
 }
 
-.team-chat-page .chat-input textarea {
-  @apply min-h-6 w-full text-[14px] leading-6;
+.team-chat-page .composer-markdown-editor {
+  --composer-font-size: 14px;
+  --composer-min-height: 24px;
 }
 
 .team-chat-page .composer-mention-trigger {

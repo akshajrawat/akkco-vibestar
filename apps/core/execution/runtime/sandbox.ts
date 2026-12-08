@@ -332,6 +332,7 @@ export const sandboxInvocation = async (
     throw new AdeError("sandbox", "The execution core must run inside Linux/WSL.");
   }
 
+  readOnly ||= task?.placement === "docker";
   const home = await realpath(homedir());
   if (!task) {
     await managedPath(root, analysisWorkspace || "");
@@ -613,7 +614,11 @@ export const sandboxInvocation = async (
     );
 
     const gitdir = await realpath(await gitChecked(["rev-parse", "--absolute-git-dir"], cwd));
-    if (task?.workspace_mode !== "source" && !inside(join(common, "worktrees"), gitdir)) {
+    if (
+      task?.workspace_mode !== "source" &&
+      task?.workspace_mode !== "local" &&
+      !inside(join(common, "worktrees"), gitdir)
+    ) {
       throw new AdeError("isolation", "Task has invalid Git worktree metadata");
     }
 
@@ -631,9 +636,17 @@ export const sandboxInvocation = async (
     }
   }
 
-  if (repo) {
+  if (repo && task?.placement !== "docker") {
     const runtime = await taskRuntime(repo, cwd, true);
     for (const mount of runtime.mounts) {
+      if (
+        task?.workspace_mode === "local" &&
+        mount.source === mount.target &&
+        inside(cwd, mount.source)
+      ) {
+        continue;
+      }
+
       args.push("--ro-bind", mount.source, mount.target);
     }
 

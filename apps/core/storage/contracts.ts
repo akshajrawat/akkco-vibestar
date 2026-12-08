@@ -30,6 +30,8 @@ export const RepositoryRecordSchema = z
     distro: z.string().optional(),
     windows_path: z.string().optional(),
     upstream_remote: z.string().optional(),
+    remote_kind: z.literal("https").optional(),
+    local_project: z.literal(true).optional(),
     origin_remote: z.string().nullable().optional(),
   })
   .loose()

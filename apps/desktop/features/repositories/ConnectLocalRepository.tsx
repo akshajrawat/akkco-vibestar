@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { X, Check } from "lucide-react";
+import { useRef, useState } from "react";
+import { X, Check, Folder, ArrowUp } from "lucide-react";
 
 import type { VerifiedLocalRepository } from "../../../core/workspace/discovery";
 import { rpc, errorMessage } from "../../lib/api";
@@ -39,6 +39,56 @@ export const ConnectLocalRepository = ({
   const [error, setError] = useState("");
   const [located, setLocated] = useState<Repository | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
+
+  const [directories, setDirectories] = useState<{
+    path: string;
+    parent: string;
+    directories: string[];
+  }>();
+
+  const [directoryIndex, setDirectoryIndex] = useState(0);
+  const browseRequest = useRef(0);
+
+  const browse = async (value: string) => {
+    const request = ++browseRequest.current;
+    try {
+      const result = await rpc<NonNullable<typeof directories>>("repository.browse", {
+        environment,
+        path: value || (environment === "wsl" ? "~" : "C:\\"),
+      });
+
+      if (request === browseRequest.current) {
+        setDirectories(result);
+        setPath(result.path);
+        setLocated(null);
+        setVerification(undefined);
+        setDirectoryIndex(0);
+        setError("");
+      }
+    } catch (error) {
+      if (request === browseRequest.current) {
+        setError(errorMessage(error));
+      }
+    }
+  };
+
+  const chooseDirectory = (name: string) => {
+    if (!directories) {
+      return;
+    }
+
+    const separator = environment === "wsl" ? "/" : "\\";
+
+    const selected = directories.path.endsWith(separator)
+      ? directories.path + name
+      : directories.path + separator + name;
+
+    setPath(selected);
+    setLocated(null);
+    setVerification(undefined);
+    void browse(selected);
+  };
+
   const focus = useDialogFocus();
 
   const requestClose = () => {
@@ -51,7 +101,7 @@ export const ConnectLocalRepository = ({
       environment !== initialEnvironment ||
       (verification &&
         (upstream !== (verification.upstream_remote || "") ||
-          origin !== (verification.origin_remote || "") ||
+          origin !== ((verification.upstream_remote && verification.origin_remote) || "") ||
           base !== (verification.base_branch || "")));
 
     if (dirty) {
@@ -75,6 +125,9 @@ export const ConnectLocalRepository = ({
     (!configureRemotes || existing.source !== "imported") &&
     (existing.connected !== false || existing.source !== "imported");
 
+  const githubRemotes = (verification?.remotes ?? []).filter((r) => r.identity);
+  const forkRemotes = githubRemotes.filter((r) => r.name !== upstream);
+
   const verify = async () => {
     setBusy(true);
     setError("");
@@ -97,7 +150,7 @@ export const ConnectLocalRepository = ({
 
       setVerification(result);
       setUpstream(result.upstream_remote || "");
-      setOrigin(result.origin_remote || "");
+      setOrigin((result.upstream_remote && result.origin_remote) || "");
       setBase(result.base_branch || "");
     } catch (e) {
       setError(errorMessage(e));
@@ -155,6 +208,8 @@ export const ConnectLocalRepository = ({
                   disabled={busy}
                   onChange={() => {
                     setEnvironment(value);
+                    browseRequest.current++;
+                    setDirectories(undefined);
                     setPath("");
                     setVerification(undefined);
                     setLocated(null);
@@ -178,12 +233,103 @@ export const ConnectLocalRepository = ({
               }
               onChange={(e) => {
                 setPath(e.target.value);
+                browseRequest.current++;
                 setVerification(undefined);
                 setLocated(null);
                 setError("");
               }}
+              onKeyDown={(event) => {
+                const visible = directories?.directories ?? [];
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  if (visible.length) {
+                    setDirectoryIndex(
+                      (index) =>
+                        (index + (event.key === "ArrowDown" ? 1 : visible.length - 1)) %
+                        visible.length,
+                    );
+                  } else {
+                    void browse(path);
+                  }
+                } else if (event.key === "Enter" && event.ctrlKey && path.trim()) {
+                  event.preventDefault();
+                  void verify();
+                } else if (
+                  event.key === "Enter" &&
+                  visible[directoryIndex] &&
+                  directories?.path === path
+                ) {
+                  event.preventDefault();
+                  chooseDirectory(visible[directoryIndex]);
+                } else if (
+                  event.key === "Tab" &&
+                  path &&
+                  directories &&
+                  path !== directories.path
+                ) {
+                  const match = visible.find((name) =>
+                    (directories.path + (environment === "wsl" ? "/" : "\\") + name)
+                      .toLowerCase()
+                      .startsWith(path.toLowerCase()),
+                  );
+
+                  if (match) {
+                    event.preventDefault();
+                    chooseDirectory(match);
+                  }
+                }
+              }}
             />
           </label>
+          <Button size="sm" disabled={busy} onClick={() => void browse(path)}>
+            <Folder size={14} /> Browse folders
+          </Button>
+          {directories && (
+            <div className="my-2 rounded-control border border-border-default p-2">
+              <div className="flex items-center gap-2">
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Parent folder"
+                  disabled={directories.parent === directories.path}
+                  onClick={() => {
+                    setPath(directories.parent);
+                    setLocated(null);
+                    setVerification(undefined);
+                    void browse(directories.parent);
+                  }}
+                >
+                  <ArrowUp size={14} />
+                </Button>
+                <code className="min-w-0 flex-1 truncate">{directories.path}</code>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setPath(directories.path);
+                    setLocated(null);
+                    setVerification(undefined);
+                    setDirectories(undefined);
+                  }}
+                >
+                  Use this folder
+                </Button>
+              </div>
+              <ul className="m-0 max-h-44 list-none overflow-auto p-0" aria-label="Folders">
+                {directories.directories.map((name, index) => (
+                  <li key={name}>
+                    <button
+                      type="button"
+                      className={`flex w-full items-center gap-2 rounded-control border-0 px-2 py-1 text-left ${index === directoryIndex ? "bg-surface-selected" : "bg-transparent"}`}
+                      onMouseEnter={() => setDirectoryIndex(index)}
+                      onClick={() => chooseDirectory(name)}
+                    >
+                      <Folder size={14} /> {name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {!useExisting && (
             <Button type="submit" disabled={busy || !path.trim()}>
@@ -233,75 +379,53 @@ export const ConnectLocalRepository = ({
               <Check size={14} /> Repository verified
             </h3>
 
-            <dl className="repository-facts grid grid-cols-[120px_minmax(0,_1fr)] gap-[6px_12px] mx-0 my-3 text-[12px]">
-              {verification.windows_path && (
-                <>
-                  <dt>Windows path</dt>
-                  <dd>
-                    <code>{verification.windows_path}</code>
-                  </dd>
-                </>
-              )}
-              <dt>Execution path</dt>
-              <dd>
-                <code>{verification.path}</code>
-              </dd>
-              <dt>Environment</dt>
-              <dd>
-                {environment === "wsl" ? "WSL" : "Windows"} · {verification.distro}
-              </dd>
-              <dt>Current branch</dt>
-              <dd>{verification.branch}</dd>
-              {verification.remotes.map((r) => (
-                <div className="contents" key={r.name}>
-                  <dt>{r.name}</dt>
-                  <dd>
-                    {r.identity || "Non-GitHub remote"}
-                    <small>{r.url}</small>
-                  </dd>
-                </div>
-              ))}
-            </dl>
+            {githubRemotes.length > 0 && (
+              <label>
+                Upstream repository
+                <Select
+                  label="Upstream repository"
+                  value={upstream}
+                  disabled={busy}
+                  onChange={(name) => {
+                    const remote = githubRemotes.find((r) => r.name === name);
+                    setUpstream(name);
+                    if (!name || origin === name) {
+                      setOrigin("");
+                    }
 
-            <label>
-              Upstream repository
-              <Select
-                label="Upstream repository"
-                value={upstream}
-                disabled={busy}
-                onChange={(name) => {
-                  const remote = verification.remotes.find((r) => r.name === name);
-                  setUpstream(name);
-                  if (origin === name) {
-                    setOrigin("");
-                  }
+                    setBase(remote?.default_branch || "");
+                  }}
+                  options={[
+                    { value: "", label: "No GitHub upstream" },
+                    ...githubRemotes.map((r) => ({
+                      value: r.name,
+                      label: r.identity!,
+                      description: githubRemotes.length > 1 ? r.name : undefined,
+                    })),
+                  ]}
+                />
+              </label>
+            )}
 
-                  setBase(remote?.default_branch || "");
-                }}
-                options={[
-                  { value: "", label: "Select upstream explicitly…" },
-                  ...verification.remotes
-                    .filter((r) => r.identity)
-                    .map((r) => ({ value: r.name, label: r.identity!, description: r.name })),
-                ]}
-              />
-            </label>
-
-            <label>
-              Origin / fork
-              <Select
-                label="Origin / fork"
-                value={origin}
-                disabled={busy}
-                onChange={setOrigin}
-                options={[
-                  { value: "", label: "None" },
-                  ...verification.remotes
-                    .filter((r) => r.identity && r.name !== upstream)
-                    .map((r) => ({ value: r.name, label: r.identity!, description: r.name })),
-                ]}
-              />
-            </label>
+            {upstream && forkRemotes.length > 0 && (
+              <label>
+                Origin / fork
+                <Select
+                  label="Origin / fork"
+                  value={origin}
+                  disabled={busy}
+                  onChange={setOrigin}
+                  options={[
+                    { value: "", label: "None" },
+                    ...forkRemotes.map((r) => ({
+                      value: r.name,
+                      label: r.identity!,
+                      description: r.name,
+                    })),
+                  ]}
+                />
+              </label>
+            )}
 
             <label>
               Base branch
@@ -318,15 +442,11 @@ export const ConnectLocalRepository = ({
               />
             </label>
 
-            <p className="subtle">
-              User-owned checkout
-              {verification.dirty ? " · local changes detected and preserved" : ""}. Agents work in
-              isolated Vibestar worktrees. Your files, remotes and current branch stay in place.
-            </p>
+            {verification.dirty && <p className="subtle">This checkout has uncommitted changes.</p>}
 
             <Button
               variant="default"
-              disabled={busy || !upstream || !base}
+              disabled={busy || !base || Boolean(origin && !upstream)}
               onClick={async () => {
                 setBusy(true);
                 setError("");

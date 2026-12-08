@@ -154,6 +154,8 @@ export interface Repository {
   distro?: string;
   windows_path?: string;
   upstream_remote?: string;
+  remote_kind?: "https";
+  local_project?: true;
   origin_remote?: string | null;
 }
 
@@ -165,8 +167,10 @@ export interface WorkspaceAssignment {
   base_commit_sha: string;
   worktree_path: string;
   branch_owned?: boolean;
-  workspace_mode?: "source";
+  workspace_mode?: "source" | "local";
   workspace_kind?: "managed";
+  placement?: "docker";
+  local_released?: true;
   managed_removal_identity?: string;
   kind?: string;
   goal?: string;
@@ -257,6 +261,24 @@ export const remoteIdentity = (input: string) => {
   }
 
   return { owner: m[1], name: m[2] };
+};
+
+export const httpsGitRemote = (value: string) => {
+  const url = URL.parse(value);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !url.hostname ||
+    !url.pathname.split("/").filter(Boolean).length
+  ) {
+    throw new AdeError("invalid_input", "Use a Git HTTPS URL without embedded credentials.");
+  }
+
+  return url;
 };
 
 export const now = () => new Date().toISOString();

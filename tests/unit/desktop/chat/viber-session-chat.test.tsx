@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { composerValue, setComposerValue } from "../../../helpers/composer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
@@ -143,12 +144,12 @@ it("allows a local context reset when the saved provider model is unavailable", 
 
   const draft = screen.getByRole("textbox", { name: `Message ${viberProfile.name}` });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send message" });
-  fireEvent.change(draft, { target: { value: "Ordinary prompt" } });
+  setComposerValue(draft, "Ordinary prompt");
   fireEvent.click(send);
   expect((await screen.findByRole("status")).textContent).toMatch(/retired-model/);
   expect(rpc.mock.calls.map(([method]) => method)).not.toContain("viber.session.send");
 
-  fireEvent.change(draft, { target: { value: " /clear " } });
+  setComposerValue(draft, " /clear ");
   expect(send.disabled).toBe(false);
   fireEvent.click(send);
 
@@ -204,7 +205,7 @@ it("keeps a chat whose model was disabled and explains the choice only when send
   expect((await screen.findByRole("status")).textContent).toMatch(/All Codex models are disabled/);
 
   const draft = screen.getByRole("textbox", { name: `Message ${viberProfile.name}` });
-  fireEvent.change(draft, { target: { value: "Ordinary prompt" } });
+  setComposerValue(draft, "Ordinary prompt");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
   expect(screen.getByRole("status").textContent).toMatch(/All Codex models are disabled/);
@@ -235,11 +236,11 @@ it("restores the saved model and retries a send with the picker selection and no
 
   const draft = screen.getByRole("textbox", {
     name: `Message ${viberProfile.name}`,
-  }) as HTMLTextAreaElement;
+  });
 
   const picker = screen.getByRole("combobox", { name: "Model" });
   expect(picker.textContent).toBe("Persisted Model Low");
-  fireEvent.change(draft, { target: { value: "Follow up" } });
+  setComposerValue(draft, "Follow up");
   fireEvent.click(picker);
   fireEvent.click(screen.getByRole("button", { name: "Antigravity" }));
   fireEvent.click(screen.getByRole("option", { name: "Gemini 3.8 Flash" }));
@@ -247,7 +248,7 @@ it("restores the saved model and retries a send with the picker selection and no
   fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
 
   expect(picker.getAttribute("aria-expanded")).toBe("false");
-  expect(draft.value).toBe("Follow up");
+  expect(composerValue(draft)).toBe("Follow up");
 
   // Picking a model saves it so team members following this chat switch too.
   expect(rpc).toHaveBeenLastCalledWith("viber.session.select", {
@@ -283,7 +284,7 @@ it("restores the saved model and retries a send with the picker selection and no
     selection: { provider: "antigravity", model: "gemini-3.8-flash-high", effort: "high" },
   });
 
-  await waitFor(() => expect(draft.value).toBe(""));
+  await waitFor(() => expect(composerValue(draft)).toBe(""));
 });
 
 it("keeps the draft when model validation blocks a send", async () => {
@@ -305,9 +306,9 @@ it("keeps the draft when model validation blocks a send", async () => {
 
   const draft = screen.getByRole("textbox", {
     name: `Message ${viberProfile.name}`,
-  }) as HTMLTextAreaElement;
+  });
 
-  fireEvent.change(draft, { target: { value: "Keep this until the model is corrected" } });
+  setComposerValue(draft, "Keep this until the model is corrected");
   fireEvent.keyDown(draft, { key: "Enter" });
 
   expect((await screen.findByRole("status")).textContent).toMatch(/does not support 'high' effort/);
@@ -316,7 +317,7 @@ it("keeps the draft when model validation blocks a send", async () => {
     rpc.mock.calls.map(([method]) => method).filter((method) => method !== "viber.session.select"),
   ).toEqual(["viber.session.detail"]);
 
-  expect(draft.value).toBe("Keep this until the model is corrected");
+  expect(composerValue(draft)).toBe("Keep this until the model is corrected");
 });
 
 it("keeps an unsent draft when the provider fails an accepted turn", async () => {
@@ -344,14 +345,14 @@ it("keeps an unsent draft when the provider fails an accepted turn", async () =>
 
   const draft = screen.getByRole("textbox", {
     name: `Message ${viberProfile.name}`,
-  }) as HTMLTextAreaElement;
+  });
 
-  fireEvent.change(draft, { target: { value: "A separate unsent question" } });
+  setComposerValue(draft, "A separate unsent question");
   view.rerender(<ViberSessionChat sessionId={session} profile={viberProfile} revision={1} />);
   await screen.findByText("Provider exited unexpectedly");
 
   expect(screen.getByText("Submitted question")).toBeTruthy();
-  expect(draft.value).toBe("A separate unsent question");
+  expect(composerValue(draft)).toBe("A separate unsent question");
 });
 
 it("disables overlapping turns, shows interrupted errors and stops only the current session", async () => {
@@ -382,9 +383,10 @@ it("disables overlapping turns, shows interrupted errors and stops only the curr
 
   await screen.findByText("Running question");
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "Do not overlap" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "Do not overlap",
+  );
 
   expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
   expect(screen.getByRole("status").textContent).toBe("Working…");
@@ -421,9 +423,7 @@ it("disables overlapping turns, shows interrupted errors and stops only the curr
 
   expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "" },
-  });
+  setComposerValue(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), "");
 
   fireEvent.click(screen.getByRole("button", { name: "Continue where you left off." }));
 
@@ -491,8 +491,7 @@ const stoppable = (continuable: boolean) => {
   return { session, scope, settle, sends };
 };
 
-const composer = () =>
-  screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${viberProfile.name}` });
+const composer = () => screen.getByRole("textbox", { name: `Message ${viberProfile.name}` });
 
 it("offers Continue without review after Stop settles and sends it once on click", async () => {
   const { session, scope, settle, sends } = stoppable(true);
@@ -537,18 +536,18 @@ it("keeps a draft through Stop and switches between Send and Continue as it chan
   const { session, settle, sends } = stoppable(true);
   render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
   fireEvent.click(await screen.findByRole("button", { name: "Stop response" }));
-  fireEvent.change(composer(), { target: { value: "Try a different approach" } });
+  setComposerValue(composer(), "Try a different approach");
 
   settle();
   await screen.findByRole("button", { name: "Send message" });
-  expect(composer().value).toBe("Try a different approach");
+  expect(composerValue(composer())).toBe("Try a different approach");
   expect(screen.queryByRole("button", { name: "Continue where you left off." })).toBeNull();
 
-  fireEvent.change(composer(), { target: { value: "" } });
+  setComposerValue(composer(), "");
   expect(screen.getByRole("button", { name: "Continue where you left off." })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
 
-  fireEvent.change(composer(), { target: { value: "Try a different approach" } });
+  setComposerValue(composer(), "Try a different approach");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByRole("button", { name: "Stop response" });
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -720,9 +719,10 @@ it("shows the reopen notice in the same chat until the user sends a new message"
   expect(screen.queryByRole("button", { name: continueLabel })).toBeNull();
   expect(rpc.mock.calls.filter(([method]) => method === "viber.session.send")).toHaveLength(0);
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "Check what’s already there" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "Check what’s already there",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Check what’s already there");
@@ -823,9 +823,10 @@ it("sends beyond 50 saved messages using native context", async () => {
   render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
   await screen.findByText("Answer 59");
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "Continue" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "Continue",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -861,9 +862,10 @@ it("sends an explicit instruction directly after a provider failure", async () =
   expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "Invalid model request" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "Invalid model request",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -916,9 +918,10 @@ it("shows the failure beside its prompt and starts a new request when the retain
   const view = render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
   await screen.findByText("Previous answer");
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "Retry explicitly" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "Retry explicitly",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Connection lost");
@@ -965,9 +968,10 @@ it("resends the identical request after a lost response and remount", async () =
 
   await screen.findByText("Previous answer");
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "One request with retained flags" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "One request with retained flags",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -977,9 +981,11 @@ it("resends the identical request after a lost response and remount", async () =
   await screen.findByText("Previous answer");
 
   expect(
-    screen.getByRole<HTMLTextAreaElement>("textbox", {
-      name: `Message ${viberProfile.name}`,
-    }).value,
+    composerValue(
+      screen.getByRole("textbox", {
+        name: `Message ${viberProfile.name}`,
+      }),
+    ),
   ).toBe("One request with retained flags");
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -1029,9 +1035,10 @@ it("enforces Viber Workspace sharing permissions without re-prompting on lost-re
   await screen.findByText("Previous answer");
   expect(screen.queryByRole("button", { name: /Computer/i })).toBeNull();
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "Collaborate" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "Collaborate",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   expect(screen.getByRole("dialog", { name: "Shared workspace permission" })).toBeTruthy();
@@ -1071,9 +1078,7 @@ it("enforces Viber Workspace sharing permissions without re-prompting on lost-re
     />,
   );
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "/clear" },
-  });
+  setComposerValue(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), "/clear");
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(rpc).toHaveBeenCalledWith("viber.session.send", expect.any(Object)));
@@ -1120,9 +1125,7 @@ it("shows one user bubble and a Stop button before the send RPC resolves", async
   render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
   await screen.findByText("Previous answer");
 
-  fireEvent.change(screen.getByRole("textbox"), {
-    target: { value: "Remind me tomorrow at nine" },
-  });
+  setComposerValue(screen.getByRole("textbox"), "Remind me tomorrow at nine");
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -1131,7 +1134,7 @@ it("shows one user bubble and a Stop button before the send RPC resolves", async
   );
 
   expect(screen.getByRole("button", { name: "Stop response" })).toBeTruthy();
-  expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
+  expect(composerValue(screen.getByRole("textbox"))).toBe("");
   complete();
   await waitFor(() => expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull());
   expect(screen.getAllByText("Remind me tomorrow at nine")).toHaveLength(1);
@@ -1195,16 +1198,14 @@ it("clears a stopped send cleanly when Electron rejects with a serialized cancel
   render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
   await screen.findByText("Previous answer");
 
-  fireEvent.change(screen.getByRole("textbox"), {
-    target: { value: "Keep an eye on my PRs" },
-  });
+  setComposerValue(screen.getByRole("textbox"), "Keep an eye on my PRs");
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   fireEvent.click(await screen.findByRole("button", { name: "Stop response" }));
 
   await waitFor(() => expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull());
   expect(screen.queryByText("The message was stopped.")).toBeNull();
-  expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
+  expect(composerValue(screen.getByRole("textbox"))).toBe("");
 });
 
 it("keeps a stopped Claude prompt editable when no native session can continue", async () => {
@@ -1221,10 +1222,9 @@ it("keeps a stopped Claude prompt editable when no native session can continue",
   expect(screen.queryByRole("button", { name: /continue where you left off/i })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Edit original prompt" }));
 
-  expect(
-    screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${viberProfile.name}` })
-      .value,
-  ).toBe(stored.messages[0].content);
+  expect(composerValue(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }))).toBe(
+    stored.messages[0].content,
+  );
 
   expect(rpc.mock.calls.map(([method]) => method)).not.toContain("viber.session.send");
 });
@@ -1252,10 +1252,9 @@ it("keeps the original prompt editable after a Claude resume fails", async () =>
   fireEvent.click(await screen.findByRole("button", { name: "Edit original prompt" }));
   expect(screen.queryByRole("button", { name: /continue where you left off/i })).toBeNull();
 
-  expect(
-    screen.getByRole<HTMLTextAreaElement>("textbox", { name: `Message ${viberProfile.name}` })
-      .value,
-  ).toBe(original.content);
+  expect(composerValue(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }))).toBe(
+    original.content,
+  );
 });
 
 it("asks for a new message without recovery actions after Claude loses its session", async () => {
@@ -1313,9 +1312,10 @@ it("shows Fable credit guidance and lets the user send the next message", async 
 
   expect(screen.queryByText(/reset/i)).toBeNull();
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "Send with the selected model" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "Send with the selected model",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 

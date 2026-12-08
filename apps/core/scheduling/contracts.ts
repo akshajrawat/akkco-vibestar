@@ -11,6 +11,8 @@ export type ScheduleTask =
       kind: "instruction";
       changes_only?: true;
       browser_origins?: string[];
+      github_workspace_session_id?: string;
+      github_investigate?: true;
     };
 
 export type ScheduleStatus =

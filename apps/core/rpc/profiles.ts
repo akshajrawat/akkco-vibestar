@@ -45,7 +45,11 @@ export const callProfiles = async (
               const save = () => engine.viberSessions.store.saveWorkspace(session.id, workspace);
               if (workspace.repo_id) {
                 const repo = engine.db.repository(workspace.repo_id);
-                await engine.git.removeOwnedWorktree(repo, workspace, save);
+                if (workspace.workspace_mode === "local") {
+                  await engine.git.releaseLocalCheckout(repo, workspace);
+                } else {
+                  await engine.git.removeOwnedWorktree(repo, workspace, save);
+                }
               } else {
                 await removeManagedWorkspace(engine.root, workspace, save);
               }

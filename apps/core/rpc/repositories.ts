@@ -3,9 +3,10 @@ import { join } from "node:path";
 
 import { z } from "zod";
 
-import { AdeError } from "../domain";
+import { AdeError, remoteIdentity } from "../domain";
 import { capture } from "../execution/runtime/process";
 import { ConnectLocalInput, LocalRepositoryInput } from "../workspace/discovery";
+import { gitChecked } from "../workspace/git/command";
 import type { RpcServices } from "./services";
 import { idInput } from "./validation";
 
@@ -14,11 +15,15 @@ export const repositoriesMethods = [
   "github.catalog",
   "github.sync",
   "github.resolve",
+  "github.fork",
   "github.use",
   "github.clone",
   "github.clone.cancel",
   "github.clone.logs",
   "repository.verifyLocal",
+  "repository.browse",
+  "repository.createProject",
+  "repository.cloneUrl",
   "repository.locateLocal",
   "repository.connectLocal",
   "repository.disconnect",
@@ -49,6 +54,11 @@ export const callRepositories = async (
 
     case "github.sync":
       return services.github.sync();
+
+    case "github.fork":
+      return services.github.client.forkRepository(
+        z.strictObject({ repository: z.string().min(1).max(200) }).parse(input).repository,
+      );
 
     case "github.resolve":
       return services.github.resolve(
@@ -96,6 +106,57 @@ export const callRepositories = async (
       } finally {
         await log.close();
       }
+    }
+
+    case "repository.browse":
+      return e.repositoryIndex.browseDirectories(LocalRepositoryInput.parse(input));
+
+    case "repository.createProject": {
+      const p = z
+        .strictObject({
+          name: z
+            .string()
+            .trim()
+            .regex(/^[a-zA-Z0-9][\w.-]{0,99}$/),
+          github: z.boolean().default(false),
+        })
+        .parse(input);
+
+      const repo = await e.createProject(p.name);
+      if (p.github) {
+        try {
+          const remote = await services.github.client.createPrivateRepository(p.name);
+          await gitChecked(["remote", "add", "origin", remote.clone_url], repo.path);
+          const identity = remoteIdentity(remote.clone_url);
+
+          e.db.saveRepository({
+            ...repo,
+            owner: identity.owner,
+            name: identity.name,
+            origin_url: remote.clone_url,
+            origin_remote: "origin",
+          });
+
+          e.changed();
+        } catch (error) {
+          throw new AdeError(
+            "github",
+            `Project saved locally. GitHub setup failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+
+      return e.db.repository(repo.id);
+    }
+
+    case "repository.cloneUrl": {
+      const { url } = z.strictObject({ url: z.string().trim().min(1).max(2000) }).parse(input);
+      if (URL.parse(url)?.hostname !== "github.com" && !url.startsWith("git@github.com:")) {
+        return e.cloneHttps(url);
+      }
+
+      const identity = remoteIdentity(url);
+      return services.github.startClone(`${identity.owner}/${identity.name}`);
     }
 
     case "repository.verifyLocal":
