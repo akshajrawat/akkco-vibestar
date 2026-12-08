@@ -357,6 +357,71 @@ export class ViberSchedules {
     return { schedules };
   };
 
+  watchGitHubWorkspace = (
+    scope: ScheduleScope,
+    repository: string,
+    minutes: number,
+    investigate = false,
+  ) => {
+    const matches = this.list(scope.profileId, null).find(
+      (schedule) =>
+        schedule.task.kind === "instruction" &&
+        schedule.task.github_workspace_session_id === scope.sessionId &&
+        !terminal(schedule.status),
+    );
+
+    if (matches) {
+      if (investigate && matches.task.kind === "instruction" && !matches.task.github_investigate) {
+        this.db.run(
+          "UPDATE viber_schedules SET task=?,revision=revision+1 WHERE id=?",
+          JSON.stringify({
+            ...matches.task,
+            github_investigate: true,
+          }),
+          matches.id,
+        );
+
+        this.changed();
+        return this.get(scope.profileId, matches.id);
+      }
+
+      return matches;
+    }
+
+    const schedule = this.db.transaction(() => {
+      const saved = this.create(
+        scope,
+        {
+          action: "create",
+          name: `GitHub · ${repository}`.slice(0, 100),
+          instructions: `Watch this workspace's linked pull request, checks, reviews, mergeability and issues (${scope.sessionId}).`,
+          task: "instruction",
+          cadence: "interval",
+          minutes,
+          changes_only: true,
+        },
+        Date.now(),
+      );
+
+      this.db.run(
+        "UPDATE viber_schedules SET task=? WHERE id=?",
+        JSON.stringify({
+          ...saved.task,
+          github_workspace_session_id: scope.sessionId,
+          ...(investigate ? { github_investigate: true } : {}),
+        }),
+        saved.id,
+      );
+
+      this.post(scope, `**Schedule saved** · ${saved.name}`);
+      return this.get(scope.profileId, saved.id);
+    });
+
+    this.changed();
+    this.wake();
+    return schedule;
+  };
+
   remove = (scope: ScheduleScope, targets: Targets) => {
     const deleted = this.db.transaction(() => {
       const schedules = this.select(scope.profileId, targets, scope.teamId ?? null);
@@ -406,6 +471,10 @@ export class ViberSchedules {
       kind: "instruction",
       ...(changesOnly ? { changes_only: true } : {}),
       ...(origins.length ? { browser_origins: origins } : {}),
+      ...(instruction?.github_workspace_session_id
+        ? { github_workspace_session_id: instruction.github_workspace_session_id }
+        : {}),
+      ...(instruction?.github_investigate ? { github_investigate: true } : {}),
     };
   };
 
@@ -860,7 +929,9 @@ export class ViberSchedules {
 
       const result = await this.instruct(
         row.profile_id,
-        row.session_id,
+        schedule.task.kind === "instruction" && schedule.task.github_workspace_session_id
+          ? schedule.task.github_workspace_session_id
+          : row.session_id,
         schedule,
         changesOnly ? row.cursor : null,
         signal,

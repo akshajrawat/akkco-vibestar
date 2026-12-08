@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 
-import { AdeError, now, providerIds, type WorkspaceAssignment } from "../domain";
+import { AdeError, now, providerIds, type Repository, type WorkspaceAssignment } from "../domain";
 import type { Database } from "../storage/database";
 import { openCodeRollbackModel } from "../storage/schema";
 import { redact } from "../execution/runtime/process";
@@ -442,7 +442,7 @@ export class ViberSessionStore {
     if (
       workspace.kind !== "general" ||
       workspace.repo_id !== row.repository_id ||
-      workspace.workspace_mode ||
+      (workspace.workspace_mode && workspace.workspace_mode !== "local") ||
       !workspace.id ||
       workspace.id === sessionId
     ) {
@@ -450,6 +450,42 @@ export class ViberSessionStore {
     }
 
     return workspace;
+  };
+
+  attachRepository = (sessionId: string, repository: Repository) => {
+    const previous = this.workspace(sessionId);
+    if (previous.repo_id === repository.id) {
+      return previous;
+    }
+
+    if (
+      previous.repo_id ||
+      repository.connected === false ||
+      repository.clone_status === "cloning"
+    ) {
+      throw new AdeError(
+        "repository_missing",
+        "This conversation requires a connected repository.",
+      );
+    }
+
+    const workspace = ViberWorkspaceSchema.parse({
+      ...previous,
+      repo_id: repository.id,
+      base_branch: repository.base_branch,
+      workspace_kind: undefined,
+      worktree_path: "",
+      managed_removal_identity: undefined,
+    });
+
+    this.db.run(
+      "UPDATE viber_sessions SET repository_id=?, workspace=? WHERE id=? AND repository_id IS NULL",
+      repository.id,
+      JSON.stringify(workspace),
+      sessionId,
+    );
+
+    return this.workspace(sessionId);
   };
 
   saveWorkspace = (sessionId: string, workspace: ViberWorkspace | WorkspaceAssignment) => {

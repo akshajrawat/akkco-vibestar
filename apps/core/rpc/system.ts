@@ -58,6 +58,20 @@ export const callSystem = async (
     case "snapshot": {
       const snapshot = {
         repositories: e.db.repositories(),
+        docker_workspaces: e.db.all<{
+          id: string;
+          repository_id: string;
+          branch: string;
+          viber: string;
+        }>(
+          `SELECT s.id, s.repository_id, json_extract(s.workspace, '$.branch_name') AS branch,
+            json_extract(revision.data, '$.name') AS viber
+            FROM viber_sessions s JOIN agent_profiles p ON p.id=s.profile_id
+            JOIN agent_profile_revisions revision ON revision.profile_id=p.id AND revision.revision=p.current_revision
+            WHERE json_extract(s.workspace, '$.placement')='docker'
+            AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles retired WHERE retired.profile_id=p.id)
+            ORDER BY s.updated_at DESC`,
+        ),
         settings: e.db.displaySettings(),
         root: e.root,
         capabilities: {

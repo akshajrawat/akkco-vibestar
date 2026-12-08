@@ -233,6 +233,15 @@ flowchart LR
     SettingsOverlay --> Connections["Connections"]
     Connections --> SourceControl["Source Control · GitHub sign-in"]
     Connections --> Repositories["Repositories"]
+    Repositories -->|When populated| LocalRepos["Local repositories · Connected laptop checkouts"]
+    Repositories -->|When populated| DockerRepos["Docker workspaces · Managed checkouts by Viber"]
+    Repositories --> AddRepo["Add repository · Keyboard picker"]
+    AddRepo --> NewProject["New project · Optional private GitHub repository"]
+    AddRepo --> LocalFolder["Local folder · Windows and WSL"]
+    LocalFolder --> VerifyCheckout["Verify checkout · Select remotes and base branch"]
+    VerifyCheckout -->|Connect| LocalRepos
+    AddRepo --> GitUrl["Git URL"]
+    AddRepo --> GitHubRepo["GitHub lookup · Clone or fork"]
     Connections --> AIProviders["AI Providers"]
     AIProviders --> ProviderSwitches["Provider sidebar · Connect and switch providers on or off"]
     ProviderSwitches -->|Configure Claude Code| ClaudeAuth["Claude authentication dialog"]
@@ -268,6 +277,11 @@ flowchart LR
     Lookup -->|No| RetryLookup["Retry lookup"] --> Lookup
     Lookup -->|No existing conversation| Greeting["New Viber · Greeting, sidebar preview and timestamp"]
     Chat -->|Send| Pending["Message appears immediately · Waits if execution slots are occupied"]
+    Chat --> ComposerPreview["Prompt · Live Markdown formatting"]
+    Chat --> ComputerPanel["Computer panel · Restart and Take control icons · Active control indicator"]
+    ComputerPanel --> WorkspaceSummary["Repository · Local or Docker · Branch · PR, CI and issues"]
+    WorkspaceSummary --> SourceActions["Changes · Diff · Source-control actions · Editor"]
+    WorkspaceSummary --> GitHubWatch["Watch GitHub · Schedule"]
     Chat -->|Turn fails| Failure["Red Failed label or restored draft · Plain inline error"]
 ```
 

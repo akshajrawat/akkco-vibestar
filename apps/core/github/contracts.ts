@@ -58,3 +58,32 @@ export interface GitHubOverview {
 export interface GitHubSyncResult extends GitHubOverview {
   repositories: GitHubCatalogRepository[];
 }
+
+export interface GitHubBranchLinks {
+  pull_request?: {
+    number: number;
+    title: string;
+    url: string;
+    state: string;
+    checks: string | null;
+    review: string;
+    reviewedAt: string | null;
+    merge: string;
+    sha: string;
+  };
+  issues: { number: number; title: string; url: string; state?: string; updatedAt?: string }[];
+}
+
+export interface ConversationWorkspaceStatus {
+  sessionId: string;
+  repository: string;
+  branch: string | null;
+  issue: number | null;
+  path: string | null;
+  kind: "Local" | "Docker" | "Git worktree" | null;
+  changes: string | null;
+  remote: string | null;
+  base: string;
+  hasUpstream: boolean;
+  released: boolean;
+}

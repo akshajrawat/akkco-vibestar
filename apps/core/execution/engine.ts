@@ -24,6 +24,7 @@ import { ViberStore } from "../vibers/store";
 import { Computers } from "../computers/service";
 import { TeamExecution } from "../teams/execution";
 import { ViberDelegations } from "../delegations/execution";
+import { GitHubService } from "../github/service";
 import { ViberSchedules } from "../scheduling/scheduler";
 
 export class Engine extends EventEmitter {
@@ -36,6 +37,8 @@ export class Engine extends EventEmitter {
   readonly db: Database;
 
   readonly git: GitWorkspace;
+
+  readonly github: GitHubService;
 
   readonly repositoryIndex: RepositoryIndex;
 
@@ -56,11 +59,6 @@ export class Engine extends EventEmitter {
   private readonly runner: AgentRunner;
 
   private closing: Promise<void> | undefined;
-
-  private repositoryOperation = <T>(
-    operation: () => Promise<T>,
-    label = "Repository preparation is running",
-  ) => this.scheduling.repositoryOperation(operation, label);
 
   private runStorageMaintenance = async <T>(
     operation: () => Promise<T>,
@@ -112,6 +110,7 @@ export class Engine extends EventEmitter {
   ) {
     super();
     this.db = database;
+    this.github = new GitHubService(this);
     this.vibers = new ViberStore(database);
     this.memory = new ViberMemory(database);
     this.git = new GitWorkspace(root, (id) => this.db.repository(id), gitTransport);
@@ -136,13 +135,13 @@ export class Engine extends EventEmitter {
       providers ?? ((_stage, provider) => createProvider(provider ?? "codex")),
     );
 
+    this.scheduling = new EngineScheduling(this, this.state);
+
     this.repositories = new RepositoryOperations(
       this,
-      this.repositoryOperation,
+      this.scheduling.repositoryOperation,
       this.state.repositoryController.signal,
     );
-
-    this.scheduling = new EngineScheduling(this, this.state);
 
     this.computers = new Computers(this);
 
@@ -243,6 +242,10 @@ export class Engine extends EventEmitter {
   isActive = (id: string) => this.state.active.has(id);
 
   hasActive = () => this.cleanupBlockers().length > 0;
+
+  cloneHttps = (url: string) => this.repositories.cloneHttps(url);
+
+  createProject = (name: string) => this.repositories.createProject(name);
 
   register = (...args: Parameters<RepositoryOperations["register"]>) =>
     this.repositories.register(...args);

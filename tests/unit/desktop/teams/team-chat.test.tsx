@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { composerValue, dispatchComposerEdit, setComposerValue } from "../../../helpers/composer";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -252,13 +253,13 @@ it("sends the selected reply target and stable mention IDs", async () => {
 
   const field = screen.getByRole("textbox", {
     name: "Message Product Team",
-  }) as HTMLTextAreaElement;
+  });
 
-  fireEvent.change(field, { target: { value: "  @rev" } });
+  setComposerValue(field, "  @rev");
   fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
-  expect(field.value).toBe("  @Reviewer ");
+  expect(composerValue(field)).toBe("  @Reviewer ");
 
-  fireEvent.change(field, { target: { value: "  @Reviewer please explain" } });
+  dispatchComposerEdit(field, { from: 12, to: 12, insert: "please explain" });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
   await waitFor(() => {
@@ -274,18 +275,18 @@ it("sends the selected reply target and stable mention IDs", async () => {
     mentions: [{ profile_id: reviewer.id, start: 0, end: 9 }],
   });
 
-  await waitFor(() => expect(field.value).toBe(""));
+  await waitFor(() => expect(composerValue(field)).toBe(""));
   expect(screen.queryByText("Replying to You")).toBeNull();
 });
 
 it("only suggests active team members in the mention picker", async () => {
   render(<TeamChat team={summary} profiles={[implementer, reviewer, planner]} revision={0} />);
 
-  const field = (await screen.findByRole("textbox", {
+  const field = await screen.findByRole("textbox", {
     name: "Message Product Team",
-  })) as HTMLTextAreaElement;
+  });
 
-  fireEvent.change(field, { target: { value: "@" } });
+  setComposerValue(field, "@");
 
   const options = screen.getAllByRole("option");
   expect(options).toHaveLength(2);
@@ -337,19 +338,19 @@ it("preserves newer draft text and a changed reply selection while a send is pen
 
   const field = screen.getByRole("textbox", {
     name: "Message Product Team",
-  }) as HTMLTextAreaElement;
+  });
 
-  fireEvent.change(field, { target: { value: "Original request" } });
+  setComposerValue(field, "Original request");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
-  fireEvent.change(field, { target: { value: "Newer request" } });
+  setComposerValue(field, "Newer request");
   fireEvent.click(within(agent).getByRole("button", { name: "Reply to message" }));
 
   await act(async () => {
     resolveSend(detail);
   });
 
-  await waitFor(() => expect(field.value).toBe("Newer request"));
+  await waitFor(() => expect(composerValue(field)).toBe("Newer request"));
   expect(screen.getByText("Replying to Implementer")).not.toBeNull();
 });
 

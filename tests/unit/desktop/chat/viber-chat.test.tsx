@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setComposerValue } from "../../../helpers/composer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -133,9 +134,10 @@ it("opens a Viber without execution and uses standalone sessions on explicit sen
 
   fireEvent.click(screen.getByRole("button", { name: "Model fixture-model" }));
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "Explain this idea" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "Explain this idea",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Try again");
@@ -256,7 +258,7 @@ it("omits the Computer toggle from the composer and applies Viber Workspace shar
 
   expect(screen.queryByRole("button", { name: /Computer/i })).toBeNull();
   const input = await screen.findByRole("textbox", { name: `Message ${viberProfile.name}` });
-  fireEvent.change(input, { target: { value: "Share via computer" } });
+  setComposerValue(input, "Share via computer");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   expect(screen.getByRole("dialog", { name: "Shared workspace permission" })).toBeTruthy();
 
@@ -289,9 +291,10 @@ it("omits the Computer toggle from the composer and applies Viber Workspace shar
     />,
   );
 
-  fireEvent.change(await screen.findByRole("textbox", { name: `Message ${autoProfile.name}` }), {
-    target: { value: "Auto share" },
-  });
+  setComposerValue(
+    await screen.findByRole("textbox", { name: `Message ${autoProfile.name}` }),
+    "Auto share",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   expect(screen.queryByRole("dialog", { name: "Shared workspace permission" })).toBeNull();
@@ -327,7 +330,7 @@ it("shows an empty context ring and explains a disabled provider only after a se
   expect(screen.queryByText(/Codex is disabled/)).toBeNull();
   expect(screen.queryByText("The response couldn't finish.")).toBeNull();
 
-  fireEvent.change(draft, { target: { value: "Hello" } });
+  setComposerValue(draft, "Hello");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
   expect((await screen.findByRole("status")).textContent).toMatch(/Codex is disabled/);

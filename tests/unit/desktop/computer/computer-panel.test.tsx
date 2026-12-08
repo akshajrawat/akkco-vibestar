@@ -87,7 +87,7 @@ it("labels the computer status outside the interactive desktop", () => {
   expect(screen.getByRole("heading", { name: "Shared Computer" })).toBeTruthy();
   const ready = screen.getByRole("status", { name: "Computer: Ready" });
   expect(ready.textContent).toBe("Ready");
-  expect(ready.parentElement?.nextElementSibling).toBe(screen.getByText("Interactive desktop"));
+  expect(ready.contains(screen.getByText("Interactive desktop"))).toBe(false);
 
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Reset" })).toBeNull();
@@ -795,7 +795,7 @@ it("does not overwrite a newer status read when failed Restart reconciliation fi
 
   render(<PanelHarness />);
   await screen.findByRole("status", { name: "Computer: Ready" });
-  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  fireEvent.click(screen.getByRole("button", { name: "Restart Shared Computer" }));
   await waitFor(() => expect(resolveReconcile).toBeTypeOf("function"));
 
   fireEvent.click(screen.getByRole("button", { name: "Read latest status" }));

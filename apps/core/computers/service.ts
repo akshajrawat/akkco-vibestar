@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { AdeError } from "../domain";
+import { AdeError, type WorkspaceAssignment } from "../domain";
 import type { Engine } from "../execution/engine";
 import { redact } from "../execution/runtime/process";
 import { ComputerDocker, type ContainerInspection, type Daemon } from "./docker";
@@ -23,6 +23,7 @@ import { desktopSeccomp } from "./seccomp";
 import { guestExec, openComputerServices, verifiedBootFile, type DesktopAccess } from "./services";
 import type { ComputerSetupStep, ComputerStatus } from "./contracts";
 import { browserScript } from "../tools/computer/browser";
+import { inside } from "../workspace/paths";
 import { systemTimezone } from "../runtime/timezone";
 
 type Binding = Daemon & { reset_pending: number; workspace_root: string };
@@ -111,7 +112,7 @@ export class Computers {
   constructor(
     private readonly engine: Pick<
       Engine,
-      "root" | "db" | "publish" | "assertAvailable" | "trackActivity" | "startWaiting"
+      "root" | "db" | "git" | "publish" | "assertAvailable" | "trackActivity" | "startWaiting"
     >,
   ) {
     this.docker = new ComputerDocker(engine.root);
@@ -376,6 +377,123 @@ export class Computers {
     };
   };
 
+  private imageBuild?: Promise<void>;
+
+  private ensureImage = (socket: string, progress?: (message: string) => void) => {
+    this.imageBuild ??= this.prepareImage(socket, progress).finally(() => {
+      this.imageBuild = undefined;
+    });
+
+    return this.imageBuild;
+  };
+
+  private prepareImage = async (socket: string, progress?: (message: string) => void) => {
+    const image = await this.docker.inspect<{
+      Config: { Labels: Record<string, string> | null };
+    }>(socket, "image", this.image);
+
+    if (image?.Config.Labels?.["dev.vibestar.desktop"] !== desktopVersion) {
+      progress?.("Building the desktop image for this computer…");
+      let lastUpdate = -1;
+
+      await this.docker.command(socket, ["build", "--tag", this.image, "-"], {
+        input: computerImage(process.getuid!(), process.getgid!()),
+        signal: this.shutdown.signal,
+        timeoutMs: 900000,
+        onLine: (_stream, line) => {
+          // BuildKit can report steps out of order. Only publish forward changes.
+          const update = imageBuildUpdates.findIndex((entry) => entry.line.test(line));
+          if (update > lastUpdate) {
+            lastUpdate = update;
+            progress?.(imageBuildUpdates[update].message);
+          }
+        },
+      });
+    }
+  };
+
+  runWorkspace = async (task: WorkspaceAssignment, script: string, signal: AbortSignal) => {
+    const cwd = await this.engine.git.assertOwnedTask(task);
+    if (
+      task.placement !== "docker" ||
+      /[,\n\r]/.test(cwd) ||
+      !["worktrees", "workspaces"].some((directory) =>
+        inside(join(this.engine.root, directory), cwd),
+      )
+    ) {
+      throw new AdeError("isolation", "The Docker command requires a managed task workspace.");
+    }
+
+    await this.engine.git.assertWritableWorkspaceEntries(task);
+    const { socket } = await this.daemon(this.binding());
+    await this.ensureImage(socket);
+    signal.throwIfAborted();
+
+    const name = `vibestar-task-${randomUUID()}`;
+    const label = "dev.vibestar.workspace-run";
+    const profile = await mkdtemp(join(tmpdir(), "vibestar-dev-seccomp-"));
+    try {
+      const seccomp = join(profile, "profile.json");
+      await writeFile(seccomp, desktopSeccomp, { mode: 0o600 });
+      const image = await this.docker.inspect<{ Id: string }>(socket, "image", this.image);
+      if (!image?.Id || !/^sha256:[a-f0-9]{64}$/.test(image.Id)) {
+        throw new AdeError("docker", "Docker could not resolve the development image.");
+      }
+
+      return await this.docker.run(
+        socket,
+        [
+          "run",
+          "--rm",
+          "--interactive",
+          "--pull=never",
+          "--name",
+          name,
+          "--label",
+          `${label}=${name}`,
+          "--user",
+          `${process.getuid!()}:${process.getgid!()}`,
+          "--cap-drop",
+          "ALL",
+          "--security-opt",
+          "no-new-privileges",
+          "--security-opt",
+          `seccomp=${seccomp}`,
+          "--read-only",
+          "--pids-limit",
+          "256",
+          "--init",
+          "--tmpfs",
+          "/tmp:rw,nosuid,nodev,size=512m",
+          "--env",
+          "HOME=/tmp",
+          "--env",
+          "GIT_TERMINAL_PROMPT=0",
+          "--mount",
+          `type=bind,source=${cwd},target=/workspace,bind-recursive=disabled`,
+          "--workdir",
+          "/workspace",
+          "--entrypoint",
+          "/bin/bash",
+          image.Id,
+          "--noprofile",
+          "--norc",
+          "-s",
+        ],
+        { signal, input: script, timeoutMs: 125_000 },
+      );
+    } finally {
+      try {
+        const remaining = await this.docker.inspect<ContainerInspection>(socket, "container", name);
+        if (remaining?.Config.Labels[label] === name) {
+          await this.docker.command(socket, ["container", "rm", "--force", remaining.Id]);
+        }
+      } finally {
+        await rm(profile, { recursive: true, force: true });
+      }
+    }
+  };
+
   private ensure = async (socket: string) => {
     this.reportStartup("Checking for a reusable desktop image…", "image");
     const source = await this.checkedFiles(true);
@@ -393,28 +511,7 @@ export class Computers {
     const legacy = Boolean(container && container.Config.Image !== this.image);
 
     if (needsReplacement) {
-      const image = await this.docker.inspect<{
-        Config: { Labels: Record<string, string> | null };
-      }>(socket, "image", this.image);
-
-      if (image?.Config.Labels?.["dev.vibestar.desktop"] !== desktopVersion) {
-        this.reportStartup("Building the desktop image for this computer…");
-        let lastUpdate = -1;
-
-        await this.docker.command(socket, ["build", "--tag", this.image, "-"], {
-          input: computerImage(process.getuid!(), process.getgid!()),
-          signal,
-          timeoutMs: 900000,
-          onLine: (_stream, line) => {
-            // BuildKit can report steps out of order. Only publish forward changes.
-            const update = imageBuildUpdates.findIndex((entry) => entry.line.test(line));
-            if (update > lastUpdate) {
-              lastUpdate = update;
-              this.reportStartup(imageBuildUpdates[update].message);
-            }
-          },
-        });
-      }
+      await this.ensureImage(socket, this.reportStartup);
     }
 
     this.reportStartup("Starting the Shared Computer desktop…", "desktop");

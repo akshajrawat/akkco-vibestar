@@ -8,6 +8,7 @@ import {
   schemaVersion,
   sharedComputerSchema,
   viberSchedulesSchema,
+  workspaceOwnershipSchema,
 } from "./schema";
 import BetterSqlite3 from "better-sqlite3";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -275,7 +276,7 @@ export class Database {
   };
 
   private upgradeOptionalSchema = () => {
-    this.connection.exec(sharedComputerSchema + viberSchedulesSchema);
+    this.connection.exec(sharedComputerSchema + viberSchedulesSchema + workspaceOwnershipSchema);
 
     const columns = new Set(
       this.all<{ name: string }>("PRAGMA table_info(viber_schedules)").map(({ name }) => name),
@@ -425,7 +426,7 @@ export class Database {
 
       if (initialize) {
         this.transaction(() => {
-          this.connection.exec(baselineSchema);
+          this.connection.exec(baselineSchema + workspaceOwnershipSchema);
           this.run("INSERT INTO settings VALUES('schedule_browser_grants_v1','true')");
           this.run("INSERT INTO schema_migrations VALUES(?,?)", schemaVersion, now());
         });
@@ -572,7 +573,7 @@ export class Database {
 
   saveRepository = (r: Repository) =>
     this.run(
-      "INSERT INTO repositories VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+      "INSERT INTO repositories VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,name=excluded.name,data=excluded.data",
       r.id,
       r.owner,
       r.name,

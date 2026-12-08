@@ -1,11 +1,12 @@
 import { isAbsolute } from "node:path";
 
-import { AdeError, remoteIdentity } from "../../domain";
+import { AdeError, httpsGitRemote, remoteIdentity } from "../../domain";
 import { execute, type ProcessRequest } from "../../execution/runtime/process";
 
 // Host operations invoke built-ins only. Provider-issued tools have their own sandbox.
 const commands = new Set([
   "add",
+  "apply",
   "branch",
   "cat-file",
   "check-ignore",
@@ -24,6 +25,7 @@ const commands = new Set([
   "merge-base",
   "push",
   "reflog",
+  "read-tree",
   "remote",
   "restore",
   "rev-list",
@@ -34,7 +36,9 @@ const commands = new Set([
   "status",
   "write-tree",
   "hash-object",
+  "init",
   "symbolic-ref",
+  "switch",
   "update-ref",
   "worktree",
 ]);
@@ -73,13 +77,18 @@ const overridden = new Set(Object.keys(overrides).map((key) => key.toLowerCase()
 
 const safeKey = (key: string) =>
   overridden.has(key) ||
+  key === "coderabbit.defaultbranch" ||
+  key === "coderabbit.basebranch" ||
   /^(?:core\.(?:repositoryformatversion|bare|worktree|logallrefupdates|filemode|ignorecase|symlinks|precomposeunicode|protecthfs|protectntfs|quotepath|autocrlf|eol|safecrlf|checkstat|trustctime|untrackedcache|ignorestat|abbrev|bigfilethreshold|compression|loosecompression|packedgitlimit|packedgitwindowsize|deltabasecachelimit)|extensions\.(?:objectformat|worktreeconfig|refstorage|partialclone)|user\.(?:name|email)|init\.defaultbranch)$/.test(
     key,
   ) ||
-  /^branch\..+\.(?:remote|merge|rebase|description|vscode-merge-base|vibestartask|vibestarrepair|vibestarfinalization)$/.test(
+  /^branch\..+\.(?:remote|merge|rebase|description|vscode-merge-base|t3-merge-base|t3-merge-base-ref|gh-merge-base|vibestartask|vibestarrepair|vibestarfinalization)$/.test(
     key,
   ) ||
-  /^remote\..+\.(?:url|pushurl|fetch|push|tagopt|promisor|partialclonefilter)$/.test(key) ||
+  /^remote\..+\.(?:url|pushurl|fetch|push|tagopt|promisor|partialclonefilter|gh-resolved)$/.test(
+    key,
+  ) ||
+  /^(?:pull\.(?:rebase|ff)|push\.default|fetch\.prune|diff\.algorithm)$/.test(key) ||
   /^(?:submodule\.active|submodule\..+\.(?:url|active|ignore|branch|fetchrecursesubmodules))$/.test(
     key,
   ) ||
@@ -98,6 +107,7 @@ const githubTransport = (url: string) => {
 
 interface GitRequest extends ProcessRequest {
   allowLocalTransport?: boolean;
+  allowHttpsTransport?: boolean;
   // Host publishers supply private per-publication defense-in-depth hooks only.
   hooksPath?: string;
 }
@@ -263,7 +273,9 @@ export const gitExecute = async (request: GitRequest, executor = execute) => {
 
     const destination = args[separator + 1];
     if (!(request.allowLocalTransport && isAbsolute(destination))) {
-      args[separator + 1] = githubTransport(destination);
+      args[separator + 1] = request.allowHttpsTransport
+        ? httpsGitRemote(destination).href
+        : githubTransport(destination);
     }
 
     if (
@@ -276,6 +288,10 @@ export const gitExecute = async (request: GitRequest, executor = execute) => {
   }
 
   const policy = Object.entries(overrides).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+  if (request.allowHttpsTransport) {
+    policy.push("-c", "credential.https://github.com.helper=");
+  }
+
   if (request.allowLocalTransport) {
     policy.push("-c", "protocol.file.allow=always");
   }

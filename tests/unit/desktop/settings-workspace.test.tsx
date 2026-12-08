@@ -615,6 +615,59 @@ it("protects a repository connection draft without changing its connection RPC",
   expect(rpc).not.toHaveBeenCalled();
 });
 
+it("keeps verification compact and connects a checkout with a single GitHub remote", async () => {
+  const path = "/fixture/repository";
+  const upstreamUrl = "https://github.com/fixture/repository.git";
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "repository.verifyLocal") {
+      return {
+        verification_id: "verification",
+        path,
+        branch: "main",
+        branches: ["main"],
+        dirty: false,
+        remotes: [{ name: "origin", url: upstreamUrl, identity: "fixture/repository" }],
+        upstream_remote: "origin",
+        origin_remote: null,
+        base_branch: "main",
+      };
+    }
+
+    return null;
+  });
+
+  render(
+    <ConnectLocalRepository
+      distro="fixture"
+      initialPath={path}
+      close={close}
+      connected={refresh}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Verify repository" }));
+  await screen.findByRole("heading", { name: "Repository verified" });
+
+  expect(screen.getByRole("combobox", { name: "Upstream repository" }).textContent).toContain(
+    "fixture/repository",
+  );
+
+  expect(screen.queryByRole("combobox", { name: "Origin / fork" })).toBeNull();
+  expect(screen.queryByText(upstreamUrl)).toBeNull();
+  expect(screen.queryByText("Execution path")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Connect repository" }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+
+  expect(rpc).toHaveBeenCalledWith("repository.connectLocal", {
+    verification_id: "verification",
+    upstream_remote: "origin",
+    origin_remote: null,
+    base_branch: "main",
+  });
+});
+
 it("manages explicit Claude API key vs subscription auth modes in Providers", async () => {
   const refreshProviders = vi.fn(async () => {});
   let authMode: "api_key" | "subscription" = "api_key";

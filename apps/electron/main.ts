@@ -340,9 +340,12 @@ const main = async () => {
   window.setMenu(null);
 
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (url === claudeUsageSettingsUrl || url === claudeConsoleBillingUrl) {
+    const githubReference =
+      /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+(?:\/checks)?$/.test(url);
+
+    if (url === claudeUsageSettingsUrl || url === claudeConsoleBillingUrl || githubReference) {
       void shell.openExternal(url).catch((error) => {
-        console.error("Could not open Claude usage settings.", error);
+        console.error("Could not open external link.", error);
       });
     }
 

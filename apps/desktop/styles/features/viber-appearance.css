@@ -441,8 +441,9 @@
   @apply flex flex-col gap-2 min-h-25 p-[14px_12px_10px] border-0 rounded-[18px] bg-surface-elevated [box-shadow:0_8px_28px_var(--shadow)];
 }
 
-.viber-chat-page .chat-input textarea {
-  @apply min-h-9 max-h-[min(240px,32dvh)] grow p-[0_4px] border-0 bg-transparent text-[15px] leading-[1.6];
+.viber-chat-page .composer-markdown-editor {
+  --composer-font-size: 15px;
+  --composer-min-height: 36px;
 }
 
 .viber-chat-page .composer-toolbar {

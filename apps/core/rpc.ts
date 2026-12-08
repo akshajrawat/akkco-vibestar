@@ -1,7 +1,7 @@
 import { AdeError } from "./domain";
 import { AuthSessions } from "./execution/terminals/auth";
 import type { Engine } from "./execution/engine";
-import { GitHubService } from "./github/service";
+import type { GitHubService } from "./github/service";
 import { callRepositories, repositoriesMethods } from "./rpc/repositories";
 import { callStorage, storageMethods } from "./rpc/storage";
 import { callSystem, systemMethods } from "./rpc/system";
@@ -27,7 +27,7 @@ export class Rpc {
     readonly engine: Engine,
     github?: GitHubService,
   ) {
-    this.github = github || new GitHubService(engine);
+    this.github = github || engine.github;
     this.storage = new StorageService(engine);
 
     this.auth = new AuthSessions(engine.root, (event) => {
