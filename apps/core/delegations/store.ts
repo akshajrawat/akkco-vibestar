@@ -48,11 +48,18 @@ export class DelegationStore {
       fingerprint,
     )[0]?.id;
 
-  requested = (messageId: string) =>
-    this.db.all<{ count: number }>(
+  requested = (messageId: string) => {
+    const row = this.db.all<{ count: number }>(
       "SELECT count(*) AS count FROM viber_delegations WHERE origin_message_id=?",
       messageId,
-    )[0].count;
+    )[0];
+
+    if (!row) {
+      throw new AdeError("storage", "Missing delegation count.");
+    }
+
+    return row.count;
+  };
 
   /** Delivered messages each target is still answering. */
   running = (profileId: string) =>
@@ -212,12 +219,9 @@ export class DelegationStore {
       id,
     )[0];
 
-    if (delegation) {
-      this.postWarning(
-        delegation.origin_session_id,
-        delegation.target_name,
-        unfinished[delegation.status],
-      );
+    const outcome = delegation ? unfinished[delegation.status] : undefined;
+    if (delegation && outcome) {
+      this.postWarning(delegation.origin_session_id, delegation.target_name, outcome);
     }
   };
 
@@ -229,8 +233,9 @@ export class DelegationStore {
         messageId,
       )[0];
 
-      if (message && unfinished[message.status]) {
-        this.postWarning(senderSessionId, targetName, unfinished[message.status]);
+      const outcome = message ? unfinished[message.status] : undefined;
+      if (outcome) {
+        this.postWarning(senderSessionId, targetName, outcome);
       }
     });
 

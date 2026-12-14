@@ -35,7 +35,7 @@ const pendingFloor = (db: Database, profileId: string, after: number) =>
      WHERE s.profile_id=? AND m.rowid>? AND m.status='pending'`,
     profileId,
     after,
-  )[0].rowid ?? Number.MAX_SAFE_INTEGER;
+  )[0]?.rowid ?? Number.MAX_SAFE_INTEGER;
 
 export const hasNewMessages = (db: Database, profileId: string, after: number) =>
   db.all(

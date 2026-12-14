@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { acpNormalize } from "../../../apps/core/execution/providers/acp/protocol";
+import { defined } from "../../helpers/defined";
 
 describe("acpNormalize", () => {
   it("normalizes agent message and thought chunks with nested content", () => {
@@ -146,7 +147,7 @@ describe("acpNormalize", () => {
     });
 
     expect(completedEvents).toHaveLength(1);
-    expect(completedEvents[0].kind).toBe("run.completed");
+    expect(defined(completedEvents[0], "completed event").kind).toBe("run.completed");
   });
 
   it("normalizes tool calls with rawInput and tool updates with rawOutput", () => {
@@ -187,7 +188,7 @@ describe("acpNormalize", () => {
       },
     });
 
-    expect(toolDoneEvents[0].data).toMatchObject({
+    expect(defined(toolDoneEvents[0], "tool done event").data).toMatchObject({
       stdout: "File written successfully",
     });
   });

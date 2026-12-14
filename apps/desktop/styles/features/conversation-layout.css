@@ -110,10 +110,6 @@ button.scroll-to-latest {
   @apply min-h-6 px-0.5 py-0 rounded-[6px] text-[14px] cursor-pointer [transition:background-color_150ms_ease];
 }
 
-.tool-event summary:hover {
-  @apply bg-surface-hover;
-}
-
 .tool-event summary > code {
   @apply text-[12px];
 }
@@ -163,16 +159,8 @@ button.scroll-to-latest {
   @apply w-[calc(100%_-_var(--chat-gutter)_-_var(--chat-gutter))] max-w-[var(--chat-reading-width)] m-[8px_auto_16px] p-[12px_14px_10px] rounded-composer [border:0] bg-surface-input;
 }
 
-.chat-workspace .chat-input:has(textarea:focus) {
-  @apply [outline:none] [border:0] [box-shadow:none];
-}
-
-.chat-workspace .chat-input textarea:focus {
-  @apply [outline:none] [box-shadow:none];
-}
-
-.chat-workspace .chat-input textarea {
-  @apply text-ink-primary leading-[1.6] max-h-[240px] overflow-y-auto text-[14px] min-h-14;
+.chat-workspace .composer-markdown-editor {
+  --composer-font-size: 14px;
 }
 
 .chat-workspace .composer-toolbar {
@@ -214,10 +202,6 @@ button.scroll-to-latest {
 
 .context-chip button {
   @apply w-6 h-6;
-}
-
-.chat-workspace .chat-input textarea::placeholder {
-  @apply text-ink-muted;
 }
 
 .chat-workspace .chat-input button[type="submit"],

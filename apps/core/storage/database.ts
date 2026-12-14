@@ -1,4 +1,4 @@
-import { baselineSchema, schemaVersion } from "./schema";
+import { baselineSchema, permissionAllowlistSchema, schemaVersion } from "./schema";
 import BetterSqlite3 from "better-sqlite3";
 import { randomBytes, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
@@ -111,6 +111,8 @@ export class Database {
           this.connection.exec(baselineSchema);
           this.run("INSERT INTO schema_migrations VALUES(?,?)", schemaVersion, now());
         });
+      } else {
+        this.connection.exec(permissionAllowlistSchema);
       }
 
       this.records.initialize();
@@ -163,7 +165,7 @@ export class Database {
 
   saveRepository = (r: Repository) =>
     this.run(
-      "INSERT INTO repositories VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+      "INSERT INTO repositories VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,name=excluded.name,data=excluded.data",
       r.id,
       r.owner,
       r.name,
@@ -239,9 +241,10 @@ export class Database {
          ORDER BY COALESCE(r.ended_at,r.started_at),r.rowid`,
       );
 
-      let nextPublication = this.all<{ next: number }>(
-        "SELECT COALESCE(MAX(published_order),0)+1 AS next FROM viber_team_messages",
-      )[0].next;
+      let nextPublication =
+        this.all<{ next: number }>(
+          "SELECT COALESCE(MAX(published_order),0)+1 AS next FROM viber_team_messages",
+        )[0]?.next ?? 1;
 
       for (const message of completed) {
         let summary: string;

@@ -13,6 +13,8 @@ import { createLayout } from "../workspace/paths";
 import { MemoryCycle } from "../vibers/memory/cycle";
 import { selectMemoryModel } from "../vibers/memory/model";
 import { AgentRunner } from "./agents/agent-runner";
+import { PermissionBroker } from "./permissions/broker";
+import { SecretRequests } from "../tools/secrets/service";
 import { RepositoryOperations } from "./engine/repositories";
 import { EngineScheduling } from "./engine/scheduling";
 import { ExecutionState } from "./engine/state";
@@ -25,6 +27,7 @@ import { ViberStore } from "../vibers/store";
 import { Computers } from "../computers/service";
 import { TeamExecution } from "../teams/execution";
 import { ViberDelegations } from "../delegations/execution";
+import { GitHubService } from "../github/service";
 import { ViberSchedules } from "../scheduling/scheduler";
 
 export class Engine extends EventEmitter {
@@ -37,6 +40,8 @@ export class Engine extends EventEmitter {
   readonly db: Database;
 
   readonly git: GitWorkspace;
+
+  readonly github: GitHubService;
 
   readonly repositoryIndex: RepositoryIndex;
 
@@ -54,14 +59,13 @@ export class Engine extends EventEmitter {
 
   readonly schedules: ViberSchedules;
 
+  readonly permissions: PermissionBroker;
+
+  readonly secrets: SecretRequests;
+
   private readonly runner: AgentRunner;
 
   private closing: Promise<void> | undefined;
-
-  private repositoryOperation = <T>(
-    operation: () => Promise<T>,
-    label = "Repository preparation is running",
-  ) => this.scheduling.repositoryOperation(operation, label);
 
   private runStorageMaintenance = async <T>(
     operation: () => Promise<T>,
@@ -122,6 +126,7 @@ export class Engine extends EventEmitter {
   ) {
     super();
     this.db = database;
+    this.github = new GitHubService(this);
     this.vibers = new ViberStore(database);
     this.git = new GitWorkspace(root, (id) => this.db.repository(id), gitTransport);
 
@@ -137,21 +142,25 @@ export class Engine extends EventEmitter {
       ),
     );
 
+    this.permissions = new PermissionBroker(this.db, root, this.publish, this.changed);
+    this.secrets = new SecretRequests(this.changed);
+
     this.runner = new AgentRunner(
       root,
       this.db,
       this.git,
       this.publish,
       providers ?? ((_stage, provider) => createProvider(provider ?? "codex")),
-    );
-
-    this.repositories = new RepositoryOperations(
-      this,
-      this.repositoryOperation,
-      this.state.repositoryController.signal,
+      this.permissions,
     );
 
     this.scheduling = new EngineScheduling(this, this.state);
+
+    this.repositories = new RepositoryOperations(
+      this,
+      this.scheduling.repositoryOperation,
+      this.state.repositoryController.signal,
+    );
 
     this.computers = new Computers(this);
 
@@ -273,6 +282,10 @@ export class Engine extends EventEmitter {
 
   hasActive = () => this.cleanupBlockers().length > 0;
 
+  cloneHttps = (url: string) => this.repositories.cloneHttps(url);
+
+  createProject = (name: string) => this.repositories.createProject(name);
+
   register = (...args: Parameters<RepositoryOperations["register"]>) =>
     this.repositories.register(...args);
 
@@ -299,6 +312,7 @@ export class Engine extends EventEmitter {
 
   beginShutdown = () => {
     this.state.closed = true;
+    this.permissions.close();
     this.schedules.stop();
     this.memory.stop();
     this.state.repositoryController.abort();

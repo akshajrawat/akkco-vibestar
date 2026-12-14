@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { spawn, type IPty } from "node-pty";
 
 import { AdeError, type CoreEvent } from "../../domain";
-import { cleanEnvironment, terminateGroup } from "../runtime/process";
+import { desktopEnvironment, terminateGroup } from "../runtime/process";
 import { StreamRedactor } from "../output/stream-redactor";
 import { readClaudeAuthMode } from "../providers/claude/claude";
 import { OutputBudget } from "../output/bounded-output";
@@ -34,7 +34,7 @@ export class AuthSessions {
       throw new AdeError("invalid_input", "Unknown provider");
     }
 
-    const env = cleanEnvironment();
+    const env = desktopEnvironment();
     if (program === "claude") {
       if ((await readClaudeAuthMode()) !== "subscription") {
         throw new AdeError(

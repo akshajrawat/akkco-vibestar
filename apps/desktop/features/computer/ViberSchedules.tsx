@@ -8,6 +8,7 @@ import {
   KeyRound,
   Pause,
   RefreshCw,
+  ShieldAlert,
   XCircle,
 } from "lucide-react";
 import {
@@ -50,6 +51,10 @@ const runTime = (at: number) => {
 };
 
 const ScheduleIcon = ({ schedule }: { schedule: ViberSchedule }) => {
+  if (schedule.awaiting_approval) {
+    return <ShieldAlert size={13} aria-hidden="true" className="text-accent-amber" />;
+  }
+
   if (schedule.running) {
     return <RefreshCw size={13} aria-hidden="true" className="motion-safe:animate-spin" />;
   }
@@ -203,7 +208,9 @@ export const ViberSchedules = ({
                       <span className="min-w-0 truncate text-[13px] text-foreground">
                         {schedule.name}
                       </span>
-                      {schedule.running ? (
+                      {schedule.awaiting_approval ? (
+                        <span className="shrink-0 text-xs text-accent-amber">Needs approval</span>
+                      ) : schedule.running ? (
                         <span className="shrink-0 text-xs text-accent-green">Running</span>
                       ) : schedule.status === "active" && schedule.next_run_at !== null ? (
                         <time
@@ -222,9 +229,18 @@ export const ViberSchedules = ({
                     <p className="m-0 text-xs text-ink-muted">
                       {ownerNames && `${ownerNames.get(schedule.profile_id)} · `}
                       {scheduleCadenceLabel(schedule)}
+                      {schedule.task.kind === "instruction" &&
+                        schedule.task.access === "workspace-write" &&
+                        " · Can edit"}
                     </p>
 
-                    {schedule.error && (
+                    {schedule.awaiting_approval && (
+                      <p className="mb-0 mt-1 text-xs leading-relaxed text-ink-secondary">
+                        Waiting for your answer to a permission request in chat.
+                      </p>
+                    )}
+
+                    {!schedule.awaiting_approval && schedule.error && (
                       <p className="mb-0 mt-1 text-xs leading-relaxed text-ink-secondary">
                         {schedule.error.replaceAll("**", "")}
                       </p>

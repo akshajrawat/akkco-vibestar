@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { providerIds, StageConfigSchema } from "../domain";
+import { PermissionModeSchema } from "./permissions/contracts";
 
 export const WorkspaceAccessSchema = z.enum(["read-only", "workspace-write"]);
 
@@ -8,6 +9,7 @@ export const WorkspaceAccessSchema = z.enum(["read-only", "workspace-write"]);
 export const AgentExecutionSchema = StageConfigSchema.extend({
   provider: z.enum(providerIds),
   access: WorkspaceAccessSchema,
+  permission_mode: PermissionModeSchema.optional(),
   output: z.enum([
     "conversation",
     "summary",

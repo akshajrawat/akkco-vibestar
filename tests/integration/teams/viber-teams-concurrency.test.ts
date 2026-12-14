@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { Rpc } from "../../../apps/core/rpc";
 import { testProfileIds } from "../../helpers/viber-fixtures";
 import { createFixtureEngine } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
 import { TeamTestProvider } from "../../helpers/team-provider";
 import {
   mention,
@@ -214,7 +215,7 @@ it("starts the next turn after a stopped team turn without asking for confirmati
     responses(detail).some((message) => message.activity === "typing"),
   );
 
-  const stopped = responses(running)[0];
+  const stopped = defined(responses(running)[0], "stopped team response");
   await rpc.call("viber.team.cancel", { team_id: team.id, message_id: stopped.id });
 
   engine.db.run(

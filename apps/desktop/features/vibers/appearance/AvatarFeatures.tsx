@@ -7,8 +7,8 @@ type Mouth = NonNullable<ViberAppearance["mouth"]>;
 type Brows = NonNullable<ViberAppearance["brows"]>;
 
 export const avatarInk = ({ body, features }: AvatarColors) => {
-  const [red, green, blue] = [1, 3, 5].map((index) => parseInt(body.slice(index, index + 2), 16));
-  const dark = red * 0.299 + green * 0.587 + blue * 0.114 < 70;
+  const channel = (index: number) => parseInt(body.slice(index, index + 2), 16);
+  const dark = channel(1) * 0.299 + channel(3) * 0.587 + channel(5) * 0.114 < 70;
   return features ?? (dark ? "#f1efff" : "#12121f");
 };
 

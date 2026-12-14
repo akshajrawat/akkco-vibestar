@@ -68,7 +68,7 @@ export const teamAssignments = (
   let fence = "";
 
   for (const line of content.split("\n")) {
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1][0];
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1]?.[0];
     if (marker && (!fence || fence === marker)) {
       fence = fence ? "" : marker;
     } else if (!fence) {

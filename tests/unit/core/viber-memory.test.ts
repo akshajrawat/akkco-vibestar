@@ -17,6 +17,7 @@ import {
 } from "../../../apps/core/vibers/memory/cycle";
 import { selectMemoryModel } from "../../../apps/core/vibers/memory/model";
 import { hasNewMessages, transcriptBatch } from "../../../apps/core/vibers/memory/transcript";
+import { defined } from "../../helpers/defined";
 import { createTestProfiles, testProfileIds } from "../../helpers/viber-fixtures";
 
 const hour = 3_600_000;
@@ -101,7 +102,10 @@ const message = (
 
   return {
     id,
-    rowid: db.all<{ rowid: number }>("SELECT rowid FROM viber_messages WHERE id=?", id)[0].rowid,
+    rowid: defined(
+      db.all<{ rowid: number }>("SELECT rowid FROM viber_messages WHERE id=?", id)[0],
+      "inserted message rowid",
+    ).rowid,
   };
 };
 
@@ -243,9 +247,11 @@ it("updates only used Vibers automatically and consolidates every saved document
   cycle.sync();
   await settled(cycle);
   expect(calls).toHaveLength(2);
-  expect(calls[0].instructions).not.toContain(consolidationInstructions);
+  const firstCall = defined(calls[0], "first call");
+  const secondCall = defined(calls[1], "second call");
+  expect(firstCall.instructions).not.toContain(consolidationInstructions);
 
-  expect(calls[0].prompt.conversations).toEqual([
+  expect(firstCall.prompt.conversations).toEqual([
     expect.objectContaining({
       role: "user",
       repository: "acme/api",
@@ -255,9 +261,9 @@ it("updates only used Vibers automatically and consolidates every saved document
   ]);
 
   // The reviewer has no messages; only a manual sync revisits its saved document.
-  expect(calls[1].instructions).toContain(consolidationInstructions);
+  expect(secondCall.instructions).toContain(consolidationInstructions);
 
-  expect(calls[1].prompt).toEqual({
+  expect(secondCall.prompt).toEqual({
     current_document: "- Reviewer prefers short reviews",
     conversations: [],
   });
@@ -299,9 +305,15 @@ it("splits a long backlog into bounded batches and truncates oversized messages"
   cycle.sync();
   await settled(cycle);
   expect(prompts.map(({ conversations }) => conversations.length)).toEqual([7, 3]);
-  expect(prompts[0].conversations[0].text).toMatch(/^0x+ \[message truncated\]$/);
-  expect(prompts[0].conversations[0].text).toHaveLength(8_000 + " [message truncated]".length);
-  expect(prompts[1].current_document).toBe("- Batch 1");
+
+  const firstBatchMessage = defined(
+    defined(prompts[0], "first batch").conversations[0],
+    "first batch message",
+  );
+
+  expect(firstBatchMessage.text).toMatch(/^0x+ \[message truncated\]$/);
+  expect(firstBatchMessage.text).toHaveLength(8_000 + " [message truncated]".length);
+  expect(defined(prompts[1], "second batch").current_document).toBe("- Batch 1");
 
   expect(cycle.documents.get(builder)).toMatchObject({
     content: "- Batch 2",
@@ -626,7 +638,10 @@ it("offers only providers with isolated turns and picks the cheapest connected m
     claude: catalog("claude", ["claude-haiku-5", "claude-opus-5"]),
   };
 
-  const detect = vi.fn(async (provider: string) => detections[provider]);
+  const detect = vi.fn(async (provider: string) =>
+    defined(detections[provider], `detection for ${provider}`),
+  );
+
   const signal = new AbortController().signal;
   const settings = { ...defaultSettings };
 

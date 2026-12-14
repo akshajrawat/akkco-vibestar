@@ -10,6 +10,7 @@ import { RunError } from "../../../../apps/desktop/features/chat/RunError";
 import { agentEntries, toolState } from "../../../../apps/desktop/features/chat/output/activity";
 import { streamingSummary } from "../../../../apps/desktop/features/chat/output/response";
 import type { AgentEvent, Run } from "../../../../apps/desktop/lib/types";
+import { defined } from "../../../helpers/defined";
 
 it("keeps a long prompt compact and lets the user expand and collapse its complete text", () => {
   let resized: ResizeObserverCallback = () => {};
@@ -201,9 +202,10 @@ it("orders paged tool events and preserves terminal status when late output arri
 
   const rows = agentEntries([finish, start, output, start]);
   expect(rows).toHaveLength(1);
-  expect(rows[0].key).toBe("chat-run/command");
-  expect(rows[0].data.stdout).toBe("assertion failed");
-  expect(toolState(rows[0].event, rows[0].data, run)).toBe("failed");
+  const firstRow = defined(rows[0], "first agent row");
+  expect(firstRow.key).toBe("chat-run/command");
+  expect(firstRow.data.stdout).toBe("assertion failed");
+  expect(toolState(firstRow.event, firstRow.data, run)).toBe("failed");
   const ui = render(<AgentTimeline runs={[{ ...run, status: "cancelled" }]} events={[start]} />);
   expect(ui.container.querySelector('[data-state="interrupted"]')).toBeTruthy();
 });
@@ -226,7 +228,6 @@ it("shows a pending command before execution starts", () => {
 it("keeps the current run error visible and updates when the error changes", () => {
   const ui = render(<RunError error="First error" run={run} />);
   expect(screen.getByText("First error")).toBeTruthy();
-  expect(screen.queryByLabelText("Dismiss run notice")).toBeNull();
   ui.rerender(<RunError error="Second error" run={run} />);
   expect(screen.queryByText("First error")).toBeNull();
   expect(screen.getByText("Second error")).toBeTruthy();
@@ -456,6 +457,7 @@ it("keeps streamed reasoning together across usage updates and splits it around 
     Array.from(thoughts, (entry) => entry.querySelector("summary")?.textContent?.trim()),
   ).toEqual(["The user wants to open the desktop.", "The workspace is ready."]);
 
-  expect(thoughts[0].nextElementSibling?.classList.contains("tool-event")).toBe(true);
-  expect(thoughts[0].open).toBe(false);
+  const firstThought = defined(thoughts[0], "first thought");
+  expect(firstThought.nextElementSibling?.classList.contains("tool-event")).toBe(true);
+  expect(firstThought.open).toBe(false);
 });

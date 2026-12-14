@@ -1,5 +1,10 @@
 import type { Settings } from "../../lib/types";
 import { memoryProviderIds } from "../../../core/domain";
+import {
+  permissionModeLabels,
+  permissionModes,
+  type PermissionMode,
+} from "../../../core/execution/permissions/contracts";
 import { Select } from "../../components/ui/Select";
 import { ViberModelPicker } from "../vibers/ViberModelPicker";
 import { useProviders } from "../../hooks/useWorkspace";
@@ -114,6 +119,24 @@ export const GeneralSettings = ({
                 { value: "always-ask", label: "Always ask" },
                 { value: "full-permission", label: "Full permission" },
               ]}
+            />
+          </label>
+          <label className="settings-row">
+            <span>
+              Default permissions
+              <small>Choose the default permission level for new Viber chats and teams.</small>
+            </span>
+            <Select
+              label="Default permissions"
+              value={value.default_permission_mode}
+              onChange={(mode) =>
+                setValue({ ...value, default_permission_mode: mode as PermissionMode })
+              }
+              options={permissionModes.map((mode) => ({
+                value: mode,
+                label: permissionModeLabels[mode].label,
+                description: permissionModeLabels[mode].description,
+              }))}
             />
           </label>
           <div className="settings-row grid-cols-[minmax(0,1fr)_auto]!">

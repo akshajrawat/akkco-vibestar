@@ -4,7 +4,12 @@ import { z } from "zod";
 import { ClaudeProvider } from "../../../apps/core/execution/providers/claude/claude";
 import { tmpdir } from "node:os";
 
-import { execute, cleanEnvironment, redact } from "../../../apps/core/execution/runtime/process";
+import {
+  execute,
+  cleanEnvironment,
+  desktopEnvironment,
+  redact,
+} from "../../../apps/core/execution/runtime/process";
 
 const filesystem = vi.hoisted(() => ({ afterRealpath: vi.fn() }));
 
@@ -40,6 +45,50 @@ it("filters credential override environment variables", () => {
   delete process.env.OPENAI_API_KEY;
   delete process.env.CODEX_API_KEY;
   expect(redact("Authorization: Bearer secret\napi_key=abc cookie: xyz")).not.toContain("secret");
+});
+
+it("keeps host session sockets out of provider environments", async () => {
+  const sockets = {
+    SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+    XDG_RUNTIME_DIR: "/run/user/1000",
+    DISPLAY: ":0",
+    WAYLAND_DISPLAY: "wayland-0",
+  };
+
+  for (const [key, value] of Object.entries(sockets)) {
+    vi.stubEnv(key, value);
+  }
+
+  try {
+    for (const key of Object.keys(sockets)) {
+      expect(cleanEnvironment()).not.toHaveProperty(key);
+    }
+
+    const output = await execute({
+      program: "sh",
+      args: ["-c", 'printf "%s" "${SSH_AUTH_SOCK-}${DBUS_SESSION_BUS_ADDRESS-}${DISPLAY-}"'],
+      cwd: process.cwd(),
+    });
+
+    expect(output.stdout).toBe("");
+
+    vi.stubEnv("ANTHROPIC_API_KEY", "secret-key");
+    vi.stubEnv("OPENAI_API_KEY", "secret-key");
+
+    expect(desktopEnvironment()).toMatchObject({
+      DISPLAY: ":0",
+      WAYLAND_DISPLAY: "wayland-0",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+    });
+
+    expect(desktopEnvironment()).not.toHaveProperty("SSH_AUTH_SOCK");
+    expect(desktopEnvironment()).not.toHaveProperty("ANTHROPIC_API_KEY");
+    expect(desktopEnvironment()).not.toHaveProperty("OPENAI_API_KEY");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("streams stdout and stderr independently with exit status", async () => {

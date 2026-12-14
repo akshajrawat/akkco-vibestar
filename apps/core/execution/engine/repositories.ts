@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 
 import type { z } from "zod";
 
-import { AdeError, now, remoteIdentity, type Repository } from "../../domain";
+import { AdeError, httpsGitRemote, now, remoteIdentity, type Repository } from "../../domain";
 import {
   ConnectLocalInput,
   type LocalRepositoryInput,
@@ -13,24 +13,107 @@ import {
 import { gitChecked } from "../../workspace/git/command";
 import { exists, inside, managedPath } from "../../workspace/paths";
 import type { Engine } from "../engine";
+import type { EngineScheduling } from "./scheduling";
 
 /** Owns repository connection and clone operations under the engine maintenance lease. */
 export class RepositoryOperations {
   constructor(
     private readonly host: Pick<
       Engine,
-      | "assertAvailable"
-      | "db"
-      | "root"
-      | "repositoryIndex"
-      | "changed"
-      | "git"
-      | "isActive"
-      | "cleanupBlockers"
+      "assertAvailable" | "db" | "root" | "repositoryIndex" | "changed" | "git" | "isActive"
     >,
-    private readonly operation: <T>(operation: () => Promise<T>, label?: string) => Promise<T>,
+    private readonly operation: EngineScheduling["repositoryOperation"],
     private readonly signal: AbortSignal,
   ) {}
+
+  cloneHttps = (value: string) =>
+    this.operation(async () => {
+      const url = httpsGitRemote(value);
+      const id = randomUUID();
+      const path = await managedPath(this.host.root, join("repos", id));
+      try {
+        await this.host.git.clone(url.href, path, this.signal, undefined, true);
+        const branch = await gitChecked(["symbolic-ref", "--short", "HEAD"], path);
+
+        const repository: Repository = {
+          id,
+          owner: url.hostname,
+          name: url.pathname
+            .split("/")
+            .filter(Boolean)
+            .at(-1)!
+            .replace(/\.git$/, ""),
+          upstream_url: url.href,
+          origin_url: null,
+          base_branch: branch,
+          path,
+          last_fetched: now(),
+          created_at: now(),
+          connected: true,
+          source: "managed",
+          clone_status: "ready",
+          selection: "explicit",
+          remote_kind: "https",
+        };
+
+        this.host.db.saveRepository(repository);
+        this.host.changed();
+        return repository;
+      } catch (error) {
+        await rm(await managedPath(this.host.root, path), { recursive: true, force: true });
+        throw error;
+      }
+    }, "Cloning a Git repository");
+
+  createProject = (name: string) =>
+    this.operation(async () => {
+      this.host.assertAvailable();
+      const id = randomUUID();
+      const path = await managedPath(this.host.root, join("repos", id));
+      await mkdir(path, { mode: 0o700 });
+      try {
+        await gitChecked(["init", "--initial-branch=main"], path);
+
+        await gitChecked(
+          [
+            "-c",
+            "user.name=Vibestar",
+            "-c",
+            "user.email=vibestar@localhost",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Initialize project",
+          ],
+          path,
+        );
+
+        const repo: Repository = {
+          id,
+          name,
+          owner: "",
+          path,
+          source: "managed",
+          selection: "explicit",
+          connected: true,
+          clone_status: "ready",
+          local_project: true,
+          upstream_url: "",
+          origin_url: null,
+          base_branch: "main",
+          last_fetched: null,
+          created_at: now(),
+        };
+
+        this.host.db.saveRepository(repo);
+        this.host.changed();
+        return repo;
+      } catch (error) {
+        await managedPath(this.host.root, path);
+        await rm(path, { recursive: true, force: true });
+        throw error;
+      }
+    }, "Initializing a repository");
 
   register = (...args: Parameters<RepositoryOperations["registerData"]>) =>
     this.operation(() => this.registerData(...args));
@@ -121,6 +204,10 @@ export class RepositoryOperations {
     this.operation(() =>
       this.host.git.withLock(r.id, async () => {
         if (r.source === "imported") {
+          if (!r.upstream_url) {
+            return;
+          }
+
           const candidate = await this.host.repositoryIndex.inspect(r.path);
           if (!candidate.identities.includes(`${r.owner}/${r.name}`.toLowerCase())) {
             throw new AdeError(
@@ -258,7 +345,7 @@ export class RepositoryOperations {
     }, "Local repository verification is running");
 
   connectLocalRepository = (input: z.infer<typeof ConnectLocalInput>) =>
-    this.operation(async () => {
+    this.operation(async (otherBlockers) => {
       const p = ConnectLocalInput.parse(input);
       const verification = this.localVerifications.get(p.verification_id);
       if (!verification || verification.expires < Date.now()) {
@@ -285,14 +372,14 @@ export class RepositoryOperations {
         ? current.remotes.find((r) => r.name === p.origin_remote && r.identity)
         : null;
 
-      if (!upstream || (p.origin_remote && !origin)) {
+      if ((p.upstream_remote && !upstream) || (p.origin_remote && (!upstream || !origin))) {
         throw new AdeError(
           "invalid_input",
           "Choose verified GitHub remotes for upstream and origin.",
         );
       }
 
-      if (origin?.name === upstream.name) {
+      if (origin && origin.name === upstream?.name) {
         throw new AdeError(
           "invalid_input",
           "Upstream and fork must use different remotes. Choose None if there is no fork.",
@@ -304,7 +391,9 @@ export class RepositoryOperations {
         throw new AdeError("invalid_input", "Choose a base branch found in this repository.");
       }
 
-      const { owner, name } = remoteIdentity(upstream.url);
+      const { owner, name } = upstream
+        ? remoteIdentity(upstream.url)
+        : { owner: "", name: basename(current.path) };
 
       const existing = this.host.db
         .repositories()
@@ -314,9 +403,15 @@ export class RepositoryOperations {
             `${r.owner}/${r.name}`.toLowerCase() === `${owner}/${name}`.toLowerCase(),
         );
 
-      const blockers = this.host.cleanupBlockers();
+      const blockers = otherBlockers();
       if (blockers.length) {
-        throw new AdeError("busy", "Wait for active operations before reconnecting.");
+        throw new AdeError(
+          "busy",
+          "Wait for active operations before connecting this repository.",
+          {
+            blockers,
+          },
+        );
       }
 
       const repo: Repository = {
@@ -324,9 +419,9 @@ export class RepositoryOperations {
         owner,
         name,
         path: current.path,
-        upstream_url: upstream.url,
+        upstream_url: upstream?.url || "",
         origin_url: origin?.url || null,
-        upstream_remote: upstream.name,
+        upstream_remote: upstream?.name,
         origin_remote: origin?.name || null,
         base_branch: p.base_branch,
         source: "imported",
@@ -346,10 +441,10 @@ export class RepositoryOperations {
     }, "Local repository connection is running");
 
   disconnectRepository = (id: string) =>
-    this.operation(async () => {
+    this.operation(async (otherBlockers) => {
       const repo = this.host.db.repository(id);
 
-      const blockers = this.host.cleanupBlockers();
+      const blockers = otherBlockers();
       if (blockers.length) {
         throw new AdeError("busy", "Stop active operations before disconnecting this repository.", {
           blockers,
@@ -390,6 +485,10 @@ export class RepositoryOperations {
 
   private fetchRepositoryData = async (id: string) => {
     const r = this.host.db.repository(id);
+    if (!r.upstream_url) {
+      throw new AdeError("invalid_input", "This project does not have an upstream to fetch.");
+    }
+
     await this.prepareClone(r);
 
     await this.host.git.withLock(id, async () => {

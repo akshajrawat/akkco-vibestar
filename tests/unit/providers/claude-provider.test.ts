@@ -24,6 +24,7 @@ import {
 import {
   claudeEvents,
   claudeArguments,
+  claudePermissionMode,
   claudeToolAllowed,
   findClaudeTranscript,
   runClaudeWorker,
@@ -31,6 +32,7 @@ import {
 import { AuthSessions } from "../../../apps/core/execution/terminals/auth";
 import { callSystem } from "../../../apps/core/rpc/system";
 import type { RpcServices } from "../../../apps/core/rpc/services";
+import { defined } from "../../helpers/defined";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -58,36 +60,107 @@ it("runs the CLI with the workspace tool allowlist and an explicit permission ho
     expect(claudeArguments(dir, { ...turn, model: "" }, turn.resume!)).not.toContain("--model=");
     expect(args).toContain("--restricted");
     expect(args[args.indexOf("--resume") + 1]).toBe("/saved/session.jsonl");
-    expect(args[args.indexOf("--tools") + 1]).toBe("Read,Glob,Grep");
-    const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
+    expect(args[args.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,Bash");
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("default");
+    expect(args).not.toContain("--permission-prompt-tool");
+    const settings = JSON.parse(defined(args[args.indexOf("--settings") + 1], "--settings value"));
     expect(settings.permissions.allow).toEqual(["Read", "Glob", "Grep", "mcp__vibestar__check"]);
     expect(settings.hooks.PreToolUse[0].hooks[0].command).toContain("--claude-tool-policy");
     expect(settings.hooks.PreToolUse[0].hooks[0].onFailure).toBe("block");
+    expect(settings.hooks.PreToolUse[0].hooks[0].timeout).toBe(1800);
 
-    const check = (tool_name: string, tool_input: Record<string, unknown>, tools = ["Read"]) =>
-      claudeToolAllowed(
-        { hook_event_name: "PreToolUse", tool_name, tool_input },
-        dir,
-        [dir],
-        tools,
-        ["mcp__vibestar__check"],
-      );
+    const prompted = claudeArguments(
+      dir,
+      { ...turn, permissionMode: "full", nativeToolNames: ["check", "permission_prompt"] },
+      turn.resume!,
+    );
+
+    expect(prompted[prompted.indexOf("--permission-mode") + 1]).toBe("bypassPermissions");
+
+    expect(prompted[prompted.indexOf("--permission-prompt-tool") + 1]).toBe(
+      "mcp__vibestar__permission_prompt",
+    );
+
+    for (const [mode, expected] of [
+      ["supervised", "default"],
+      ["edits", "acceptEdits"],
+      ["auto", "auto"],
+      ["full", "bypassPermissions"],
+    ] as const) {
+      expect(claudePermissionMode(mode, false, true)).toBe(expected);
+      expect(claudePermissionMode(mode, true, true)).toBe("dontAsk");
+      // Without the broker's prompt tool Claude never approves edits or commands on its own.
+      expect(claudePermissionMode(mode)).toBe("default");
+    }
+
+    const edits = claudeArguments(
+      dir,
+      { ...turn, permissionMode: "edits", nativeToolNames: ["check", "permission_prompt"] },
+      turn.resume!,
+    );
+
+    expect(edits[edits.indexOf("--permission-mode") + 1]).toBe("acceptEdits");
+
+    const check = async (
+      tool_name: string,
+      tool_input: Record<string, unknown>,
+      tools = ["Read", "Bash"],
+    ) =>
+      (
+        await claudeToolAllowed(
+          { hook_event_name: "PreToolUse", tool_name, tool_input },
+          dir,
+          [dir],
+          tools,
+          ["mcp__vibestar__check"],
+        )
+      ).decision;
 
     await writeFile(join(dir, "inside.txt"), "example");
     await symlink("/etc/passwd", join(dir, "outside.txt"));
     await symlink("/tmp/vibestar-claude-unmounted/location", join(dir, "dangling.txt"));
-    await expect(check("Read", { file_path: "inside.txt" })).resolves.toBe(true);
-    await expect(check("Read", { file_path: "outside.txt" })).resolves.toBe(false);
-    await expect(check("Write", { file_path: "inside.txt" })).resolves.toBe(false);
-    await expect(check("Bash", { command: "true" })).resolves.toBe(false);
-    await expect(check("mcp__vibestar__other", {})).resolves.toBe(false);
-    await expect(check("mcp__vibestar__check", {})).resolves.toBe(true);
-    await expect(check("Write", { file_path: "dangling.txt" }, ["Write"])).resolves.toBe(false);
-    await expect(check("Write", { file_path: "new/nested.txt" }, ["Write"])).resolves.toBe(true);
+    await expect(check("Read", { file_path: "inside.txt" })).resolves.toBe("allow");
+    await expect(check("Read", { file_path: "outside.txt" })).resolves.toBe("ask");
+    await expect(check("Read", { file_path: "~/.ssh/id_ed25519" })).resolves.toBe("ask");
+    await expect(check("Write", { file_path: "inside.txt" })).resolves.toBe("block");
+    await expect(check("Bash", { command: "npm test" })).resolves.toBe("allow");
+    await expect(check("Bash", { command: "sudo rm -rf /" })).resolves.toBe("ask");
+    await expect(check("mcp__vibestar__other", {})).resolves.toBe("block");
+    await expect(check("mcp__vibestar__check", {})).resolves.toBe("allow");
+    await expect(check("Write", { file_path: "dangling.txt" }, ["Write"])).resolves.toBe("ask");
+    await expect(check("Write", { file_path: "new/nested.txt" }, ["Write"])).resolves.toBe("allow");
 
     const background = claudeArguments(dir, { ...turn, background: true }, turn.resume!);
     expect(background[background.indexOf("--tools") + 1]).toBe("");
     expect(background).toContain("--no-session-persistence");
+    expect(background[background.indexOf("--permission-mode") + 1]).toBe("dontAsk");
+
+    // A writable background turn keeps its tools and asks through the Vibestar prompt tool.
+    const writable = claudeArguments(
+      dir,
+      {
+        ...turn,
+        background: true,
+        access: "workspace-write",
+        permissionMode: "edits",
+        nativeTools: { command: "node", args: [] },
+        nativeToolNames: ["permission_prompt"],
+      },
+      turn.resume!,
+    );
+
+    expect(writable[writable.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,Bash,Edit,Write");
+    expect(writable[writable.indexOf("--permission-mode") + 1]).toBe("acceptEdits");
+    expect(writable).toContain("--no-session-persistence");
+
+    // Without the prompt tool nobody can answer, so it fails closed.
+    const unanswerable = claudeArguments(
+      dir,
+      { ...turn, background: true, access: "workspace-write", permissionMode: "full" },
+      turn.resume!,
+    );
+
+    expect(unanswerable[unanswerable.indexOf("--permission-mode") + 1]).toBe("dontAsk");
   } finally {
     await rm(dir, { force: true, recursive: true });
   }
@@ -227,7 +300,11 @@ it("forwards reconnect guidance for a CLI authentication failure on stdout", asy
     process.exitCode = 1;`,
     async (running, emit) => {
       await expect(running).rejects.toThrow();
-      const [failure] = emit.mock.calls.filter(([frame]) => frame.type === "failure")[0];
+
+      const [failure] = defined(
+        emit.mock.calls.filter(([frame]) => frame.type === "failure")[0],
+        "failure call",
+      );
 
       expect(new ClaudeProvider().normalize(failure)).toEqual([
         { kind: "run.failed", data: { message: claudeApiKeyInstructions } },
@@ -408,8 +485,8 @@ it("normalizes CLI streaming messages and counts only the current turn's tokens"
     "run.completed",
   ]);
 
-  expect(provider.conversationId(frames[0])).toBeNull();
-  expect(provider.conversationId(frames[1])).toBe(session_id);
+  expect(provider.conversationId(defined(frames[0], "first frame"))).toBeNull();
+  expect(provider.conversationId(defined(frames[1], "second frame"))).toBe(session_id);
   expect(provider.result(frames.at(-1)!, true)).toEqual({ summary: "Hello" });
 
   expect(frames.at(-1)?.usage).toEqual({
@@ -502,7 +579,7 @@ it("handles explicit Claude API key vs subscription discovery and native CLI sta
       `#!/bin/sh
 case "$1" in
   --version)
-    [ "$PWD" = /tmp ] && [ ! -e "$HOME/.claude" ] && printf '2.1.334 (Claude fixture)\\n'
+    printf '2.1.334 (Claude fixture)\\n'
     ;;
   auth)
     if [ "$2 $3" = "status --json" ]; then
@@ -719,7 +796,7 @@ esac
     const sent = vi.fn();
     subInvocation.inputProtocol?.start(sent);
     expect(sent).toHaveBeenCalledWith(expect.objectContaining({ authMode: "subscription" }));
-    expect(sent.mock.calls[0][0]).not.toHaveProperty("apiKey");
+    expect(defined(sent.mock.calls[0], "sent call")[0]).not.toHaveProperty("apiKey");
 
     await claudeSubscriptionLogout(home);
 
@@ -735,31 +812,22 @@ esac
       },
     });
 
-    await writeFile(
-      join(bin, "bwrap"),
-      `#!/bin/sh
-case " $* " in
-  *" auth status --json "*) printf 'bwrap: synthetic auth mount failure\\n' >&2; exit 1 ;;
-  *) printf '2.1.334 (Claude fixture)\\n' ;;
-esac
-`,
-      { mode: 0o700 },
-    );
+    await writeFile(statusFile, "not json");
 
     expect(await provider.detect(home)).toMatchObject({
       installed: true,
       connected: false,
-      error: "The Claude Code sign-in check sandbox could not start.",
+      error: "Claude Code could not report its sign-in status.",
       claudeAuth: {
         mode: "subscription",
         subscription: {
           loggedIn: false,
-          error: "The Claude Code sign-in check sandbox could not start.",
+          error: "Claude Code could not report its sign-in status.",
         },
       },
     });
 
-    await rm(join(bin, "bwrap"));
+    await rm(statusFile);
 
     // Corrupt auth mode file fails closed.
     await writeFile(claudeAuthPath(home), '{"mode":"unexpected"}', { mode: 0o600 });
@@ -785,14 +853,14 @@ esac
     });
 
     await writeFile(
-      join(bin, "bwrap"),
-      '#!/bin/sh\nprintf "bwrap: synthetic private diagnostic\\n" >&2\nexit 1\n',
+      join(bin, "claude"),
+      '#!/bin/sh\nprintf "synthetic private diagnostic\\n" >&2\nexit 1\n',
       { mode: 0o700 },
     );
 
     const failed = await provider.detect(home);
     expect(failed).toMatchObject({ installed: false, connected: false });
-    expect(failed.error).toContain("discovery sandbox could not start");
+    expect(failed.error).toBe("Claude Code could not report its version.");
     expect(failed.error).not.toMatch(/sign-in|synthetic private diagnostic/i);
   } finally {
     vi.unstubAllGlobals();
@@ -996,7 +1064,7 @@ it.each(["unaccepted", "missing", "lost", "usable"] as const)(
 
         expect(evidence).toHaveLength(state === "usable" ? 1 : 0);
         if (state === "usable") {
-          expect(evidence[0][0].session_id).toBe(
+          expect(defined(evidence[0], "usable stopped session")[0].session_id).toBe(
             emit.mock.calls.find(([frame]) => frame.type === "session")?.[0].session_id,
           );
         }
@@ -1170,4 +1238,32 @@ it("reports the last top-level model call's context occupancy against the model'
   expect(frames.flatMap((frame) => provider.contextTelemetry(frame) ?? [])).toEqual([
     { kind: "reset", threadId: session_id },
   ]);
+});
+
+it("asks the broker for outside edits and credential writes in claudeToolAllowed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-claude-edit-policy-"));
+  try {
+    const check = (tool_name: string, tool_input: Record<string, unknown>) =>
+      claudeToolAllowed(
+        { hook_event_name: "PreToolUse", tool_name, tool_input },
+        dir,
+        [dir],
+        ["Read", "Edit", "Write", "Bash"],
+        [],
+      );
+
+    await expect(check("Edit", { file_path: "../outside.txt" })).resolves.toMatchObject({
+      decision: "ask",
+    });
+
+    await expect(check("Write", { file_path: "~/.ssh/authorized_keys" })).resolves.toMatchObject({
+      decision: "ask",
+    });
+
+    await expect(check("Edit", { file_path: "src/inside.ts" })).resolves.toMatchObject({
+      decision: "allow",
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { Database } from "../../../apps/core/storage/database";
 import { searchHistory } from "../../../apps/core/vibers/continuity/history-search";
+import { defined } from "../../helpers/defined";
 import { createTestProfiles, testProfileIds } from "../../helpers/viber-fixtures";
 
 let db: Database;
@@ -91,7 +92,10 @@ const insertMessage = (
     timelineKind,
   );
 
-  return db.all<{ rowid: number }>("SELECT rowid FROM viber_messages WHERE id=?", id)[0].rowid;
+  return defined(
+    db.all<{ rowid: number }>("SELECT rowid FROM viber_messages WHERE id=?", id)[0],
+    "inserted message rowid",
+  ).rowid;
 };
 
 it("isolates FTS5 history by profile, repository, session clear, and rowid frontier", () => {

@@ -8,7 +8,10 @@ import {
 } from "react";
 import { ArrowUp, AtSign, LoaderCircle, Paperclip, Play, Square, X } from "lucide-react";
 
-import { useTaskView, updateTaskView } from "./drafts";
+import type { ChangeSet } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { externalDraft, MarkdownEditor } from "./MarkdownEditor";
+import { getTaskView, useTaskView, updateTaskView } from "./drafts";
 import { containDialogFocus } from "../../lib/keyboard";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import { errorMessage, rpc } from "../../lib/api";
@@ -67,99 +70,28 @@ export const composerContent = (view: ReturnType<typeof useTaskView>) =>
     .filter(Boolean)
     .join("\n\n");
 
-interface EditRange {
-  start: number;
-  end: number;
-  inputType?: string;
-}
+const adjustMentions = (mentions: ComposerMentionRange[], changes: ChangeSet) => {
+  const ranges: { from: number; to: number }[] = [];
+  changes.iterChangedRanges((from, to) => ranges.push({ from, to }));
 
-const adjustMentions = (
-  mentions: ComposerMentionRange[],
-  previous: string,
-  next: string,
-  captured?: EditRange,
-  caret?: number,
-): ComposerMentionRange[] => {
-  if (previous === next) {
-    return mentions;
-  }
-
-  const deleteForward = captured?.inputType === "deleteContentForward";
-  let range = captured;
-
-  if (range && range.start === range.end && next.length < previous.length) {
-    range = undefined;
-  }
-
-  if (!range && caret !== undefined && next.length < previous.length) {
-    const removed = previous.length - next.length;
-    const after = { start: caret, end: caret + removed };
-    const before = { start: caret - removed, end: caret };
-    const candidates = deleteForward ? [after, before] : [before, after];
-
-    range = candidates.find(
-      ({ start, end }) =>
-        start >= 0 &&
-        end <= previous.length &&
-        previous.slice(0, start) + previous.slice(end) === next,
-    );
-  }
-
-  if (range) {
-    const start = Math.max(0, Math.min(range.start, previous.length));
-    const end = Math.max(start, Math.min(range.end, previous.length));
-    const delta = next.length - previous.length;
-
-    return mentions.flatMap((mention) => {
-      if (mention.end <= start) {
-        return [mention];
-      }
-
-      if (mention.start >= end) {
-        return [{ ...mention, start: mention.start + delta, end: mention.end + delta }];
-      }
-
-      return [];
-    });
-  }
-
-  let start = 0;
-  const shared = Math.min(previous.length, next.length);
-  while (start < shared && previous[start] === next[start]) {
-    start++;
-  }
-
-  let previousEnd = previous.length;
-  let nextEnd = next.length;
-  while (
-    previousEnd > start &&
-    nextEnd > start &&
-    previous[previousEnd - 1] === next[nextEnd - 1]
-  ) {
-    previousEnd--;
-    nextEnd--;
-  }
-
-  const delta = nextEnd - start - (previousEnd - start);
-
-  return mentions.flatMap((mention) => {
-    if (mention.end <= start) {
-      return [mention];
-    }
-
-    if (mention.start >= previousEnd) {
-      return [{ ...mention, start: mention.start + delta, end: mention.end + delta }];
-    }
-
-    return [];
-  });
+  return mentions.flatMap((mention) =>
+    ranges.some(({ from, to }) => from < mention.end && to > mention.start)
+      ? []
+      : [
+          {
+            ...mention,
+            start: changes.mapPos(mention.start, 1),
+            end: changes.mapPos(mention.end, -1),
+          },
+        ],
+  );
 };
 
 const mentionContext = (value: string, caret: number) => {
   const before = value.slice(0, caret);
   const start = before.lastIndexOf("@");
 
-  if (start < 0 || (start > 0 && !/\s/.test(before[start - 1]))) {
+  if (start < 0 || (start > 0 && !/\s/.test(before.charAt(start - 1)))) {
     return undefined;
   }
 
@@ -264,6 +196,7 @@ export const Composer = ({
   stop,
   stopping = false,
   model,
+  permissions,
   context,
   busy,
   disabled,
@@ -285,6 +218,7 @@ export const Composer = ({
   stop?: () => void;
   stopping?: boolean;
   model?: ReactNode;
+  permissions?: ReactNode;
   context: ContextOption[];
   mentions?: ComposerMentionOption[];
   skillScope?: SkillScope;
@@ -298,8 +232,8 @@ export const Composer = ({
   compact?: boolean;
 }) => {
   const view = useTaskView(id);
-  const textarea = useRef<HTMLTextAreaElement>(null);
-  const editRange = useRef<EditRange | undefined>(undefined);
+  const editor = useRef<EditorView>(null);
+  const form = useRef<HTMLFormElement>(null);
   const [open, setOpen] = useState(false);
   const [option, setOption] = useState<ContextOption>();
   const [input, setInput] = useState("");
@@ -408,82 +342,70 @@ export const Composer = ({
       return;
     }
 
-    let caret: number;
+    const field = editor.current;
+    if (!field) {
+      return;
+    }
+
+    const current = getTaskView(id);
+    const doc = field.state.doc.toString();
+
+    field.focus();
+
     if (suggestion.kind === "skill") {
       const { start, caret: cursor } = suggestion;
-      const suffix = /^[a-z0-9_:-]*/i.exec(view.draft.slice(cursor))?.[0] ?? "";
+      const suffix = /^[a-z0-9_:-]*/i.exec(doc.slice(cursor))?.[0] ?? "";
       const end = cursor + suffix.length;
-      const after = view.draft.slice(end);
-      const next = view.draft.slice(0, start) + after;
+      const changes = field.state.changes({ from: start, to: end, insert: "" });
 
-      updateTaskView(id, {
-        draft: next,
-        draftMentions: adjustMentions(view.draftMentions, view.draft, next, { start, end }),
-        draftSkills: [...view.draftSkills, selected.id],
+      field.dispatch({
+        changes,
+        selection: { anchor: start },
+        annotations: externalDraft.of(true),
       });
 
-      caret = start;
+      updateTaskView(id, {
+        draft: doc.slice(0, start) + doc.slice(end),
+        draftMentions: adjustMentions(current.draftMentions, changes),
+        draftSkills: [...current.draftSkills, selected.id],
+      });
     } else {
       const inserted = insertMention(
-        view.draftMentions,
-        view.draft,
+        current.draftMentions,
+        doc,
         suggestion.start,
         suggestion.caret,
         selected,
       );
 
+      field.dispatch({
+        changes: { from: suggestion.start, to: suggestion.caret, insert: `@${selected.label} ` },
+        selection: { anchor: inserted.caret },
+        annotations: externalDraft.of(true),
+      });
+
       updateTaskView(id, { draft: inserted.value, draftMentions: inserted.mentions });
-      caret = inserted.caret;
     }
 
-    editRange.current = undefined;
     setSuggestion(undefined);
     setActiveOption(0);
-
-    requestAnimationFrame(() => {
-      const field = textarea.current;
-      field?.focus();
-      field?.setSelectionRange(caret, caret);
-    });
   };
 
   const startMention = () => {
-    const field = textarea.current;
+    const field = editor.current;
     if (!field) {
       return;
     }
 
-    const { selectionStart, selectionEnd } = field;
-    const before = view.draft.slice(0, selectionStart);
-    const inserted = /\S$/.test(before) ? " @" : "@";
-    const next = before + inserted + view.draft.slice(selectionEnd);
-    const caret = selectionStart + inserted.length;
+    const { from, to } = field.state.selection.main;
+    const insert = /\S$/.test(field.state.sliceDoc(0, from)) ? " @" : "@";
+    field.focus();
 
-    updateTaskView(id, {
-      draft: next,
-      draftMentions: adjustMentions(view.draftMentions, view.draft, next, {
-        start: selectionStart,
-        end: selectionEnd,
-      }),
-    });
-
-    syncSuggestion(next, caret);
-
-    requestAnimationFrame(() => {
-      field.focus();
-      field.setSelectionRange(caret, caret);
+    field.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
     });
   };
-
-  useLayoutEffect(() => {
-    const field = textarea.current;
-    if (!field) {
-      return;
-    }
-
-    field.style.height = "auto";
-    field.style.height = `${Math.max(compact ? 24 : 56, Math.min(field.scrollHeight, 240))}px`;
-  }, [view.draft, compact]);
 
   const attach = async (source: ContextOption, value = "") => {
     if (attaching || draftLocked) {
@@ -532,6 +454,7 @@ export const Composer = ({
 
   return (
     <form
+      ref={form}
       className={`chat-input m-[0_18px_15px] p-[9px_11px_7px] shrink-0 ${compact ? "chat-input-compact" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
@@ -581,62 +504,38 @@ export const Composer = ({
       )}
 
       <div className="composer-typing relative">
-        <textarea
-          ref={textarea}
-          aria-label={label}
-          aria-describedby={`composer-hint-${id}`}
-          aria-autocomplete={mentions.length > 0 || skillScope ? "list" : undefined}
-          aria-expanded={suggestionsOpen}
-          aria-controls={suggestionsOpen ? listId : undefined}
-          aria-activedescendant={activeOptionId}
-          rows={compact ? 1 : 2}
+        <MarkdownEditor
+          editor={editor}
           value={view.draft}
-          readOnly={draftLocked}
-          placeholder={placeholder}
-          onBeforeInput={(event) => {
-            const field = event.currentTarget;
-            const native = event.nativeEvent as InputEvent;
-            const target = native.getTargetRanges?.()[0];
-
-            editRange.current = target
-              ? {
-                  start: target.startOffset,
-                  end: target.endOffset,
-                  inputType: native.inputType,
-                }
-              : {
-                  start: field.selectionStart ?? 0,
-                  end: field.selectionEnd ?? 0,
-                  inputType: native.inputType,
-                };
-          }}
-          onChange={(event) => {
-            if (draftLocked) {
+          label={label}
+          hintId={`composer-hint-${id}`}
+          placeholderText={placeholder}
+          readOnly={Boolean(draftLocked)}
+          mentionListId={mentions.length > 0 || skillScope ? listId : undefined}
+          mentionOpen={suggestionsOpen}
+          activeMentionId={suggestionsOpen ? activeOptionId : undefined}
+          onUpdate={(update) => {
+            if (
+              draftLocked ||
+              update.transactions.some((transaction) => transaction.annotation(externalDraft))
+            ) {
               return;
             }
 
-            const next = event.target.value;
-            const range = editRange.current;
-            editRange.current = undefined;
+            const next = update.state.doc.toString();
+            if (update.docChanged) {
+              const current = getTaskView(id);
 
-            updateTaskView(id, {
-              draft: next,
-              draftMentions: adjustMentions(
-                view.draftMentions,
-                view.draft,
-                next,
-                range,
-                event.target.selectionStart ?? undefined,
-              ),
-            });
+              updateTaskView(id, {
+                draft: next,
+                draftMentions: adjustMentions(current.draftMentions, update.changes),
+              });
+            }
 
-            syncSuggestion(next, event.target.selectionStart);
-          }}
-          onSelect={(event) => {
-            const { value, selectionStart, selectionEnd } = event.currentTarget;
-            if (selectionStart === selectionEnd) {
-              syncSuggestion(value, selectionStart);
-            } else {
+            const selection = update.state.selection.main;
+            if ((update.docChanged || update.selectionSet) && selection.empty) {
+              syncSuggestion(next, selection.head);
+            } else if (update.docChanged || update.selectionSet) {
               setSuggestion(undefined);
             }
           }}
@@ -656,11 +555,14 @@ export const Composer = ({
                 options.length &&
                 (event.key === "Enter" || event.key === "Tab") &&
                 !event.shiftKey &&
-                !event.nativeEvent.isComposing &&
-                event.nativeEvent.keyCode !== 229
+                !event.isComposing &&
+                event.keyCode !== 229
               ) {
                 event.preventDefault();
-                chooseOption(options[optionIndex]);
+                const selected = options[optionIndex];
+                if (selected) {
+                  chooseOption(selected);
+                }
 
                 return;
               }
@@ -676,11 +578,11 @@ export const Composer = ({
             if (
               event.key === "Enter" &&
               !event.shiftKey &&
-              !event.nativeEvent.isComposing &&
-              event.nativeEvent.keyCode !== 229
+              !event.isComposing &&
+              event.keyCode !== 229
             ) {
               event.preventDefault();
-              event.currentTarget.form?.requestSubmit();
+              form.current?.requestSubmit();
             }
           }}
         />
@@ -859,6 +761,7 @@ export const Composer = ({
 
         <span className="flex-1 min-w-0" />
         {compact ? model && <div className="composer-model">{model}</div> : model}
+        {permissions}
         {mentions.length > 0 && (
           <Button
             type="button"

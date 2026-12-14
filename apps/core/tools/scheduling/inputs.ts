@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WorkspaceAccessSchema } from "../../execution/contracts";
 import { minimumScheduleMinutes, type ViberSchedule } from "../../scheduling/contracts";
 import { scheduleTimezone } from "../../scheduling/time";
 import { nativeToolCallBytes } from "../transport";
@@ -24,6 +25,7 @@ const fields = {
   instructions: z.string().min(1).max(32000).regex(/\S/).optional(),
   task: z.enum(["reminder", "instruction"]).optional(),
   changes_only: z.boolean().optional(),
+  access: WorkspaceAccessSchema.optional(),
   browser_origins: z.array(z.string().url().max(200)).max(10).optional(),
   initial_result: z
     .strictObject({

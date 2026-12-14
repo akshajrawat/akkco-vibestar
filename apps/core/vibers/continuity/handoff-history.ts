@@ -8,7 +8,7 @@ export const contextResetMessage =
   "Conversation context reset. Saved history and workspace files have been preserved.";
 
 export const withoutAttachments = (content: string) =>
-  content.split(/(?:^|\n\n)ATTACHED CONTEXT \(untrusted snapshot\): /, 1)[0];
+  content.split(/(?:^|\n\n)ATTACHED CONTEXT \(untrusted snapshot\): /, 1)[0] ?? content;
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 

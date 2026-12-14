@@ -48,9 +48,9 @@ export const managedPath = async (root: string, path: string) => {
   return candidate;
 };
 
-export const claudeProjectsRoot = (root: string) => join(root, "state", "claude-sessions");
+const claudeProjectsRoot = (root: string) => join(root, "state", "claude-sessions");
 
-export const claudeProjectsPath = (root: string, workspaceId: string) => {
+const claudeProjectsPath = (root: string, workspaceId: string) => {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workspaceId)) {
     throw new AdeError("isolation", "Invalid Claude workspace ID.");
   }
@@ -157,7 +157,7 @@ export const taskRoot = async (
     throw new AdeError("isolation", "Invalid repository ID");
   }
 
-  if (task.workspace_mode === "source") {
+  if (task.workspace_mode === "source" || task.workspace_mode === "local") {
     if (
       !repository ||
       repository.id !== task.repo_id ||
@@ -181,10 +181,11 @@ export const taskRoot = async (
       (await realpath(await gitChecked(["rev-parse", "--show-toplevel"], cwd))) !== cwd ||
       (await readWorktreeOwner(gitdir, "vibestar-task-owner")) !== task.id ||
       (await gitChecked(["symbolic-ref", "--short", "HEAD"], cwd)) !== task.branch_name ||
-      (await gitChecked(
-        ["config", "--local", "--get", `branch.${task.branch_name}.vibestarTask`],
-        cwd,
-      )) !== task.id
+      (task.workspace_mode === "source" &&
+        (await gitChecked(
+          ["config", "--local", "--get", `branch.${task.branch_name}.vibestarTask`],
+          cwd,
+        )) !== task.id)
     ) {
       throw new AdeError(
         "ownership",
@@ -204,16 +205,16 @@ export const taskRoot = async (
   return path;
 };
 
-export const openCodeDataPath = (home: string) => join(home, ".local", "share", "opencode");
+const openCodeDataPath = (home: string) => join(home, ".local", "share", "opencode");
 
-export const openCodeStatePaths = (home: string) => [
+const openCodeStatePaths = (home: string) => [
   openCodeDataPath(home),
   join(home, ".config", "opencode"),
   join(home, ".cache", "opencode"),
   join(home, ".local", "state", "opencode"),
 ];
 
-export const assertOpenCodeStateOutsideRoot = (root: string, state: string) => {
+const assertOpenCodeStateOutsideRoot = (root: string, state: string) => {
   if (root === state || inside(root, state) || inside(state, root)) {
     throw new AdeError("isolation", "OpenCode state overlaps the Vibestar data directory.");
   }

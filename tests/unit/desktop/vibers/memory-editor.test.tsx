@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TitleBarSlot } from "../../../../apps/desktop/components/ui/TitleBarSlot";
 import { ContextMeter } from "../../../../apps/desktop/features/vibers/conversation/ContextMeter";
 import { testProfileIds } from "../../../helpers/viber-fixtures";
+import { defined } from "../../../helpers/defined";
 
 const rpc = vi.fn();
 let slot: HTMLElement;
@@ -127,7 +128,7 @@ it("resets editor state when switching profiles and renders an empty memory docu
 
   rpc.mockImplementation(async (method: string, params: { profile_id: string }) => {
     if (method === "viber.memory.get") {
-      const doc = byProfile[params.profile_id];
+      const doc = defined(byProfile[params.profile_id], `memory for ${params.profile_id}`);
       return {
         ...doc,
         updated_at: doc.updated_at || null,

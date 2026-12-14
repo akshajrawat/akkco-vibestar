@@ -26,6 +26,11 @@ import {
 } from "../../../../core/execution/providers/contracts";
 import { Button } from "../../../components/ui/button";
 import { Select } from "../../../components/ui/Select";
+import { PermissionModePicker } from "../../permissions/PermissionModePicker";
+import {
+  defaultPermissionMode,
+  type PermissionMode,
+} from "../../../../core/execution/permissions/contracts";
 
 export const ViberChat = ({
   profile,
@@ -54,6 +59,7 @@ export const ViberChat = ({
   const [selectionAttempted, setSelectionAttempted] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [sharePrompt, setSharePrompt] = useState<{ content: string }>();
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>();
   const request = useRef({ signature: "", id: "", session: null as ViberSession | null });
   const starting = useRef(false);
   const aborted = useRef(false);
@@ -62,10 +68,17 @@ export const ViberChat = ({
   const repositoryId = view.draftRepositoryId;
   const { providers } = useProviders();
 
+  const activePermissionMode =
+    permissionMode ??
+    profile.permission_mode ??
+    settings?.default_permission_mode ??
+    defaultPermissionMode;
+
   const selection = {
     provider: view.followupProvider || profile.execution.provider,
     model: view.followupModel ?? profile.execution.model,
     effort: view.followupEffort || profile.execution.effort,
+    ...(permissionMode ? { permission_mode: permissionMode } : {}),
   };
 
   const provider = providers.find((provider) => provider.provider === selection.provider);
@@ -225,6 +238,7 @@ export const ViberChat = ({
         messageRequest: null,
       });
 
+      setPermissionMode(undefined);
       setSessionId(session.id);
       request.current = { signature: "", id: "", session: null };
     } catch (reason) {
@@ -411,6 +425,14 @@ export const ViberChat = ({
                   )}
                   {modelControl}
                 </div>
+              }
+              permissions={
+                <PermissionModePicker
+                  value={activePermissionMode}
+                  disabled={busy || stopping}
+                  disabledReason="Permissions can’t be changed while starting a conversation."
+                  onChange={setPermissionMode}
+                />
               }
               hint="Each Viber uses its own workspace."
             />

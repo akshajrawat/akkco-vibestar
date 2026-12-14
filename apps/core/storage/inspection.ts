@@ -1,7 +1,7 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import { now } from "../domain";
+import { AdeError, now } from "../domain";
 import type { Engine } from "../execution/engine";
 import { VIBESTAR_DB_NAME } from "./contracts";
 
@@ -65,10 +65,14 @@ export const inspectStorage = async (engine: Engine) => {
       .filter((repository) => repository.source === "imported").length,
     vibers: Object.fromEntries(
       ["agent_profiles", "viber_sessions", "viber_messages", "utility_runs", "ai_usage"].map(
-        (table) => [
-          table,
-          engine.db.all<{ count: number }>(`SELECT count(*) count FROM ${table}`)[0].count,
-        ],
+        (table) => {
+          const row = engine.db.all<{ count: number }>(`SELECT count(*) count FROM ${table}`)[0];
+          if (!row) {
+            throw new AdeError("storage", `Missing count row for ${table}.`);
+          }
+
+          return [table, row.count] as const;
+        },
       ),
     ),
   };

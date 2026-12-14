@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-export const sharedFilesMount = "/mnt/vibestar-shared";
-export const sharedServicesMount = "/mnt/vibestar-computer/http.sock";
 export const sharedCommandUrl = "http://computer/exec";
 
 export const DesktopSize = { width: 1280, height: 800 } as const;

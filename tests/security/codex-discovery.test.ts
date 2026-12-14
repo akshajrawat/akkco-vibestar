@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 
 import { discoverCodexModels } from "../../apps/core/execution/providers/codex/codex-models";
+import { defined } from "../helpers/defined";
 
 const fixture = vi.hoisted(() => ({
   script: "",
@@ -49,9 +50,14 @@ it("settles successful discovery only after killing the process group, without s
   fixture.script = protocol("process.on('SIGTERM',()=>{});");
   const result = await discoverCodexModels(tmpdir());
   expect(result.models).toMatchObject([{ id: "fixture-model", supportedEfforts: ["high"] }]);
-  expect(result.subscriptionLimits?.windows[0].usedPercent).toBe(12);
-  expect(fixture.children[0].signalCode).toBe("SIGKILL");
-  expect(fixture.children[0].stdout?.readableEnded).toBe(true);
+
+  expect(defined(result.subscriptionLimits?.windows[0], "subscription window").usedPercent).toBe(
+    12,
+  );
+
+  const child = defined(fixture.children[0], "spawned child");
+  expect(child.signalCode).toBe("SIGKILL");
+  expect(child.stdout?.readableEnded).toBe(true);
 });
 
 it.each([
@@ -62,15 +68,14 @@ it.each([
   fixture.script = `${script}setInterval(()=>{},1000);`;
   await expect(discoverCodexModels(tmpdir())).rejects.toThrow(/limit|Invalid/);
 
-  expect(fixture.children[0].exitCode !== null || fixture.children[0].signalCode !== null).toBe(
-    true,
-  );
+  const child = defined(fixture.children[0], "spawned child");
+  expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
 });
 
 it("rejects a repeated pagination cursor", async () => {
   fixture.script = protocol("", "'repeated'");
   await expect(discoverCodexModels(tmpdir())).rejects.toThrow("pagination");
-  expect(fixture.children[0].signalCode).not.toBeNull();
+  expect(defined(fixture.children[0], "spawned child").signalCode).not.toBeNull();
 });
 
 it("cancels and settles descendants before returning", async () => {
@@ -78,11 +83,12 @@ it("cancels and settles descendants before returning", async () => {
   const controller = new AbortController();
   const result = discoverCodexModels(tmpdir(), controller.signal);
   const rejected = expect(result).rejects.toThrow("cancelled");
-  const [data] = await once(fixture.children[0].stderr!, "data");
+  const child = defined(fixture.children[0], "spawned child");
+  const [data] = await once(child.stderr!, "data");
   const pid = Number(String(data).trim());
   controller.abort();
   await rejected;
-  expect(["SIGTERM", "SIGKILL"]).toContain(fixture.children[0].signalCode);
+  expect(["SIGTERM", "SIGKILL"]).toContain(child.signalCode);
   const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
   expect(!stat || stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z ")).toBe(true);
 });

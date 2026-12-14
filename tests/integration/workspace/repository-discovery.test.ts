@@ -8,6 +8,7 @@ import { Rpc } from "../../../apps/core/rpc";
 import { randomUUID } from "node:crypto";
 import { checked } from "../../../apps/core/execution/runtime/process";
 import { createFixtureEngine } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
 
 const directories: string[] = [];
 
@@ -28,6 +29,75 @@ const repository = async (path: string) => {
   await checked("git", ["remote", "add", "origin", "https://github.com/fixture/project.git"], path);
   return path;
 };
+
+it("connects, disconnects, and reconnects a verified local checkout when idle", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vibestar-discovery-connect-"));
+  directories.push(dir);
+  const engine = await createFixtureEngine(join(dir, "data"));
+  const rpc = new Rpc(engine);
+  try {
+    const path = await repository(join(dir, "project"));
+    const local = { environment: "wsl", path } as const;
+    const { verification_id } = await engine.verifyLocalRepository(local);
+
+    const input = {
+      verification_id,
+      upstream_remote: "origin",
+      origin_remote: null,
+      base_branch: "main",
+    };
+
+    const blocker = {
+      id: "fixture-scan",
+      kind: "repository_scan",
+      label: "Repository scan is running",
+      stoppable: false,
+    } as const;
+
+    const release = engine.trackActivity(blocker, async () => {});
+    try {
+      await expect(rpc.call("repository.connectLocal", input)).rejects.toMatchObject({
+        kind: "busy",
+        context: { blockers: [blocker] },
+      });
+    } finally {
+      release();
+    }
+
+    await expect(rpc.call("repository.connectLocal", input)).resolves.toMatchObject({
+      path,
+      connected: true,
+      upstream_remote: "origin",
+    });
+
+    const connected = defined(engine.db.repositories()[0], "connected repository");
+    const disconnect = { id: connected.id, confirmed: true };
+    const pendingVerification = engine.verifyLocalRepository(local);
+    try {
+      await expect(rpc.call("repository.disconnect", disconnect)).rejects.toMatchObject({
+        kind: "busy",
+        context: { blockers: [{ label: "Local repository verification is running" }] },
+      });
+    } finally {
+      await pendingVerification;
+    }
+
+    await rpc.call("repository.disconnect", disconnect);
+    expect(engine.db.repository(connected.id).connected).toBe(false);
+
+    const verifiedAgain = await engine.verifyLocalRepository(local);
+
+    await expect(
+      rpc.call("repository.connectLocal", {
+        ...input,
+        verification_id: verifiedAgain.verification_id,
+      }),
+    ).resolves.toMatchObject({ id: connected.id, connected: true });
+  } finally {
+    await rpc.close();
+    await engine.close();
+  }
+});
 
 it("leaves broad home discovery off for new and legacy settings without discovery configuration", () => {
   expect(defaultSettings.repository_discovery.scan_home).toBe(false);

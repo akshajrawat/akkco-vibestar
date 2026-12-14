@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { AdeError } from "../domain";
-import { cleanEnvironment, execute } from "../execution/runtime/process";
+import { cleanEnvironment, desktopEnvironment, execute } from "../execution/runtime/process";
 import type { Engine } from "../execution/engine";
 
 const editors = [
@@ -86,7 +86,7 @@ export class Editors {
       await new Promise<void>((resolve, reject) => {
         const child = spawn(selected.windowsLauncher!, ["--folder-uri", uri], {
           cwd: path,
-          env: { ...cleanEnvironment(), WSL_INTEROP: process.env.WSL_INTEROP },
+          env: { ...desktopEnvironment(), WSL_INTEROP: process.env.WSL_INTEROP },
           stdio: "ignore",
           detached: true,
           shell: false,
@@ -109,6 +109,7 @@ export class Editors {
       program: selected.executable,
       args: [path],
       cwd: path,
+      env: desktopEnvironment(),
       // Official WSL editor shims may install their server on the first launch.
       timeoutMs: 900000,
       wslInterop: true,

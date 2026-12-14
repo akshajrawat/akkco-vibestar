@@ -12,9 +12,9 @@ import {
   type ProviderDetection,
 } from "../../execution/providers/contracts";
 
-export type MemoryProviderId = (typeof memoryProviderIds)[number];
+type MemoryProviderId = (typeof memoryProviderIds)[number];
 
-export interface MemoryModel {
+interface MemoryModel {
   provider: MemoryProviderId;
   model: string;
   effort: string;

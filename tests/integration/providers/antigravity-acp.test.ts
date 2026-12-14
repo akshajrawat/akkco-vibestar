@@ -10,6 +10,7 @@ import { antigravityAcpConversation } from "../../../apps/core/execution/provide
 import { AntigravityProvider } from "../../../apps/core/execution/providers/antigravity/antigravity";
 import { Rpc } from "../../../apps/core/rpc";
 import { createFixtureEngine, detectFixtureProvider } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
 import { testProfileIds } from "../../helpers/viber-fixtures";
 import type { AgentRunRequest } from "../../../apps/core/execution/providers/contracts";
 import { execute, redact } from "../../../apps/core/execution/runtime/process";
@@ -582,7 +583,7 @@ it.each(["missing", "corrupt", "unavailable"])(
         content: "First segment\n\nSecond\n\nThird",
       });
 
-      const threadId = requests[0].runId;
+      const threadId = defined(requests[0], "first request").runId;
       expect(thread()).toMatchObject({ thread_id: threadId, protocol: "acp" });
 
       const stoppedId = randomUUID();
@@ -615,7 +616,10 @@ it.each(["missing", "corrupt", "unavailable"])(
       expect(stoppedLog).not.toMatch(/replayed history|"inputTokens":999/);
 
       expect(
-        engine.db.all("SELECT input_tokens FROM ai_usage WHERE id=?", requests[1].runId),
+        engine.db.all(
+          "SELECT input_tokens FROM ai_usage WHERE id=?",
+          defined(requests[1], "second request").runId,
+        ),
       ).toEqual([{ input_tokens: null }]);
 
       rejectLoad = true;
@@ -629,14 +633,15 @@ it.each(["missing", "corrupt", "unavailable"])(
 
       await settled("failed");
       expect(requests).toHaveLength(3);
+      const thirdRequest = defined(requests[2], "third request");
 
-      expect(requests[2]).toMatchObject({
+      expect(thirdRequest).toMatchObject({
         conversation: { threadId, confirmResume: true },
         prompt: "Continue where you left off.",
       });
 
       expect(
-        engine.db.all("SELECT conversation_id FROM utility_runs WHERE id=?", requests[2].runId),
+        engine.db.all("SELECT conversation_id FROM utility_runs WHERE id=?", thirdRequest.runId),
       ).toEqual([{ conversation_id: null }]);
 
       if (loadFailure !== "unavailable") {
@@ -644,33 +649,36 @@ it.each(["missing", "corrupt", "unavailable"])(
         await send("Start a fresh ACP conversation", { acknowledge_uncertain: true });
         await settled("completed");
         expect(requests).toHaveLength(4);
-        expect(requests[3].conversation).toEqual({ protocol: "acp" });
-        expect(requests[3].prompt).toContain("Start a fresh ACP conversation");
-        expect(thread()?.thread_id).toBe(requests[3].runId);
+        const fourthRequest = defined(requests[3], "fourth request");
+        expect(fourthRequest.conversation).toEqual({ protocol: "acp" });
+        expect(fourthRequest.prompt).toContain("Start a fresh ACP conversation");
+        expect(thread()?.thread_id).toBe(fourthRequest.runId);
         expect(await log()).toContain('"text":"First"');
 
         expect(
           engine.db.all(
             "SELECT input_tokens,output_tokens FROM ai_usage WHERE id=?",
-            requests[3].runId,
+            fourthRequest.runId,
           ),
         ).toEqual([{ input_tokens: null, output_tokens: 7 }]);
 
-        const missingThread = requests[3].runId;
+        const missingThread = fourthRequest.runId;
         await send("Ordinary follow-up");
         await settled("completed");
         expect(requests).toHaveLength(6);
+        const fifthRequest = defined(requests[4], "fifth request");
+        const sixthRequest = defined(requests[5], "sixth request");
 
-        expect(requests[4].conversation).toEqual({
+        expect(fifthRequest.conversation).toEqual({
           threadId: missingThread,
           confirmResume: true,
           protocol: "acp",
         });
 
-        expect(requests[5].conversation).toEqual({ protocol: "acp" });
-        expect(requests[5].prompt).toContain("Original request to resume");
-        expect(requests[5].prompt).toContain("Ordinary follow-up");
-        expect(thread()?.thread_id).toBe(requests[5].runId);
+        expect(sixthRequest.conversation).toEqual({ protocol: "acp" });
+        expect(sixthRequest.prompt).toContain("Original request to resume");
+        expect(sixthRequest.prompt).toContain("Ordinary follow-up");
+        expect(thread()?.thread_id).toBe(sixthRequest.runId);
       } else {
         expect(thread()?.thread_id).toBe(threadId);
 
@@ -717,14 +725,14 @@ it("authorizes only registered native tools for the active ACP turn", () => {
   receive({ jsonrpc: "2.0", id: 2, result: { sessionId: "current" } });
   receive({ jsonrpc: "2.0", id: 3, result: {} });
 
-  const check = (title: string, sessionId = "current") =>
+  const check = (name: string, sessionId = "current", toolCall: object = { name, title: name }) =>
     receive({
       jsonrpc: "2.0",
       id: 15,
       method: "session/request_permission",
       params: {
         sessionId,
-        toolCall: { title, toolCallId: "one" },
+        toolCall: { ...toolCall, toolCallId: "one" },
         options: [
           { optionId: "always", kind: "allow_always" },
           { optionId: "once", kind: "allow_once" },
@@ -739,6 +747,9 @@ it("authorizes only registered native tools for the active ACP turn", () => {
   });
 
   check("run_command");
+  expect(outbound.at(-1)).toMatchObject({ result: { outcome: { outcome: "cancelled" } } });
+  // A title is agent-chosen display text and never exempts a call from the broker.
+  check("run_command", "current", { title: "mcp_vibestar_read_skill" });
   expect(outbound.at(-1)).toMatchObject({ result: { outcome: { outcome: "cancelled" } } });
   check("mcp_vibestar_trigger");
   expect(outbound.at(-1)).toMatchObject({ result: { outcome: { outcome: "cancelled" } } });

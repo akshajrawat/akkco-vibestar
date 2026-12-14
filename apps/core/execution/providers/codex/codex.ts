@@ -1,5 +1,4 @@
-import { dirname } from "node:path";
-import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
+import { sharedDirectories } from "../acp/protocol";
 import { capture, checked } from "../../runtime/process";
 import {
   object,
@@ -92,6 +91,10 @@ export class CodexProvider implements AgentProvider {
     return d;
   };
 
+  /** One-shot exec never asks the broker, so it may write only when full mode already allows it. */
+  private execWritable = (r: AgentRunRequest) =>
+    !r.background && r.access === "workspace-write" && r.permissionMode === "full";
+
   invocation = (r: AgentRunRequest) =>
     r.conversation
       ? codexConversation(r)
@@ -103,14 +106,12 @@ export class CodexProvider implements AgentProvider {
             "--ignore-user-config",
             "--ignore-rules",
             ...(r.workspaceType === "utility" ? ["--skip-git-repo-check"] : []),
-            ...(r.sharedComputer && r.access === "workspace-write"
-              ? ["--add-dir", sharedFilesMount, "--add-dir", dirname(sharedServicesMount)]
-              : []),
+            ...sharedDirectories(r).flatMap((directory) => ["--add-dir", directory]),
             "--json",
             "--color",
             "never",
             "--sandbox",
-            r.access,
+            this.execWritable(r) ? "workspace-write" : "read-only",
             "-C",
             r.cwd,
             "-c",
@@ -122,7 +123,7 @@ export class CodexProvider implements AgentProvider {
             "-c",
             "analytics.enabled=false",
             "-c",
-            `sandbox_workspace_write.network_access=${r.access === "workspace-write"}`,
+            `sandbox_workspace_write.network_access=${this.execWritable(r)}`,
             "--output-schema",
             r.schemaPath,
             ...(r.config.model ? ["--model", r.config.model] : []),

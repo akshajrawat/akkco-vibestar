@@ -3,7 +3,7 @@ import type { Database } from "../../storage/database";
 
 export const memoryDocumentLimit = 16 * 1024;
 
-export interface MemoryDocument {
+interface MemoryDocument {
   content: string;
   /** 0 until the document is first saved. */
   revision: number;

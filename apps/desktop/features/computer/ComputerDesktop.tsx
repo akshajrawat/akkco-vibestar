@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { Maximize2, Minimize2, Monitor, RotateCw } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Hand, Maximize2, Minimize2, Monitor, RotateCw } from "lucide-react";
 import RFB from "@novnc/novnc";
 import type { ComputerRpc } from "../../../core/computers/contracts";
 import { Button } from "../../components/ui/button";
@@ -19,11 +19,11 @@ const streamUnavailable = (message: string) =>
 export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean }) => {
   const [phase, setPhase] = useState<Phase>("connecting");
   const [error, setError] = useState("");
+  const [controlling, setControlling] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const host = useRef<HTMLDivElement>(null);
   const focusButton = useRef<HTMLButtonElement>(null);
-  const focusHintId = useId();
   const client = useRef<RFB>(null);
   const controller = useRef<string>(undefined);
   const released = useRef<Promise<unknown>>(Promise.resolve());
@@ -85,7 +85,9 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
         viewer.scaleViewport = true;
         viewer.resizeSession = false;
         viewer.clipViewport = false;
-        viewer.focusOnClick = true;
+        viewer.focusOnClick = false;
+        viewer.viewOnly = true;
+        setControlling(false);
         client.current = viewer;
         let attached = false;
 
@@ -170,6 +172,23 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
     };
   }, [attempt]);
 
+  const setControl = (active: boolean) => {
+    const viewer = client.current;
+    if (!viewer) {
+      return;
+    }
+
+    viewer.viewOnly = !active;
+    viewer.focusOnClick = active;
+    setControlling(active);
+    if (active) {
+      viewer.focus();
+    } else {
+      viewer.blur();
+      focusButton.current?.focus();
+    }
+  };
+
   const leave = (event: KeyboardEvent<HTMLDivElement>) => {
     if (
       event.key === "F6" &&
@@ -180,8 +199,7 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
     ) {
       event.preventDefault();
       event.stopPropagation();
-      client.current?.blur();
-      focusButton.current?.focus();
+      setControl(false);
     }
   };
 
@@ -231,34 +249,60 @@ export const ComputerDesktop = ({ expandable = true }: { expandable?: boolean })
             )}
           </div>
         ) : null}
-        {expandable && (
-          <Button
-            size="icon"
-            variant="ghost"
-            className="absolute right-2 bottom-2 bg-black/60 text-white hover:bg-black/80"
-            aria-label={expanded ? "Exit expanded desktop" : "Expand desktop"}
-            title={expanded ? "Exit expanded desktop" : "Expand desktop"}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </Button>
-        )}
-      </div>
-      {phase === "connected" && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            ref={focusButton}
-            size="sm"
-            aria-describedby={focusHintId}
-            onClick={() => client.current?.focus()}
-          >
-            Focus desktop
-          </Button>
-          <span id={focusHintId} className="text-xs text-ink-secondary">
-            Press F6 to return to Vibestar.
-          </span>
+        <div
+          role="status"
+          className={
+            phase === "connected" && controlling
+              ? "pointer-events-none absolute top-2 right-2 flex items-center gap-1.5 rounded-full bg-black/80 px-2.5 py-1 text-xs text-white"
+              : "sr-only"
+          }
+        >
+          {phase === "connected" &&
+            (controlling ? (
+              <>
+                <span className="size-1.5 rounded-full bg-accent-green" aria-hidden="true" />
+                <span>You have control</span>
+                <kbd className="text-white/75" aria-label="Press F6 to release control">
+                  F6
+                </kbd>
+              </>
+            ) : (
+              "View only"
+            ))}
         </div>
-      )}
+        <div className="absolute right-2 bottom-2 flex gap-1">
+          {phase === "connected" && (
+            <Button
+              ref={focusButton}
+              size="icon"
+              variant="ghost"
+              className={
+                controlling
+                  ? "bg-black/80 text-accent-green ring-1 ring-accent-green"
+                  : "bg-black/60 text-white hover:bg-black/80"
+              }
+              aria-label="Take control"
+              aria-pressed={controlling}
+              title={controlling ? "Return control (F6)" : "Take control"}
+              onClick={() => setControl(!controlling)}
+            >
+              <Hand size={14} />
+            </Button>
+          )}
+          {expandable && (
+            <Button
+              size="icon"
+              variant="ghost"
+              className="bg-black/60 text-white hover:bg-black/80"
+              aria-label={expanded ? "Exit expanded desktop" : "Expand desktop"}
+              title={expanded ? "Exit expanded desktop" : "Expand desktop"}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </Button>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

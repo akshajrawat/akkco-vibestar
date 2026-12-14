@@ -7,7 +7,7 @@ it("colors lexical tokens without changing or interpreting source, and bounds lo
     ['<img src="x" onerror="alert(1)">', "index.html"],
     ["# a comment\nprint('hello')", "test.py"],
     [".example { color: red; }", "style.css"],
-  ];
+  ] as const;
 
   for (const [text, path] of examples) {
     expect(

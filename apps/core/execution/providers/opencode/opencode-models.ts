@@ -239,13 +239,24 @@ export const discoverOpenCodeModels = async (
     },
   };
 
-  const output = await execute({
-    ...(await openCodeProbeInvocation(cwd, ["acp", "--log-level", "error"], deadline)),
+  const probeInvocation = await openCodeProbeInvocation(
     cwd,
-    signal,
+    ["acp", "--log-level", "error"],
     deadline,
-    inputProtocol,
-  });
+  );
+
+  let output;
+  try {
+    output = await execute({
+      ...probeInvocation,
+      cwd,
+      signal,
+      deadline,
+      inputProtocol,
+    });
+  } finally {
+    await probeInvocation.cleanup();
+  }
 
   if (failure) {
     throw failure;
@@ -286,12 +297,19 @@ export const detectOpenCode = async (
 
   const deadline = Date.now() + detectionBudgetMs;
 
-  const probe = async (command: string[]) => ({
-    ...(await openCodeProbeInvocation(cwd, command, deadline)),
-    cwd,
-    signal,
-    deadline,
-  });
+  const runProbe = async (command: string[]) => {
+    const invocation = await openCodeProbeInvocation(cwd, command, deadline);
+    try {
+      return await execute({
+        ...invocation,
+        cwd,
+        signal,
+        deadline,
+      });
+    } finally {
+      await invocation.cleanup();
+    }
+  };
 
   try {
     const lookup = await execute({ program: "which", args: ["opencode"], cwd, signal, deadline });
@@ -299,7 +317,7 @@ export const detectOpenCode = async (
       return detection;
     }
 
-    const versionOutput = await execute(await probe(["--version"]));
+    const versionOutput = await runProbe(["--version"]);
     if (versionOutput.code !== 0) {
       throw new Error(
         `OpenCode --version exited ${versionOutput.code}: ${versionOutput.stderr.trim().slice(-1000)}`,
@@ -309,7 +327,7 @@ export const detectOpenCode = async (
     detection.version = versionOutput.stdout.trim();
     detection.installed = true;
 
-    const help = await execute(await probe(["--help"]));
+    const help = await runProbe(["--help"]);
     if (!/\bacp\b/.test(help.stdout + help.stderr)) {
       detection.error = "Installed OpenCode has no ACP server. Update OpenCode.";
       return detection;
@@ -321,7 +339,7 @@ export const detectOpenCode = async (
       return detection;
     }
 
-    const auth = await execute(await probe(["auth", "list", "--standalone", "--format", "json"]));
+    const auth = await runProbe(["auth", "list", "--standalone", "--format", "json"]);
 
     if (auth.code !== 0) {
       detection.error = `OpenCode authentication could not be read: ${auth.stderr.trim().slice(-1000)}`;

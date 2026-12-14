@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { openCodeAcpConversation } from "../../../apps/core/execution/providers/opencode/opencode-acp";
+import {
+  openCodeAcpConversation,
+  openCodePermissionEnvironment,
+} from "../../../apps/core/execution/providers/opencode/opencode-acp";
 import type { AgentRunRequest } from "../../../apps/core/execution/providers/contracts";
 
 const baseRequest: AgentRunRequest = {
@@ -279,6 +282,63 @@ describe("openCodeAcpConversation", () => {
     }
   });
 
+  it("launches with Vibestar's ask-first permission config and plan mode for read-only access", () => {
+    const readOnly = openCodeAcpConversation(baseRequest);
+    const config = JSON.parse(readOnly.env.OPENCODE_CONFIG_CONTENT);
+    expect(readOnly.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
+
+    expect(config.permission).toEqual({
+      bash: "ask",
+      edit: "deny",
+      webfetch: "ask",
+      external_directory: "ask",
+    });
+
+    expect(config.agent.build.permission).toEqual(config.permission);
+    expect(config.agent.plan.permission).toEqual(config.permission);
+
+    const writable = openCodeAcpConversation({
+      ...baseRequest,
+      access: "workspace-write",
+      nativeTools: { command: "node", args: ["/stdio.cjs", "/tool.sock"] },
+    });
+
+    expect(JSON.parse(writable.env.OPENCODE_CONFIG_CONTENT).permission.edit).toBe("ask");
+
+    // Native tools no longer force build mode on a read-only turn.
+    const nativeReadOnly = openCodeAcpConversation({
+      ...baseRequest,
+      nativeTools: { command: "node", args: ["/stdio.cjs", "/tool.sock"] },
+    });
+
+    const sent: Record<string, unknown>[] = [];
+
+    nativeReadOnly.inputProtocol.start(
+      (message) => sent.push(message as Record<string, unknown>),
+      () => {},
+    );
+
+    const receive = (message: unknown) =>
+      nativeReadOnly.inputProtocol.receive(JSON.stringify(message));
+
+    receive(initialize());
+    receive(session());
+    receive(modelReply("opencode-go/deepseek-v4.1-flash", "high"));
+
+    receive({
+      jsonrpc: "2.0",
+      id: 4,
+      result: {
+        configOptions: [
+          { id: "effort", currentValue: "high" },
+          { id: "mode", currentValue: "build", options: [{ value: "build" }, { value: "plan" }] },
+        ],
+      },
+    });
+
+    expect(sent.at(-1)).toMatchObject({ id: 5, params: { configId: "mode", value: "plan" } });
+  });
+
   it("cancels the active prompt and closes input", () => {
     const sent: unknown[] = [];
     let closed = false;
@@ -323,7 +383,7 @@ describe("openCodeAcpConversation", () => {
     expect(closed).toBe(true);
   });
 
-  it("allows only registered native tools and rejects unknown host requests", () => {
+  it("never exempts tools by name and rejects unknown host requests", () => {
     const sent: unknown[] = [];
 
     const invocation = openCodeAcpConversation({
@@ -378,12 +438,8 @@ describe("openCodeAcpConversation", () => {
     expectDenied(92, "different-session", "vibestar_save_scheduled_result");
     expectDenied(93, "sess-1", "vibestar_other_save_scheduled_result");
     expectDenied(94, "sess-1", "save_scheduled_result");
-    receive(permission(99, "sess-1", "vibestar_save_scheduled_result"));
-
-    expect(sent.at(-1)).toMatchObject({
-      id: 99,
-      result: { outcome: { outcome: "selected", optionId: "allow" } },
-    });
+    // OpenCode allows MCP tools without asking, so a request naming a Vibestar tool is external.
+    expectDenied(99, "sess-1", "vibestar_save_scheduled_result");
 
     receive({
       jsonrpc: "2.0",
@@ -427,6 +483,10 @@ describe("openCodeAcpConversation", () => {
     const invocation = openCodeAcpConversation({
       ...baseRequest,
       sharedComputer: true,
+      sharedComputerPaths: {
+        files: "/data/vibestar/shared-computer/files",
+        socket: "/data/vibestar/shared-computer/services/http.sock",
+      },
       access: "workspace-write",
     });
 
@@ -440,8 +500,88 @@ describe("openCodeAcpConversation", () => {
     expect(sent[2]).toMatchObject({
       method: "session/new",
       params: {
-        additionalDirectories: ["/mnt/vibestar-shared", "/mnt/vibestar-computer"],
+        additionalDirectories: [
+          "/data/vibestar/shared-computer/files",
+          "/data/vibestar/shared-computer/services",
+        ],
       },
+    });
+  });
+
+  it("asks the permission broker for provider tools and answers with one-time options", async () => {
+    const sent: unknown[] = [];
+
+    const onPermissionRequest = vi
+      .fn()
+      .mockResolvedValueOnce("allow_always")
+      .mockResolvedValueOnce("deny");
+
+    const invocation = openCodeAcpConversation({
+      ...baseRequest,
+      access: "workspace-write",
+      onPermissionRequest,
+    });
+
+    invocation.inputProtocol.start(
+      (message) => sent.push(message),
+      () => {},
+    );
+
+    const receive = (message: unknown) => invocation.inputProtocol.receive(JSON.stringify(message));
+    receive(initialize());
+    receive(session());
+    receive(modelReply("opencode-go/deepseek-v4.1-flash", "high"));
+
+    receive({
+      jsonrpc: "2.0",
+      id: 4,
+      result: { configOptions: [{ id: "effort", currentValue: "high" }] },
+    });
+
+    receive(modeReply("build"));
+
+    const options = [
+      { optionId: "once", kind: "allow_once" },
+      { optionId: "always", kind: "allow_always" },
+      { optionId: "reject", kind: "reject_once" },
+    ];
+
+    for (const id of [200, 201]) {
+      receive({
+        jsonrpc: "2.0",
+        id,
+        method: "session/request_permission",
+        params: {
+          sessionId: "sess-1",
+          toolCall: {
+            toolCallId: `call-${id}`,
+            title: "npm test",
+            kind: "execute",
+            rawInput: { command: "npm test" },
+          },
+          options,
+        },
+      });
+    }
+
+    await vi.waitFor(() =>
+      expect(sent.slice(-2)).toEqual([
+        { jsonrpc: "2.0", id: 200, result: { outcome: { outcome: "selected", optionId: "once" } } },
+        {
+          jsonrpc: "2.0",
+          id: 201,
+          result: { outcome: { outcome: "selected", optionId: "reject" } },
+        },
+      ]),
+    );
+
+    expect(onPermissionRequest).toHaveBeenCalledWith({
+      tool: "npm test",
+      kind: "command",
+      command: "npm test",
+      paths: [],
+      summary: "npm test",
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -565,5 +705,214 @@ describe("openCodeAcpConversation", () => {
     expect(() => receive({ jsonrpc: "2.0", id: 2, result: {} })).toThrowError(
       expect.objectContaining({ kind: "provider_failed" }),
     );
+  });
+
+  it("never selects allow_always even when allow_once is absent and fails closed on broker error", async () => {
+    const sent: unknown[] = [];
+
+    const onPermissionRequest = vi
+      .fn()
+      .mockResolvedValueOnce("allow_always")
+      .mockRejectedValueOnce(new Error("broker down"));
+
+    const invocation = openCodeAcpConversation({
+      ...baseRequest,
+      access: "workspace-write",
+      onPermissionRequest,
+    });
+
+    invocation.inputProtocol.start(
+      (message) => sent.push(message),
+      () => {},
+    );
+
+    const receive = (message: unknown) => invocation.inputProtocol.receive(JSON.stringify(message));
+    receive(initialize());
+    receive(session());
+    receive(modelReply("opencode-go/deepseek-v4.1-flash", "high"));
+
+    receive({
+      jsonrpc: "2.0",
+      id: 4,
+      result: { configOptions: [{ id: "effort", currentValue: "high" }] },
+    });
+
+    receive(modeReply("build"));
+
+    // Prior tool_call update supplies name and kind; permission request supplies locations
+    invocation.normalize({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-tracked",
+          name: "edit_file",
+          kind: "edit",
+        },
+      },
+    });
+
+    // Only allow_always and reject_once offered: must cancel instead of selecting allow_always
+    receive({
+      jsonrpc: "2.0",
+      id: 300,
+      method: "session/request_permission",
+      params: {
+        sessionId: "sess-1",
+        toolCall: {
+          toolCallId: "call-tracked",
+          locations: [{ path: "/workspace/tracked.ts" }],
+          rawInput: {},
+        },
+        options: [
+          { optionId: "always", kind: "allow_always" },
+          { optionId: "reject", kind: "reject_once" },
+        ],
+      },
+    });
+
+    // Rejected onPermissionRequest promise also fails closed with cancelled
+    receive({
+      jsonrpc: "2.0",
+      id: 301,
+      method: "session/request_permission",
+      params: {
+        sessionId: "sess-1",
+        toolCall: { toolCallId: "call-other", name: "bash", kind: "execute", rawInput: {} },
+        options: [{ optionId: "once", kind: "allow_once" }],
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(sent.slice(-2)).toEqual([
+        { jsonrpc: "2.0", id: 300, result: { outcome: { outcome: "cancelled" } } },
+        { jsonrpc: "2.0", id: 301, result: { outcome: { outcome: "cancelled" } } },
+      ]),
+    );
+
+    expect(onPermissionRequest).toHaveBeenNthCalledWith(1, {
+      tool: "edit_file",
+      kind: "edit",
+      paths: ["/workspace/tracked.ts"],
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("withdraws a pending OpenCode permission prompt on $/cancel_request without answering", async () => {
+    const sent: unknown[] = [];
+    const signals = new Map<string, AbortSignal>();
+
+    const onPermissionRequest = vi.fn(
+      ({ tool, signal }: { tool: string; signal?: AbortSignal }) =>
+        new Promise<"allow_once" | "deny">((resolve) => {
+          if (signal) {
+            signals.set(tool, signal);
+            signal.addEventListener("abort", () => resolve("deny"));
+          }
+        }),
+    );
+
+    const invocation = openCodeAcpConversation({
+      ...baseRequest,
+      access: "workspace-write",
+      onPermissionRequest,
+    });
+
+    invocation.inputProtocol.start(
+      (message) => sent.push(message),
+      () => {},
+    );
+
+    const receive = (message: unknown) => invocation.inputProtocol.receive(JSON.stringify(message));
+    receive(initialize());
+    receive(session());
+    receive(modelReply("opencode-go/deepseek-v4.1-flash", "high"));
+
+    receive({
+      jsonrpc: "2.0",
+      id: 4,
+      result: { configOptions: [{ id: "effort", currentValue: "high" }] },
+    });
+
+    receive(modeReply("build"));
+
+    receive({
+      jsonrpc: "2.0",
+      id: 400,
+      method: "session/request_permission",
+      params: {
+        sessionId: "sess-1",
+        toolCall: {
+          toolCallId: "call-400",
+          name: "bash",
+          kind: "execute",
+          rawInput: { command: "sleep 5" },
+        },
+        options: [{ optionId: "once", kind: "allow_once" }],
+      },
+    });
+
+    receive({
+      jsonrpc: "2.0",
+      id: 401,
+      method: "session/request_permission",
+      params: {
+        sessionId: "sess-1",
+        toolCall: { toolCallId: "call-401", name: "webfetch", rawInput: {} },
+        options: [{ optionId: "once", kind: "allow_once" }],
+      },
+    });
+
+    await vi.waitFor(() => expect(signals.size).toBe(2));
+
+    receive({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: 400 } });
+    await vi.waitFor(() => expect(signals.get("bash")?.aborted).toBe(true));
+    expect(signals.get("webfetch")?.aborted).toBe(false);
+    await Promise.resolve();
+    expect(sent.some((msg) => (msg as { id?: unknown }).id === 400)).toBe(false);
+  });
+
+  it("builds openCodePermissionEnvironment for read-only and workspace-write access", () => {
+    const readOnlyEnv = openCodePermissionEnvironment("read-only");
+    expect(readOnlyEnv.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
+
+    expect(JSON.parse(readOnlyEnv.OPENCODE_CONFIG_CONTENT)).toEqual({
+      permission: {
+        bash: "ask",
+        edit: "deny",
+        webfetch: "ask",
+        external_directory: "ask",
+      },
+      agent: {
+        build: {
+          permission: { bash: "ask", edit: "deny", webfetch: "ask", external_directory: "ask" },
+        },
+        plan: {
+          permission: { bash: "ask", edit: "deny", webfetch: "ask", external_directory: "ask" },
+        },
+      },
+    });
+
+    const writeEnv = openCodePermissionEnvironment("workspace-write");
+    expect(writeEnv.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
+
+    expect(JSON.parse(writeEnv.OPENCODE_CONFIG_CONTENT)).toEqual({
+      permission: {
+        bash: "ask",
+        edit: "ask",
+        webfetch: "ask",
+        external_directory: "ask",
+      },
+      agent: {
+        build: {
+          permission: { bash: "ask", edit: "ask", webfetch: "ask", external_directory: "ask" },
+        },
+        plan: {
+          permission: { bash: "ask", edit: "ask", webfetch: "ask", external_directory: "ask" },
+        },
+      },
+    });
   });
 });

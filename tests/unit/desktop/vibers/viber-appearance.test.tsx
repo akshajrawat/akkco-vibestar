@@ -14,6 +14,7 @@ import { CreateViberDialog } from "../../../../apps/desktop/features/vibers/Crea
 import { ViberAvatar } from "../../../../apps/desktop/features/vibers/appearance/ViberAvatar";
 import { viberProfile } from "../../../helpers/viber-fixtures";
 import { mockDialog } from "../../../helpers/dialog";
+import { defined } from "../../../helpers/defined";
 
 const rpc = vi.fn();
 
@@ -174,14 +175,15 @@ it.each([
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed Viber" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(saved).toHaveBeenCalledOnce());
-    expect(saved.mock.calls[0][0]).toEqual({ ...original, revision: 2, name: "Renamed Viber" });
+    const firstSaved = defined(saved.mock.calls[0], "first saved call")[0];
+    expect(firstSaved).toEqual({ ...original, revision: 2, name: "Renamed Viber" });
 
     dialog.unmount();
 
     render(
       <CreateViberDialog
         profiles={[viberProfile]}
-        profile={saved.mock.calls[0][0]}
+        profile={firstSaved}
         saved={saved}
         close={close}
       />,
@@ -191,7 +193,7 @@ it.each([
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
 
-    expect(saved.mock.calls[1][0]).toEqual({
+    expect(defined(saved.mock.calls[1], "second saved call")[0]).toEqual({
       ...original,
       name: "Renamed Viber",
       revision: 3,

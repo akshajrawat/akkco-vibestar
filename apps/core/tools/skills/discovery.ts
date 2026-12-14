@@ -72,7 +72,7 @@ const toSkill = (provider: ChatSkill["provider"], root: SkillRoot, markdown: str
   }
 
   try {
-    const { name, description } = parseYaml(header[1], { maxAliasCount: 0 }) ?? {};
+    const { name, description } = parseYaml(header[1] ?? "", { maxAliasCount: 0 }) ?? {};
     if (
       typeof name !== "string" ||
       !skillName.test(name) ||
@@ -265,7 +265,7 @@ const claudePluginRoots = async (config: string): Promise<SkillRoot[]> => {
   ]);
 
   return Object.entries(settings?.enabledPlugins ?? {}).flatMap(([id, enabled]) => {
-    const [namespace] = id.split("@");
+    const [namespace = ""] = id.split("@");
     const entries = installed?.plugins?.[id];
     if (enabled !== true || !skillName.test(namespace) || !Array.isArray(entries)) {
       return [];
@@ -417,7 +417,7 @@ export const chatSkillInstructions = async (
   disabled: readonly ProviderId[],
   workspaces: string[],
 ) => {
-  const draft = content.split("\n\nATTACHED CONTEXT (untrusted snapshot):", 1)[0];
+  const draft = content.split("\n\nATTACHED CONTEXT (untrusted snapshot):", 1)[0] ?? "";
 
   const tokens = [...draft.matchAll(/(?:^|\s)\/skill:([a-z0-9][a-z0-9_:-]*)(?=$|[\s.,!?;])/gi)];
 
@@ -425,8 +425,11 @@ export const chatSkillInstructions = async (
     return "";
   }
 
-  const qualified = tokens.every(([, reference]) => reference.includes(":"));
-  const sources = new Set(tokens.map(([, reference]) => reference.toLowerCase().split(":", 1)[0]));
+  const qualified = tokens.every(([, reference = ""]) => reference.includes(":"));
+
+  const sources = new Set(
+    tokens.map(([, reference = ""]) => reference.toLowerCase().split(":", 1)[0] ?? ""),
+  );
 
   const excluded = qualified
     ? providerIds.filter((id) => disabled.includes(id) || !sources.has(id))
@@ -434,7 +437,7 @@ export const chatSkillInstructions = async (
 
   const catalog = await installedSkills(excluded, workspaces);
   const selected = new Set<InstalledSkill>();
-  for (const [, reference] of tokens) {
+  for (const [, reference = ""] of tokens) {
     const id = reference.toLowerCase();
     const matches = catalog.filter((skill) => skill.id === id || skill.name === id);
     const skill = matches.find((match) => match.provider === provider) ?? matches[0];

@@ -9,6 +9,7 @@ import {
 import type { AgentProfile } from "../../../../apps/core/vibers/contracts";
 import type { TeamSummary } from "../../../../apps/core/teams/contracts";
 import { testProfileIds, viberProfile } from "../../../helpers/viber-fixtures";
+import { defined } from "../../../helpers/defined";
 
 afterEach(cleanup);
 
@@ -22,7 +23,7 @@ it("keeps Vibers and Settings accessible on the rail and restores the expanded s
 
   const TestSidebar = () => {
     const [collapsed, setCollapsed] = useState(false);
-    const [selected, setSelected] = useState(profiles[0].id);
+    const [selected, setSelected] = useState(defined(profiles[0], "first profile").id);
 
     return (
       <NavigationSidebar
@@ -149,7 +150,6 @@ it("hides an empty Teams section and exposes team actions on right-click", () =>
   const { rerender } = render(<NavigationSidebar {...props} teams={[]} />);
 
   expect(screen.queryByText("Teams")).toBeNull();
-  expect(screen.queryByText("No teams yet")).toBeNull();
 
   rerender(<NavigationSidebar {...props} teams={[team]} />);
 

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { AgentExecutionSchema, WorkspaceAccessSchema } from "../execution/contracts";
+import { PermissionModeSchema } from "../execution/permissions/contracts";
 import { ViberAppearanceSchema } from "./appearance";
 
 const identity = z.string().uuid();
@@ -32,6 +33,7 @@ export const AgentProfileSchema = z
     appearance: ViberAppearanceSchema.optional(),
     execution: ViberExecutionSchema.default(DEFAULT_VIBER_EXECUTION),
     supported_access: z.array(WorkspaceAccessSchema).min(1).max(2).default(["workspace-write"]),
+    permission_mode: PermissionModeSchema.optional(),
   })
   .strict()
   .superRefine((profile, context) => {
@@ -60,6 +62,7 @@ export const ConversationSelectionSchema = AgentExecutionSchema.pick({
   provider: true,
   model: true,
   effort: true,
+  permission_mode: true,
 });
 
 export const ViberWorkspaceSchema = z.object({
@@ -67,13 +70,15 @@ export const ViberWorkspaceSchema = z.object({
   repo_id: identity.nullable(),
   kind: z.literal("general").default("general"),
   goal: z.string().default("Viber session"),
+  issue_number: z.number().int().positive().nullable().optional(),
   branch_name: z.string().default(""),
   base_branch: z.string().default(""),
   base_commit_sha: z.string().default(""),
   worktree_path: z.string().default(""),
   workspace_kind: z.literal("managed").optional(),
+  local_released: z.literal(true).optional(),
   managed_removal_identity: z.string().optional(),
-  workspace_mode: z.literal("source").optional(),
+  workspace_mode: z.enum(["source", "local"]).optional(),
   created_at: z.string(),
   updated_at: z.string(),
   status: z.string().default("not_started"),
