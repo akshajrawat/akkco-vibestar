@@ -7,6 +7,7 @@ import { configurationError } from "../../../apps/core/execution/providers/contr
 import { AgentRunner } from "../../../apps/core/execution/agents/agent-runner";
 import { GitWorkspace } from "../../../apps/core/workspace/git/worktrees";
 import { Database } from "../../../apps/core/storage/database";
+import { defined } from "../../helpers/defined";
 
 vi.mock(import("../../../apps/core/execution/runtime/process"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -89,7 +90,7 @@ it("marks authenticated Antigravity connected from official model discovery", as
 
   expect(
     configurationError(d, {
-      model: d.models[0].id,
+      model: defined(d.models[0], "first detected model").id,
       effort: "low",
       timeout_secs: 30,
     }),

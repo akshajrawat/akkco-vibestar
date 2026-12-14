@@ -98,23 +98,27 @@ export class ViberDelegations {
   /** Busy in its own chat, a scheduled run, a Team, or answering another Viber's message. */
   private busy = (profileId: string) => {
     const chat = this.chat(profileId);
-    const chatKey = chat && `viber:${chat}`;
-    return (
+    if (
       // A turn whose outcome could not be recorded no longer blocks its target; restart settles it.
       this.store.running(profileId).some(({ id }) => this.pending.has(id)) ||
       this.host.db.all(
         "SELECT 1 FROM viber_team_messages WHERE profile_id=? AND status IN ('queued','running')",
         profileId,
-      ).length > 0 ||
-      Boolean(
-        chat &&
-        (this.host.isActive(chatKey) ||
-          this.scheduling.isQueued(chatKey) ||
-          this.host.db.all(
-            "SELECT 1 FROM viber_messages WHERE session_id=? AND status='pending'",
-            chat,
-          ).length > 0),
-      )
+      ).length > 0
+    ) {
+      return true;
+    }
+
+    if (!chat) {
+      return false;
+    }
+
+    const chatKey = `viber:${chat}`;
+    return (
+      this.host.isActive(chatKey) ||
+      this.scheduling.isQueued(chatKey) ||
+      this.host.db.all("SELECT 1 FROM viber_messages WHERE session_id=? AND status='pending'", chat)
+        .length > 0
     );
   };
 
@@ -374,13 +378,18 @@ export class ViberDelegations {
         continue;
       }
 
+      const [first] = delegations;
+      if (!first) {
+        throw new AdeError("internal", "Expected at least one resumable delegation.");
+      }
+
       const messageId = randomUUID();
       let turn: ReturnType<Engine["viberSessions"]["deliver"]>;
       try {
         turn = this.host.viberSessions.deliver(
           {
             session_id: sessionId,
-            profile_id: delegations[0].source_profile_id,
+            profile_id: first.source_profile_id,
             request_id: messageId,
             content: resumeMessage(delegations),
             history_ids: [],

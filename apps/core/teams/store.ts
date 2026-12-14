@@ -6,7 +6,9 @@ import { redact } from "../execution/runtime/process";
 import type { Database } from "../storage/database";
 import { ViberWorkspaceSchema, type AgentProfile, type ViberWorkspace } from "../vibers/contracts";
 import { threadConfiguration, ViberStore } from "../vibers/store";
-import { historyTool, type HistoryItem } from "../vibers/continuity/handoff";
+import type { HistoryItem } from "../vibers/continuity/handoff";
+import { contextTool } from "../vibers/continuity/context";
+import { searchHistory } from "../vibers/continuity/history-search";
 import { ConversationSelectionSchema } from "../vibers/contracts";
 import {
   teamMessagePageSize,
@@ -229,10 +231,11 @@ export class TeamStore {
       return { run: null, events: [] };
     }
 
-    const run = this.db.all<NonNullable<TeamDiagnostics["run"]>>(
-      "SELECT * FROM utility_runs WHERE id=?",
-      run_id,
-    )[0];
+    const run =
+      this.db.all<NonNullable<TeamDiagnostics["run"]>>(
+        "SELECT * FROM utility_runs WHERE id=?",
+        run_id,
+      )[0] ?? null;
 
     return { run, events: this.runEvents(run_id) };
   };
@@ -300,10 +303,11 @@ export class TeamStore {
     }
 
     const chat = this.db.all<{ selection: string }>(
-      "SELECT COALESCE(opencode_selection,selection) AS selection FROM viber_sessions WHERE profile_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 1",
+      "SELECT selection FROM viber_sessions WHERE profile_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 1",
       profileId,
     )[0]?.selection;
 
+    // A team member follows its chat's model, but not that chat's permission mode.
     const { provider, model, effort } = chat
       ? ConversationSelectionSchema.parse(JSON.parse(chat))
       : this.profiles.profile(profileId).execution;
@@ -313,6 +317,21 @@ export class TeamStore {
 
   chooseModel = (teamId: string, profileId: string, selection: TeamMemberSelection) => {
     this.profile(profileId);
+
+    // Providers fix their permission flags when a turn starts, so the mode cannot change mid-turn.
+    if (
+      selection.permission_mode !== this.memberModel(teamId, profileId).selection.permission_mode &&
+      this.db.all(
+        "SELECT 1 FROM viber_team_messages WHERE team_id=? AND profile_id=? AND status='running'",
+        teamId,
+        profileId,
+      ).length
+    ) {
+      throw new AdeError(
+        "busy",
+        "Wait for this Viber's reply to finish before changing its permission mode.",
+      );
+    }
 
     const changed = this.db.run(
       "UPDATE viber_team_participants SET selection=? WHERE team_id=? AND profile_id=?",
@@ -359,7 +378,7 @@ export class TeamStore {
   private nextPublication = () =>
     this.db.all<{ next: number }>(
       "SELECT COALESCE(MAX(published_order),0)+1 AS next FROM viber_team_messages",
-    )[0].next;
+    )[0]?.next ?? 1;
 
   postSchedule = (teamId: string, profileId: string, content: string) => {
     this.db.run(
@@ -375,16 +394,19 @@ export class TeamStore {
     );
   };
 
-  historyTool = (teamId: string, through: number) =>
-    historyTool(() =>
-      this.db.all<HistoryItem>(
-        `SELECT id, CASE WHEN profile_id IS NULL THEN 'user' ELSE 'assistant' END AS role,
-          'message' AS kind,status,sender_name || ': ' || content AS content
+  contextTool = (teamId: string, through: number) =>
+    contextTool({
+      history: () =>
+        this.db.all<HistoryItem>(
+          `SELECT id, CASE WHEN profile_id IS NULL THEN 'user' ELSE 'assistant' END AS role,
+          'message' AS kind,status,created_at,sender_name || ': ' || content AS content
          FROM viber_team_messages WHERE team_id=? AND published_order<=? ORDER BY published_order`,
-        teamId,
-        through,
-      ),
-    );
+          teamId,
+          through,
+        ),
+      search: (query, offset, limit) =>
+        searchHistory(this.db, { teamId, through }, query, offset, limit),
+    });
 
   submit = (input: TeamInput) =>
     this.db.transaction(() => {
@@ -664,12 +686,6 @@ export class TeamStore {
        SELECT 1 FROM viber_sessions
        WHERE json_extract(thread,'$.provider')=? AND json_extract(thread,'$.thread_id')=?
        UNION ALL
-       SELECT 1 FROM viber_sessions
-       WHERE ?='opencode' AND ? IN (
-         json_extract(opencode_thread,'$.thread_id'),
-         json_extract(opencode_active_thread,'$.thread_id')
-       )
-       UNION ALL
        SELECT 1 FROM viber_team_threads
        WHERE provider=? AND thread_id=? AND (team_id<>? OR profile_id<>? OR ? IS NULL)
        UNION ALL
@@ -677,8 +693,6 @@ export class TeamStore {
        WHERE json_extract(r.execution,'$.configuration.provider')=? AND r.conversation_id=?
          AND r.id<>? AND (? IS NULL OR m.team_id IS NOT ? OR m.profile_id IS NOT ?)
        LIMIT 1`,
-      provider,
-      threadId,
       provider,
       threadId,
       provider,

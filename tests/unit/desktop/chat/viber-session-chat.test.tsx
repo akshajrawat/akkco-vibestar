@@ -14,6 +14,19 @@ import { ViberSessionChat } from "../../../../apps/desktop/features/vibers/conve
 import { TitleBarSlot } from "../../../../apps/desktop/components/ui/TitleBarSlot";
 import { viberProfile } from "../../../helpers/viber-fixtures";
 import { mockDialog } from "../../../helpers/dialog";
+import { defined } from "../../../helpers/defined";
+import type { PermissionRequest } from "../../../../apps/core/execution/permissions/contracts";
+
+/** Moves the open reasoning slider to the named effort. */
+const chooseEffort = (effort: string) => {
+  const slider = screen.getByRole("slider", { name: "Reasoning effort" });
+  fireEvent.keyDown(slider, { key: "Home" });
+  for (let step = 0; step < 10 && slider.getAttribute("aria-valuetext") !== effort; step++) {
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+  }
+
+  expect(slider.getAttribute("aria-valuetext")).toBe(effort);
+};
 
 vi.mock("../../../../apps/desktop/hooks/useWorkspace", () => ({
   useProviders: () => ({
@@ -244,8 +257,8 @@ it("restores the saved model and retries a send with the picker selection and no
   fireEvent.click(picker);
   fireEvent.click(screen.getByRole("button", { name: "Antigravity" }));
   fireEvent.click(screen.getByRole("option", { name: "Gemini 3.8 Flash" }));
-  fireEvent.click(screen.getByRole("button", { name: "High" }));
-  fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
+  chooseEffort("High");
+  fireEvent.keyDown(screen.getByRole("slider", { name: "Reasoning effort" }), { key: "Escape" });
 
   expect(picker.getAttribute("aria-expanded")).toBe("false");
   expect(composerValue(draft)).toBe("Follow up");
@@ -262,7 +275,9 @@ it("restores the saved model and retries a send with the picker selection and no
   });
 
   expect(
-    rpc.mock.calls.map(([method]) => method).filter((method) => method !== "viber.session.select"),
+    rpc.mock.calls
+      .map(([method]) => method)
+      .filter((method) => method !== "viber.session.select" && method !== "viber.permission.list"),
   ).toEqual(["viber.session.detail"]);
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -276,7 +291,7 @@ it("restores the saved model and retries a send with the picker selection and no
   const sends = rpc.mock.calls.filter(([method]) => method === "viber.session.send");
   expect(sends[0]).toEqual(sends[1]);
 
-  expect(sends[0][1]).toMatchObject({
+  expect(defined(sends[0], "first send call")[1]).toMatchObject({
     session_id: sessionId,
     profile_id: viberProfile.id,
     content: "Follow up",
@@ -314,7 +329,9 @@ it("keeps the draft when model validation blocks a send", async () => {
   expect((await screen.findByRole("status")).textContent).toMatch(/does not support 'high' effort/);
 
   expect(
-    rpc.mock.calls.map(([method]) => method).filter((method) => method !== "viber.session.select"),
+    rpc.mock.calls
+      .map(([method]) => method)
+      .filter((method) => !["viber.session.select", "viber.permission.list"].includes(method)),
   ).toEqual(["viber.session.detail"]);
 
   expect(composerValue(draft)).toBe("Keep this until the model is corrected");
@@ -332,12 +349,25 @@ it("keeps an unsent draft when the provider fails an accepted turn", async () =>
 
   const detail = { ...stored, session: { ...stored.session, id: session } };
 
-  rpc
-    .mockResolvedValueOnce({ ...detail, messages: [{ ...turn, status: "pending" }] })
-    .mockResolvedValueOnce({
-      ...detail,
-      messages: [{ ...turn, status: "failed", error: "Provider exited unexpectedly" }],
-    });
+  let details = 0;
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.permission.list") {
+      return [];
+    }
+
+    if (method === "viber.session.detail") {
+      details++;
+      return details === 1
+        ? { ...detail, messages: [{ ...turn, status: "pending" }] }
+        : {
+            ...detail,
+            messages: [{ ...turn, status: "failed", error: "Provider exited unexpectedly" }],
+          };
+    }
+
+    return null;
+  });
 
   Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
   const view = render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
@@ -529,7 +559,7 @@ it("offers Continue without review after Stop settles and sends it once on click
     ],
   ]);
 
-  expect(sends()[0][1].request_id).not.toBe(runningTurn.id);
+  expect(defined(sends()[0], "continue send call")[1].request_id).not.toBe(runningTurn.id);
 });
 
 it("keeps a draft through Stop and switches between Send and Continue as it changes", async () => {
@@ -559,8 +589,9 @@ it("keeps a draft through Stop and switches between Send and Continue as it chan
     ],
   ]);
 
-  expect(sends()[0][1]).not.toHaveProperty("continue_message_id");
-  expect(sends()[0][1].acknowledge_uncertain).toBe(true);
+  const sendPayload = defined(sends()[0], "send call")[1];
+  expect(sendPayload).not.toHaveProperty("continue_message_id");
+  expect(sendPayload.acknowledge_uncertain).toBe(true);
 });
 
 it("shows ordinary Send after Stop when the stopped turn has no usable session", async () => {
@@ -601,15 +632,45 @@ it("hides a definitively rejected Continue until a fresh detail confirms eligibi
     rejectRefresh = reject;
   });
 
-  rpc
-    .mockResolvedValueOnce(detail)
-    .mockRejectedValueOnce({
-      kind: "recovery",
-      message: "The stopped turn's session is no longer available.",
-    })
-    .mockReturnValueOnce(refresh);
+  let details = 0;
+  let sendsCount = 0;
 
-  rpc.mockResolvedValueOnce({ ...detail, continuable_message_id: null }).mockResolvedValue(detail);
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.permission.list") {
+      return [];
+    }
+
+    if (method === "viber.session.send") {
+      sendsCount++;
+      if (sendsCount === 1) {
+        throw {
+          kind: "recovery",
+          message: "The stopped turn's session is no longer available.",
+        };
+      }
+
+      return {};
+    }
+
+    if (method === "viber.session.detail") {
+      details++;
+      if (details === 1) {
+        return detail;
+      }
+
+      if (details === 2) {
+        return refresh;
+      }
+
+      if (details === 3) {
+        return { ...detail, continuable_message_id: null };
+      }
+
+      return detail;
+    }
+
+    return null;
+  });
 
   Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
 
@@ -626,7 +687,7 @@ it("hides a definitively rejected Continue until a fresh detail confirms eligibi
   expect(screen.queryByRole("button", continueButton)).toBeNull();
   await act(async () => rejectRefresh(new Error("Detail unavailable")));
   expect(screen.queryByRole("button", continueButton)).toBeNull();
-  expect(rpc).toHaveBeenCalledTimes(3);
+  expect(rpc.mock.calls.filter(([method]) => method !== "viber.permission.list")).toHaveLength(3);
 
   await act(async () => rerender(chat(1)));
   expect(screen.queryByRole("button", continueButton)).toBeNull();
@@ -637,7 +698,10 @@ it("hides a definitively rejected Continue until a fresh detail confirms eligibi
   fireEvent.click(await screen.findByRole("button", continueButton));
   const sends = rpc.mock.calls.filter(([method]) => method === "viber.session.send");
   expect(sends).toHaveLength(2);
-  expect(sends[1][1].request_id).not.toBe(sends[0][1].request_id);
+
+  expect(defined(sends[1], "second send call")[1].request_id).not.toBe(
+    defined(sends[0], "first send call")[1].request_id,
+  );
 });
 
 it("retries Continue with the same request ID and payload after a lost response", async () => {
@@ -765,14 +829,14 @@ it.each([true, false])(
     render(<ViberSessionChat sessionId={sessionId} profile={viberProfile} revision={0} />);
     await screen.findByText(turn.content);
     fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
-    fireEvent.click(screen.getByRole("button", { name: "Medium" }));
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
+    fireEvent.click(screen.getByRole("option", { name: "Gemini 3.8 Flash" }));
+    chooseEffort("Medium");
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Reasoning effort" }), { key: "Escape" });
     expect(screen.queryByText("Context handoff pending")).toBeNull();
 
     fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
     fireEvent.click(screen.getByRole("option", { name: "Persisted Model" }));
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
 
     const status = screen.getByRole("status");
     expect(status.textContent).toContain("Context handoff pending");
@@ -782,7 +846,9 @@ it.each([true, false])(
     expect(
       rpc.mock.calls
         .map(([method]) => method)
-        .filter((method) => method !== "viber.session.select"),
+        .filter(
+          (method) => method !== "viber.session.select" && method !== "viber.permission.list",
+        ),
     ).toEqual(["viber.session.detail"]);
 
     if (!unsent) {
@@ -945,8 +1011,10 @@ it("shows the failure beside its prompt and starts a new request when the retain
   );
 
   const sends = rpc.mock.calls.filter(([method]) => method === "viber.session.send");
-  expect(sends[0][1].request_id).not.toBe(sends[1][1].request_id);
-  expect(sends[1][1].content).toBe(sends[0][1].content);
+  const firstSend = defined(sends[0], "first send call")[1];
+  const secondSend = defined(sends[1], "second send call")[1];
+  expect(firstSend.request_id).not.toBe(secondSend.request_id);
+  expect(secondSend.content).toBe(firstSend.content);
 });
 
 it("resends the identical request after a lost response and remount", async () => {
@@ -996,7 +1064,7 @@ it("resends the identical request after a lost response and remount", async () =
 
   const sends = rpc.mock.calls.filter(([method]) => method === "viber.session.send");
   expect(sends[0]).toEqual(sends[1]);
-  expect(sends[0][1].acknowledge_uncertain).toBe(true);
+  expect(defined(sends[0], "first send call")[1].acknowledge_uncertain).toBe(true);
 });
 
 it("enforces Viber Workspace sharing permissions without re-prompting on lost-response retry", async () => {
@@ -1056,7 +1124,7 @@ it("enforces Viber Workspace sharing permissions without re-prompting on lost-re
   const sends = rpc.mock.calls.filter(([method]) => method === "viber.session.send");
   expect(sends[0]).toEqual(sends[1]);
 
-  expect(sends[0][1]).toMatchObject({
+  expect(defined(sends[0], "first send call")[1]).toMatchObject({
     acknowledge_uncertain: true,
     shared_computer: true,
   });
@@ -1151,10 +1219,25 @@ it("keeps the same expandable activity row as the provider starts", async () => 
 
   const runId = crypto.randomUUID();
 
-  rpc.mockResolvedValueOnce({ ...stored, queued: true, messages: [turn] }).mockResolvedValueOnce({
-    ...stored,
-    messages: [{ ...turn, run_id: runId }],
-    runs: [{ id: runId, provider: "codex", started_at: createdAt, status: "running" }],
+  let details = 0;
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.permission.list") {
+      return [];
+    }
+
+    if (method === "viber.session.detail") {
+      details++;
+      return details === 1
+        ? { ...stored, queued: true, messages: [turn] }
+        : {
+            ...stored,
+            messages: [{ ...turn, run_id: runId }],
+            runs: [{ id: runId, provider: "codex", started_at: createdAt, status: "running" }],
+          };
+    }
+
+    return null;
   });
 
   Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
@@ -1223,7 +1306,7 @@ it("keeps a stopped Claude prompt editable when no native session can continue",
   fireEvent.click(screen.getByRole("button", { name: "Edit original prompt" }));
 
   expect(composerValue(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }))).toBe(
-    stored.messages[0].content,
+    defined(stored.messages[0], "stored first message").content,
   );
 
   expect(rpc.mock.calls.map(([method]) => method)).not.toContain("viber.session.send");
@@ -1425,15 +1508,15 @@ it("shows the selected native session's context reading as a title bar ring", as
 
   const picker = screen.getByRole("combobox", { name: "Model" });
 
-  const choose = (provider: string, model: string, effort: string) => {
+  const choose = (provider: string, model: string) => {
     fireEvent.click(picker);
     fireEvent.click(screen.getByRole("button", { name: provider }));
     fireEvent.click(screen.getByRole("option", { name: model }));
-    fireEvent.click(screen.getByRole("button", { name: effort }));
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search model" }), { key: "Escape" });
   };
 
-  choose("Antigravity", "Gemini 3.8 Flash", "High");
+  choose("Antigravity", "Gemini 3.8 Flash");
+  chooseEffort("High");
+  fireEvent.keyDown(screen.getByRole("slider", { name: "Reasoning effort" }), { key: "Escape" });
   const empty = screen.getByRole("button", { name: "Context usage: No context reading yet" });
   expect(empty.closest(".context-meter-empty")).toBeTruthy();
   fireEvent.click(empty);
@@ -1444,12 +1527,145 @@ it("shows the selected native session's context reading as a title bar ring", as
 
   fireEvent.click(empty);
 
-  choose("Codex", "Persisted Model", "Low");
+  // A model with a single reasoning level is selected without opening the slider.
+  choose("Codex", "Persisted Model");
   expect(screen.getByRole("button", { name: /^Context usage: 20%/ })).toBeTruthy();
 
   expect(
-    rpc.mock.calls.map(([method]) => method).filter((method) => method !== "viber.session.select"),
+    rpc.mock.calls
+      .map(([method]) => method)
+      .filter((method) => !["viber.session.select", "viber.permission.list"].includes(method)),
   ).toEqual(["viber.session.detail"]);
 
   slot.remove();
+});
+
+it("shows pending permission cards with Waiting for approval, responds, refreshes on permissions.changed, and updates permission_mode", async () => {
+  const session = crypto.randomUUID();
+
+  const pendingTurn = {
+    id: crypto.randomUUID(),
+    role: "user",
+    content: "Run the tests",
+    status: "pending",
+    created_at: createdAt,
+  };
+
+  let listener: ((event: { event: string; session_id?: string }) => void) | undefined;
+
+  let requests: PermissionRequest[] = [
+    {
+      id: "perm-session-1",
+      session_id: session,
+      run_id: "run-1",
+      tool: "bash",
+      kind: "command",
+      command: "npm test",
+      cwd: "/workspace/repo",
+      paths: [],
+      summary: "Run tests",
+      created_at: createdAt,
+    },
+  ];
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.session.detail") {
+      return { ...stored, session: { ...stored.session, id: session }, messages: [pendingTurn] };
+    }
+
+    if (method === "viber.permission.list") {
+      return requests;
+    }
+
+    if (method === "viber.permission.respond") {
+      requests = [];
+      return { ok: true };
+    }
+
+    return null;
+  });
+
+  Object.defineProperty(window, "vibestar", {
+    configurable: true,
+    value: {
+      rpc,
+      subscribe: (cb: typeof listener) => {
+        listener = cb;
+        return () => {};
+      },
+    },
+  });
+
+  render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
+
+  await screen.findByRole("region", { name: "Permission request: bash" });
+  expect(screen.getByText("Waiting for approval…")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith("viber.permission.respond", {
+      session_id: session,
+      request_id: "perm-session-1",
+      decision: "allow_once",
+    }),
+  );
+
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Permission request: bash" })).toBeNull(),
+  );
+
+  requests = [
+    {
+      id: "perm-session-2",
+      session_id: session,
+      run_id: "run-1",
+      tool: "write_file",
+      kind: "edit",
+      cwd: "/workspace/repo",
+      paths: ["/workspace/repo/file.ts"],
+      summary: "Edit file",
+      created_at: createdAt,
+    },
+  ];
+
+  act(() => {
+    listener?.({ event: "permissions.changed", session_id: session });
+  });
+
+  await screen.findByRole("region", { name: "Permission request: write_file" });
+});
+
+it("updates session selection with permission_mode from PermissionModePicker", async () => {
+  const session = crypto.randomUUID();
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.session.detail") {
+      return { ...stored, session: { ...stored.session, id: session } };
+    }
+
+    if (method === "viber.permission.list") {
+      return [];
+    }
+
+    return null;
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberSessionChat sessionId={session} profile={viberProfile} revision={0} />);
+
+  const trigger = await screen.findByRole("button", { name: "Permissions" });
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /Supervised/ }));
+
+  expect(rpc).toHaveBeenCalledWith("viber.session.select", {
+    session_id: session,
+    profile_id: viberProfile.id,
+    selection: {
+      provider: "codex",
+      model: "persisted-model",
+      effort: "low",
+      permission_mode: "supervised",
+    },
+  });
 });

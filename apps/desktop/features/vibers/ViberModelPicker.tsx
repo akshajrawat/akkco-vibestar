@@ -1,8 +1,14 @@
-import { useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check } from "lucide-react";
 
 import type { AgentProfile } from "../../../core/vibers/contracts";
-import { defaultSettings, type ProviderPreferences } from "../../../core/domain";
+import {
+  defaultSettings,
+  providerIds,
+  type ProviderId,
+  type ProviderPreferences,
+} from "../../../core/domain";
 import {
   enabledCatalog,
   modelAvailabilityError,
@@ -12,20 +18,11 @@ import {
   type ProviderDetection,
 } from "../../../core/execution/providers/contracts";
 import { useProviders } from "../../hooks/useWorkspace";
-import { Select } from "../../components/ui/Select";
+import { useOverlayPortal } from "../../components/ui/WorkspaceOverlay";
 import { ProviderIcon } from "../../components/ui/ProviderIcon";
+import { effortNames, ReasoningEffortCard } from "./ReasoningEffortCard";
 
-const effortNames: Record<string, string> = {
-  default: "Automatic",
-  none: "None",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra High",
-  max: "Max",
-  ultra: "Ultra",
-};
+const collapsedCount = 4;
 
 export const modelName = (name: string) =>
   name
@@ -39,6 +36,18 @@ interface ModelGroup {
   variants: ProviderDetection["models"];
   efforts: string[];
 }
+
+interface ModelOption {
+  value: string;
+  label: string;
+  icon: React.ReactNode;
+  disabled: boolean;
+}
+
+const adjustableFor = (provider: string, efforts: readonly string[]) =>
+  provider === "claude" || (efforts.length === 1 && efforts[0] === "default")
+    ? efforts.filter((effort) => effort !== "default")
+    : [...efforts];
 
 const groupModels = (provider: string, models: ProviderDetection["models"]) => {
   const groups = new Map<string, ModelGroup>();
@@ -78,34 +87,60 @@ const groupModels = (provider: string, models: ProviderDetection["models"]) => {
   return [...groups.values()];
 };
 
+/** Provider-tabbed model picker with an inline reasoning effort slider card. */
 export const ViberModelPicker = ({
   execution,
   change,
   disabled = false,
   providerPreferences = defaultSettings,
+  providers: offered = providerIds,
 }: {
   execution: AgentProfile["execution"];
   change: (execution: AgentProfile["execution"]) => void;
   disabled?: boolean;
   providerPreferences?: ProviderPreferences;
+  /** Providers the picker offers; others stay hidden. */
+  providers?: readonly ProviderId[];
 }) => {
   const { disabled_models: disabledModels, disabled_providers: disabledProviders } =
     providerPreferences;
 
   const { providers, loading, error, refresh } = useProviders();
+  const overlay = useOverlayPortal();
+  const generated = useId();
+  const listId = `${generated}-options`;
 
-  const enabledProviders = (["codex", "antigravity", "opencode", "claude"] as const).filter(
-    (provider) => !disabledProviders.includes(provider),
+  const enabledProviders = offered.filter((provider) => !disabledProviders.includes(provider));
+
+  const initialProvider = useCallback(
+    (provider: AgentProfile["execution"]["provider"]) =>
+      disabledProviders.includes(provider) ? (enabledProviders[0] ?? provider) : provider,
+    [disabledProviders, enabledProviders],
   );
 
-  const initialProvider = (provider: AgentProfile["execution"]["provider"]) =>
-    disabledProviders.includes(provider) ? (enabledProviders[0] ?? provider) : provider;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const sliderRef = useRef<HTMLDivElement>(null);
+
+  const [open, setOpen] = useState(false);
+  const openedRef = useRef(false);
+  const committedRef = useRef<AgentProfile["execution"]>(execution);
 
   const [browsingProvider, setBrowsingProvider] = useState(() =>
     initialProvider(execution.provider),
   );
 
   const [draft, setDraft] = useState<AgentProfile["execution"] | null>(null);
+  const draftRef = useRef<AgentProfile["execution"] | null>(null);
+  draftRef.current = draft;
+
+  const [showAll, setShowAll] = useState(false);
+  const [active, setActive] = useState("");
+  const [reasoningOpen, setReasoningOpen] = useState(false);
+  const [reasoningFocusTick, setReasoningFocusTick] = useState(0);
+  const [position, setPosition] = useState({ left: 0, top: 0, width: 360, maxHeight: 420 });
+
   const current = draft || execution;
   const reported = (provider: string) => providers.find((item) => item.provider === provider);
   const reportedBrowsing = reported(browsingProvider);
@@ -163,15 +198,9 @@ export const ViberModelPicker = ({
   const selectedEfforts =
     selectedGroup?.efforts || supportedEfforts(selectedProvider, current.model);
 
-  const adjustableEfforts =
-    current.provider === "claude" ||
-    (selectedEfforts.length === 1 && selectedEfforts[0] === "default")
-      ? selectedEfforts.filter((effort) => effort !== "default")
-      : selectedEfforts;
+  const adjustableEfforts = adjustableFor(current.provider, selectedEfforts);
 
-  const efforts = sameProvider ? adjustableEfforts : [];
-
-  const options = groups.map((group) => ({
+  const options: ModelOption[] = groups.map((group) => ({
     value: `${browsingProvider}:${group.id}`,
     label: group.label,
     icon: <ProviderIcon provider={browsingProvider} model={group.id} />,
@@ -196,6 +225,16 @@ export const ViberModelPicker = ({
     });
   }
 
+  const preview = options.filter(
+    (option, index) => index < collapsedCount || option.value === value,
+  );
+
+  const collapsed = !showAll && preview.length < options.length;
+  const filtered = collapsed ? preview : options;
+  const available = filtered.filter((option) => !option.disabled);
+  const currentOption = available.find((option) => option.value === active) || available[0];
+  const activeId = currentOption ? `${listId}-${options.indexOf(currentOption)}` : undefined;
+
   const browsingName = providerNames[browsingProvider];
 
   const discoveryMessage =
@@ -218,118 +257,388 @@ export const ViberModelPicker = ({
         ? discoveryMessage
         : null;
 
+  const showReasoningCard = reasoningOpen && sameProvider && adjustableEfforts.length > 1;
+
+  const commitChange = useCallback(
+    (next: AgentProfile["execution"]) => {
+      if (JSON.stringify(next) !== JSON.stringify(committedRef.current)) {
+        committedRef.current = next;
+        change(next);
+      }
+    },
+    [change],
+  );
+
+  const close = useCallback(
+    (restore = true, pendingDraft?: AgentProfile["execution"] | null) => {
+      if (!openedRef.current) {
+        return;
+      }
+
+      openedRef.current = false;
+      setOpen(false);
+      setReasoningOpen(false);
+      const finalDraft = pendingDraft !== undefined ? pendingDraft : draftRef.current;
+      if (finalDraft) {
+        commitChange(finalDraft);
+      }
+
+      draftRef.current = null;
+      setDraft(null);
+      setBrowsingProvider(initialProvider((finalDraft ?? execution).provider));
+      if (restore) {
+        triggerRef.current?.focus();
+      }
+    },
+    [commitChange, execution, initialProvider],
+  );
+
+  const openPicker = (expand = false, edge?: "first" | "last") => {
+    openedRef.current = true;
+    committedRef.current = execution;
+    draftRef.current = execution;
+    setDraft(execution);
+    setBrowsingProvider(initialProvider(execution.provider));
+    setShowAll(expand);
+    setReasoningOpen(false);
+
+    if (edge === "first") {
+      setActive(options.find((option) => !option.disabled)?.value || "");
+    } else if (edge === "last") {
+      setActive([...options].reverse().find((option) => !option.disabled)?.value || "");
+    } else {
+      setActive(value);
+    }
+
+    setOpen(true);
+    if (!loading && !reportedSelected?.models.length) {
+      void refresh();
+    }
+  };
+
+  useLayoutEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    const place = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) {
+        return;
+      }
+
+      const width = Math.min(Math.max(rect.width, 360), window.innerWidth - 24);
+      const below = window.innerHeight - rect.bottom - 18;
+      const above = rect.top - 18;
+      const popup = popupRef.current;
+
+      const contentHeight =
+        (popup?.querySelector("[role='group']")?.getBoundingClientRect().height || 0) +
+        (popup?.querySelector("[role='listbox']")?.scrollHeight || 0) +
+        (popup?.querySelector("[aria-label='Reasoning effort']")?.getBoundingClientRect().height ||
+          0) +
+        20;
+
+      const desiredHeight = Math.min(420, contentHeight > 20 ? contentHeight : 400);
+
+      const useBelow = below >= Math.min(desiredHeight, above);
+      const maxHeight = Math.max(180, Math.min(desiredHeight, useBelow ? below : above));
+      const top = useBelow ? rect.bottom + 6 : Math.max(12, rect.top - maxHeight - 6);
+
+      setPosition({
+        left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
+        top,
+        width,
+        maxHeight,
+      });
+    };
+
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, showReasoningCard, browsingProvider, showAll]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    if (showReasoningCard) {
+      sliderRef.current?.focus();
+    } else {
+      listRef.current?.focus();
+    }
+  }, [open, showReasoningCard, reasoningFocusTick]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    const dismiss = (event: PointerEvent) => {
+      if (
+        !popupRef.current?.contains(event.target as Node) &&
+        !triggerRef.current?.contains(event.target as Node)
+      ) {
+        close(false);
+      }
+    };
+
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [open, close]);
+
+  useEffect(() => {
+    if (open && activeId) {
+      document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [open, activeId]);
+
+  const chooseOption = (option: ModelOption) => {
+    if (option.disabled || disabled || triggerRef.current?.matches(":disabled")) {
+      return;
+    }
+
+    const separator = option.value.indexOf(":");
+    const provider = option.value.slice(0, separator) as typeof current.provider;
+    const id = option.value.slice(separator + 1);
+    const group = groups.find((item) => item.id === id);
+    if (!group) {
+      return;
+    }
+
+    const groupAdjustable = adjustableFor(provider, group.efforts);
+    const validEfforts = groupAdjustable.length > 0 ? groupAdjustable : group.efforts;
+
+    const effort = validEfforts.includes(current.effort)
+      ? current.effort
+      : validEfforts[0] || current.effort;
+
+    const model =
+      group.variants.find((item) => item.supportedEfforts.includes(effort)) || group.variants[0];
+
+    const next: AgentProfile["execution"] = {
+      ...current,
+      provider,
+      model: model?.id || id,
+      effort,
+    };
+
+    draftRef.current = next;
+    setDraft(next);
+    setActive(option.value);
+
+    if (groupAdjustable.length > 1) {
+      setReasoningOpen(true);
+      setReasoningFocusTick((tick) => tick + 1);
+    } else {
+      close(true, next);
+    }
+  };
+
+  const handleSelectEffort = (effort: string) => {
+    const nextModel =
+      selectedGroup?.variants.find((model) => model.supportedEfforts.includes(effort))?.id ||
+      current.model;
+
+    const next: AgentProfile["execution"] = { ...current, effort, model: nextModel };
+    draftRef.current = next;
+    setDraft(next);
+  };
+
   return (
-    <Select
-      label="Model"
-      triggerAppearance="chip"
-      disabled={disabled}
-      searchable
-      collapsedCount={4}
-      closeOnSelect={false}
-      onOpenChange={(open) => {
-        if (open) {
-          setDraft(execution);
-          setBrowsingProvider(initialProvider(execution.provider));
-          if (!loading && !reportedSelected?.models.length) {
-            void refresh();
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        role="combobox"
+        data-value={value}
+        className="select-trigger select-trigger-chip flex w-full min-w-0 items-center gap-2 rounded-input border-0 text-left text-foreground [transition:background_var(--motion-fast)]"
+        aria-label="Model"
+        aria-haspopup="listbox"
+        aria-controls={open ? listId : undefined}
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => (open ? close() : openPicker())}
+        onKeyDown={(event) => {
+          if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+            event.preventDefault();
+            const edge = event.key === "Home" ? "first" : event.key === "End" ? "last" : undefined;
+            openPicker(event.key === "Home" || event.key === "End", edge);
           }
-        } else {
-          if (draft && JSON.stringify(draft) !== JSON.stringify(execution)) {
-            change(draft);
-          }
-
-          setDraft(null);
-        }
-      }}
-      value={value}
-      options={options}
-      selectedIcon={<ProviderIcon provider={current.provider} model={current.model} />}
-      selectedLabel={
-        <>
-          {name}
-          {(selectedGroup || current.model) &&
-            (current.effort !== "default" || adjustableEfforts.includes("default")) &&
-            !nameIncludesEffort && <span> {effortLabel}</span>}
-        </>
-      }
-      listNotice={
-        notice && (
-          <p className="viber-model-notice" role="status">
-            {notice}
-          </p>
-        )
-      }
-      emptyMessage={discoveryMessage}
-      popoverClassName="viber-model-popover"
-      navigation={
-        <div className="viber-model-providers" role="group" aria-label="Model providers">
-          {enabledProviders.map((provider) => (
-            <button
-              key={provider}
-              type="button"
-              aria-label={providerNames[provider]}
-              title={providerNames[provider]}
-              aria-pressed={browsingProvider === provider}
-              onClick={() => setBrowsingProvider(provider)}
-            >
-              <ProviderIcon provider={provider} size={23} />
-            </button>
-          ))}
-        </div>
-      }
-      details={
-        <section className="viber-model-reasoning" aria-label="Reasoning effort">
-          <header>
-            <span>Reasoning</span>
-            <small>{sameProvider ? name : browsingName}</small>
-          </header>
-          {efforts.map((effort) => (
-            <button
-              type="button"
-              key={effort}
-              aria-pressed={current.effort === effort}
-              onClick={() =>
-                setDraft({
-                  ...current,
-                  effort,
-                  model:
-                    selectedGroup?.variants.find((model) => model.supportedEfforts.includes(effort))
-                      ?.id || current.model,
-                })
+        }}
+      >
+        <ProviderIcon provider={current.provider} model={current.model} />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 [&>*]:truncate">
+          <span>
+            {name}
+            {(selectedGroup || current.model) &&
+              (current.effort !== "default" || adjustableEfforts.includes("default")) &&
+              !nameIncludesEffort && <span> {effortLabel}</span>}
+          </span>
+        </span>
+      </button>
+      {open &&
+        createPortal(
+          <div
+            ref={popupRef}
+            className="select-popover fixed z-[1500] flex flex-col overflow-hidden rounded-panel border-0 bg-surface-elevated p-0 ring-1 ring-inset ring-border-strong [box-shadow:0_16px_48px_var(--shadow)] animate-[surface-enter_var(--motion-enter)_ease-out] [&_.brand-openai]:bg-transparent [&_.brand-openai]:p-0 [&_.brand-openai]:invert"
+            style={position}
+            onMouseDown={(event) => event.stopPropagation()}
+            onBlur={(event) => {
+              if (
+                event.relatedTarget !== triggerRef.current &&
+                !event.currentTarget.contains(event.relatedTarget)
+              ) {
+                close(false);
               }
-            >
-              {effortNames[effort] || effort}
-              {current.effort === effort && <Check size={15} aria-hidden="true" />}
-            </button>
-          ))}
-          {!efforts.length && (
-            <p>
-              {sameProvider && (selectedGroup || current.model)
-                ? "No adjustable reasoning."
-                : "Choose a model to set reasoning."}
-            </p>
-          )}
-        </section>
-      }
-      onChange={(value) => {
-        const separator = value.indexOf(":");
-        const provider = value.slice(0, separator) as typeof current.provider;
-        const id = value.slice(separator + 1);
-        const group = groups.find((group) => group.id === id);
-        if (!group) {
-          return;
-        }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+              } else if (event.target !== listRef.current) {
+                return;
+              } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+                event.preventDefault();
+                if (!available.length) {
+                  return;
+                }
 
-        const effort = group.efforts.includes(current.effort)
-          ? current.effort
-          : group.efforts[0] || current.effort;
+                const index = available.findIndex(
+                  (option) => option.value === currentOption?.value,
+                );
 
-        const model =
-          group.variants.find((model) => model.supportedEfforts.includes(effort)) ||
-          group.variants[0];
+                const next =
+                  event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? available.length - 1
+                      : (index + (event.key === "ArrowDown" ? 1 : -1) + available.length) %
+                        available.length;
 
-        setDraft({ ...current, provider, model: model?.id || id, effort });
-      }}
-    />
+                const nextOption = available[next];
+                if (nextOption) {
+                  setActive(nextOption.value);
+                }
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                if (currentOption) {
+                  chooseOption(currentOption);
+                }
+              }
+            }}
+          >
+            {showReasoningCard ? (
+              <ReasoningEffortCard
+                modelLabel={name}
+                effort={current.effort}
+                efforts={adjustableEfforts}
+                nameIncludesEffort={nameIncludesEffort}
+                sliderRef={sliderRef}
+                onSelectEffort={handleSelectEffort}
+                onBack={() => setReasoningOpen(false)}
+              />
+            ) : (
+              <>
+                <div
+                  className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-b-border-default bg-surface-sidebar px-3 py-2.5"
+                  role="group"
+                  aria-label="Model providers"
+                >
+                  {enabledProviders.map((provider) => {
+                    const pressed = browsingProvider === provider;
+                    return (
+                      <button
+                        key={provider}
+                        type="button"
+                        aria-label={providerNames[provider]}
+                        title={providerNames[provider]}
+                        aria-pressed={pressed}
+                        className={`relative grid size-9 shrink-0 place-items-center rounded-control border-0 p-0 transition-colors ${
+                          pressed
+                            ? "bg-surface-selected after:absolute after:inset-x-1.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-ink-secondary after:content-['']"
+                            : "bg-transparent hover:bg-surface-selected"
+                        }`}
+                        onClick={() => setBrowsingProvider(provider)}
+                      >
+                        <ProviderIcon provider={provider} size={24} />
+                      </button>
+                    );
+                  })}
+                </div>
+                {notice && (
+                  <p
+                    className="mx-3.5 shrink-0 pt-2.5 text-[12px] text-ink-secondary"
+                    role="status"
+                  >
+                    {notice}
+                  </p>
+                )}
+                <div
+                  ref={listRef}
+                  id={listId}
+                  role="listbox"
+                  aria-label="Model"
+                  aria-activedescendant={activeId}
+                  tabIndex={0}
+                  className="select-options min-h-0 flex-1 overflow-auto overscroll-contain px-2 py-2 [outline:none]"
+                >
+                  {filtered.map((option) => (
+                    <div
+                      id={`${listId}-${options.indexOf(option)}`}
+                      key={option.value}
+                      data-value={option.value}
+                      role="option"
+                      aria-selected={option.value === value}
+                      aria-disabled={option.disabled || undefined}
+                      className={`select-option mx-0 my-0.5 flex min-h-10 min-w-0 cursor-pointer items-center gap-2.5 rounded-control px-3 py-2 text-[14px] aria-disabled:cursor-not-allowed aria-disabled:text-ink-disabled aria-selected:font-[550] ${
+                        currentOption === option ? "bg-surface-selected" : "hover:bg-surface-hover"
+                      }`}
+                      onPointerMove={() => !option.disabled && setActive(option.value)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => chooseOption(option)}
+                    >
+                      {option.icon}
+                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                      {option.value === value && (
+                        <Check
+                          size={15}
+                          className="shrink-0 text-ink-secondary"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                  ))}
+                  {!filtered.length && (
+                    <p className="p-4 text-center text-xs text-ink-secondary" role="status">
+                      {discoveryMessage}
+                    </p>
+                  )}
+                </div>
+                {collapsed && (
+                  <button
+                    type="button"
+                    aria-controls={listId}
+                    className="mx-2 mb-2 shrink-0 rounded-control border-0 bg-transparent px-3 py-2 text-left text-[13px] text-ink-secondary hover:bg-surface-hover"
+                    onClick={() => {
+                      listRef.current?.focus();
+                      setShowAll(true);
+                    }}
+                  >
+                    Show more
+                  </button>
+                )}
+              </>
+            )}
+          </div>,
+          overlay?.current || document.body,
+        )}
+    </>
   );
 };

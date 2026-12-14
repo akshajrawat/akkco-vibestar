@@ -79,6 +79,10 @@ export const agentEntries = (events: AgentEvent[]) => {
     const index = call ? calls.get(call) : undefined;
     if (index !== undefined) {
       const row = entries[index];
+      if (!row) {
+        throw new Error("Missing activity timeline entry.");
+      }
+
       const clean = Object.fromEntries(Object.entries(data).filter(([, value]) => value != null));
 
       const terminal = row.event.kind === "command.finished" || terminalStatus(row.data.status);

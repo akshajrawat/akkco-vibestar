@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 
 import { SettingsSchema, defaultSettings } from "../../../apps/core/domain";
+import { economicalSelection } from "../../../apps/core/vibers/memory/model";
 import {
   enabledCatalog,
   modelAvailabilityError,
@@ -94,4 +95,49 @@ it("asks to reconnect a disconnected provider before reporting a disabled or mis
   );
 
   expect(selectionError(catalog("codex", ["luna"]), config)).toBeNull();
+});
+
+it("prefers Gemini Flash over Gemini Pro without substring collisions in economicalSelection", () => {
+  const antigravity: ProviderDetection = {
+    ...catalog("antigravity", []),
+    models: [
+      { id: "gemini-2.5-pro", supportedEfforts: ["low", "high"] },
+      { id: "gemini-2.5-flash-profile", supportedEfforts: ["medium", "high"] },
+      { id: "gemini-2.5-flash", supportedEfforts: ["high"] },
+    ],
+  };
+
+  expect(economicalSelection(antigravity, {})).toEqual({
+    model: "gemini-2.5-flash-profile",
+    effort: "medium",
+  });
+
+  const flashAndPro = catalog("antigravity", ["gemini-2.5-pro", "gemini-2.5-flash"]);
+
+  expect(economicalSelection(flashAndPro, {})).toEqual({
+    model: "gemini-2.5-flash",
+    effort: "high",
+  });
+});
+
+it("skips hidden and disabled models and chooses the lowest supported effort", () => {
+  const antigravity: ProviderDetection = {
+    ...catalog("antigravity", []),
+    models: [
+      { id: "gemini-2.5-flash-lite", supportedEfforts: ["none", "low"], hidden: true },
+      { id: "gemini-2.5-flash", supportedEfforts: ["low", "high"] },
+      { id: "gemini-2.5-pro", supportedEfforts: ["high", "minimal", "medium"] },
+    ],
+  };
+
+  expect(economicalSelection(antigravity, { antigravity: ["gemini-2.5-flash"] })).toEqual({
+    model: "gemini-2.5-pro",
+    effort: "minimal",
+  });
+
+  expect(
+    economicalSelection(antigravity, {
+      antigravity: ["gemini-2.5-flash", "gemini-2.5-pro"],
+    }),
+  ).toBeUndefined();
 });

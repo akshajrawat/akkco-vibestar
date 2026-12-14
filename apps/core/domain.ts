@@ -1,9 +1,17 @@
 import { z } from "zod";
-import { defaultViberMemorySettings, ViberMemorySettingsSchema } from "./vibers/memory/contracts";
+
+import { defaultPermissionMode, PermissionModeSchema } from "./execution/permissions/contracts";
 
 export interface ActivityBlocker {
   id: string;
-  kind: "viber" | "terminal" | "github_sync" | "repository_scan" | "repository" | "maintenance";
+  kind:
+    | "viber"
+    | "terminal"
+    | "github_sync"
+    | "repository_scan"
+    | "repository"
+    | "maintenance"
+    | "memory";
   label: string;
   session_id?: string;
   stoppable: boolean;
@@ -67,6 +75,33 @@ const DisabledModelsSchema = z.partialRecord(z.enum(providerIds), z.array(ModelI
 
 export type DisabledModels = z.infer<typeof DisabledModelsSchema>;
 
+/** Providers that can run isolated background turns, which the memory cycle requires. */
+export const memoryProviderIds = ["codex", "antigravity", "claude"] as const;
+
+export const memoryIntervals = ["manual", "12h", "1d", "2d", "3d", "4d", "5d", "6d", "7d"] as const;
+
+export type MemoryInterval = (typeof memoryIntervals)[number];
+
+const ViberMemorySettingsSchema = z.strictObject({
+  enabled: z.boolean().default(true),
+  /** `null` picks an economical model from the connected providers for each run. */
+  model: z
+    .strictObject({
+      provider: z.enum(memoryProviderIds),
+      model: StageConfigSchema.shape.model,
+      effort: StageConfigSchema.shape.effort,
+    })
+    .nullable()
+    .default(null),
+  interval: z.enum(memoryIntervals).default("1d"),
+});
+
+const defaultViberMemorySettings: z.infer<typeof ViberMemorySettingsSchema> = {
+  enabled: true,
+  model: null,
+  interval: "1d",
+};
+
 export const SettingsSchema = z
   .object({
     concurrency: z.number().int().min(1).max(4),
@@ -79,6 +114,7 @@ export const SettingsSchema = z
     viber_workspace_permission: z
       .enum(["always-ask", "full-permission"])
       .default(defaultViberWorkspacePermission),
+    default_permission_mode: PermissionModeSchema.default(defaultPermissionMode),
     allow_viber_communication: z.boolean().default(true),
     viber_memory: ViberMemorySettingsSchema.default(defaultViberMemorySettings),
     disabled_providers: z.array(z.enum(providerIds)).max(providerIds.length).default([]),
@@ -122,6 +158,7 @@ export const defaultSettings: Settings = {
   default_editor: "",
   notification_preference: "necessary",
   viber_workspace_permission: defaultViberWorkspacePermission,
+  default_permission_mode: defaultPermissionMode,
   allow_viber_communication: true,
   viber_memory: defaultViberMemorySettings,
   disabled_providers: [],
@@ -169,7 +206,6 @@ export interface WorkspaceAssignment {
   branch_owned?: boolean;
   workspace_mode?: "source" | "local";
   workspace_kind?: "managed";
-  placement?: "docker";
   local_released?: true;
   managed_removal_identity?: string;
   kind?: string;
@@ -260,7 +296,7 @@ export const remoteIdentity = (input: string) => {
     );
   }
 
-  return { owner: m[1], name: m[2] };
+  return { owner: m[1] ?? "", name: m[2] ?? "" };
 };
 
 export const httpsGitRemote = (value: string) => {

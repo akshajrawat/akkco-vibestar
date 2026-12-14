@@ -185,9 +185,10 @@ it.runIf(process.env.VIBESTAR_REAL_BROWSER === "1")(
           await expect
             .poll(
               async () => {
-                port = (
-                  await readFile(join(dir, "DevToolsActivePort"), "utf8").catch(() => "")
-                ).split("\n")[0];
+                port =
+                  (await readFile(join(dir, "DevToolsActivePort"), "utf8").catch(() => "")).split(
+                    "\n",
+                  )[0] ?? "";
 
                 return port;
               },

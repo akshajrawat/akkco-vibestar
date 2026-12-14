@@ -24,6 +24,7 @@ import { CreateViberDialog } from "../../../apps/desktop/features/vibers/CreateV
 import { viberProfile } from "../../helpers/viber-fixtures";
 import { selectValue } from "../../helpers/select";
 import { mockDialog } from "../../helpers/dialog";
+import { defined } from "../../helpers/defined";
 
 vi.mock("../../../apps/desktop/hooks/useWorkspace", () => ({
   useProviders: vi.fn(),
@@ -132,12 +133,9 @@ it("saves setting changes automatically across categories", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
   fireEvent.click(screen.getByRole("button", { name: "General" }));
   expect(screen.getByLabelText("Concurrency").getAttribute("data-value")).toBe("4");
-  fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
-
-  expect(screen.queryByText("Local repository discovery")).toBeNull();
 });
 
-it("uses switches for Viber sharing and Memory under Viber Workspaces without provider recall controls", async () => {
+it("saves Viber Workspace sharing settings", async () => {
   vi.mocked(useProviders).mockReturnValue({
     providers: ["codex", "antigravity", "opencode", "claude"].map((provider) => ({
       provider,
@@ -155,8 +153,6 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
   });
 
   open();
-  expect(screen.queryByRole("heading", { name: "Enable Memory" })).toBeNull();
-  expect(screen.getByRole("heading", { name: "Viber Workspaces" })).toBeTruthy();
 
   const permission = screen.getByLabelText("Permission");
   expect(permission.getAttribute("data-value")).toBe("full-permission");
@@ -182,20 +178,6 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
     }),
   );
 
-  const memory = screen.getByRole("switch", { name: "Enable Memory" });
-  expect(screen.getAllByRole("switch")).toHaveLength(2);
-  expect(memory.getAttribute("aria-checked")).toBe("true");
-  expect(screen.queryByRole("checkbox", { name: /share recalled memories/i })).toBeNull();
-  await act(async () => fireEvent.click(memory));
-  expect(memory.getAttribute("aria-checked")).toBe("false");
-
-  expect(rpc).toHaveBeenLastCalledWith(
-    "settings.save",
-    expect.objectContaining({
-      viber_memory: expect.objectContaining({ automatic_saving: false }),
-    }),
-  );
-
   fireEvent.click(screen.getByRole("button", { name: "AI Providers" }));
 
   expect(screen.getByRole("button", { name: "Codex" })).toBeTruthy();
@@ -207,19 +189,90 @@ it("uses switches for Viber sharing and Memory under Viber Workspaces without pr
   expect(within(claudeAuth).getByLabelText("Claude API key")).toBeTruthy();
   expect(within(claudeAuth).queryByRole("button", { name: /Connect/i })).toBeNull();
   fireEvent.click(within(claudeAuth).getByRole("button", { name: "Close Claude authentication" }));
+});
 
-  expect(screen.queryByRole("checkbox", { name: /share recalled memories/i })).toBeNull();
+it("configures the memory interval and a model from providers that can run memory", async () => {
+  vi.mocked(useProviders).mockReturnValue({
+    providers: (
+      [
+        ["codex", "codex-mini"],
+        ["opencode", "opencode-nano"],
+        ["claude", "claude-mini"],
+        // Cheaper, but Antigravity cannot run background memory turns without ACP.
+        ["antigravity", "gemini-nano"],
+      ] as const
+    ).map(([provider, model]) => ({
+      provider,
+      installed: true,
+      connected: true,
+      version: "fixture",
+      models: [{ id: model, supportedEfforts: ["low", "high"] }],
+      efforts: ["low", "high"],
+      capabilities: [],
+      error: null,
+    })),
+    loading: false,
+    error: "",
+    refresh: async () => {},
+  });
 
-  fireEvent.click(screen.getByRole("button", { name: "General" }));
-  await act(async () => fireEvent.click(memory));
-  expect(memory.getAttribute("aria-checked")).toBe("true");
+  open();
 
-  expect(rpc).toHaveBeenLastCalledWith(
-    "settings.save",
-    expect.objectContaining({
-      viber_memory: expect.objectContaining({ automatic_saving: true }),
+  const saved = () =>
+    rpc.mock.calls.filter(([method]) => method === "settings.save").at(-1)?.[1].viber_memory;
+
+  const interval = screen.getByLabelText("Update memory");
+  expect(interval.getAttribute("data-value")).toBe("1d");
+  fireEvent.click(interval);
+
+  expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+    "Manual only",
+    "Every 12 hours",
+    "Every day",
+    "Every 2 days",
+    "Every 3 days",
+    "Every 4 days",
+    "Every 5 days",
+    "Every 6 days",
+    "Every week",
+  ]);
+
+  fireEvent.click(
+    screen.getAllByRole("option").find((option) => option.textContent === "Every week")!,
+  );
+
+  await waitFor(() => expect(saved()).toEqual({ enabled: true, model: null, interval: "7d" }));
+
+  // The cheapest model of the providers that can run memory is shown without being saved.
+  const model = screen.getByLabelText("Model");
+  expect(model.textContent).toMatch(/codex mini/i);
+  expect(saved()).toEqual({ enabled: true, model: null, interval: "7d" });
+
+  // OpenCode and Antigravity without ACP cannot run the isolated memory turns.
+  fireEvent.click(model);
+  expect(screen.getByRole("button", { name: "Codex" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Claude Code" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "OpenCode" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Antigravity" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+  fireEvent.click(screen.getByRole("option", { name: /claude mini/i }));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+  await waitFor(() =>
+    expect(saved()).toEqual({
+      enabled: true,
+      model: { provider: "claude", model: "claude-mini", effort: expect.any(String) },
+      interval: "7d",
     }),
   );
+
+  const memory = screen.getByRole("switch", { name: "Enable memory" });
+  expect(memory.getAttribute("aria-checked")).toBe("true");
+  await act(async () => fireEvent.click(memory));
+  expect(memory.getAttribute("aria-checked")).toBe("false");
+  await waitFor(() => expect(saved()).toMatchObject({ enabled: false, interval: "7d" }));
+  expect(screen.getByLabelText("Update memory").hasAttribute("disabled")).toBe(true);
+  expect(screen.getByLabelText("Model").hasAttribute("disabled")).toBe(true);
 });
 
 it("groups connections and applies searchable model and provider preferences independently", async () => {
@@ -250,13 +303,10 @@ it("groups connections and applies searchable model and provider preferences ind
   });
 
   open();
-  const navigation = screen.getByRole("navigation", { name: "Settings sections" });
   const connections = screen.getByRole("heading", { name: "Connections" }).parentElement!;
   const ai = within(connections).getByRole("button", { name: "AI Providers" });
   const source = within(connections).getByRole("button", { name: "Source Control" });
   expect(within(connections).getByRole("button", { name: "Repositories" })).toBeTruthy();
-  expect(within(navigation).queryByRole("heading", { name: "AI & Agents" })).toBeNull();
-  expect(within(navigation).queryByRole("heading", { name: "GitHub" })).toBeNull();
   fireEvent.click(ai);
 
   const models = () => screen.getByRole("list", { name: "Codex models" });
@@ -537,7 +587,6 @@ it("restores desktop configuration when saving fails or restart confirmation is 
   await waitFor(() => expect(saveDesktop).toHaveBeenCalledTimes(2));
   await waitFor(() => expect((path as HTMLInputElement).value).toBe(""));
   expect(screen.queryByText(/Environment change cancelled/)).toBeNull();
-  expect(screen.queryByText("Execution settings saved")).toBeNull();
 });
 
 it("announces success only after all rapid changes have persisted with All notifications enabled", async () => {
@@ -564,14 +613,14 @@ it("announces success only after all rapid changes have persisted with All notif
   expect(screen.queryByText("Settings saved")).toBeNull();
 
   await act(async () => {
-    finish[0]();
+    defined(finish[0], "first save")();
   });
 
   await waitFor(() => expect(finish).toHaveLength(2));
   expect(screen.queryByText("Settings saved")).toBeNull();
 
   await act(async () => {
-    finish[1]();
+    defined(finish[1], "second save")();
   });
 
   expect(await screen.findAllByText("Settings saved")).toHaveLength(1);
@@ -655,7 +704,6 @@ it("keeps verification compact and connects a checkout with a single GitHub remo
 
   expect(screen.queryByRole("combobox", { name: "Origin / fork" })).toBeNull();
   expect(screen.queryByText(upstreamUrl)).toBeNull();
-  expect(screen.queryByText("Execution path")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Connect repository" }));
   await waitFor(() => expect(close).toHaveBeenCalledOnce());
@@ -935,4 +983,19 @@ it("starts fresh provider detection after an in-flight request predating an auth
   ]);
 
   expect(result.current.providers).toEqual(fresh);
+});
+
+it("saves default_permission_mode from Default permissions in General settings", async () => {
+  open();
+  const control = await screen.findByLabelText("Default permissions");
+  expect(control.getAttribute("data-value")).toBe("edits");
+
+  selectValue(control, "supervised");
+
+  await waitFor(() => {
+    expect(rpc).toHaveBeenCalledWith(
+      "settings.save",
+      expect.objectContaining({ default_permission_mode: "supervised" }),
+    );
+  });
 });

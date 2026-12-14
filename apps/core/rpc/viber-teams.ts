@@ -1,5 +1,7 @@
 import { AdeError } from "../domain";
 import { z } from "zod";
+import { PermissionRespondSchema } from "../execution/permissions/contracts";
+import { SecretRespondSchema } from "../tools/secrets/contracts";
 import {
   TeamDetailSchema,
   TeamMemberModelSchema,
@@ -22,6 +24,9 @@ export const viberTeamMethods = [
   "viber.team.model",
   "viber.team.userAction.takeControl",
   "viber.team.userAction.resolve",
+  "viber.team.permission.list",
+  "viber.team.permission.respond",
+  "viber.team.secret.respond",
 ] as const;
 
 export const callViberTeams = async (
@@ -90,6 +95,32 @@ export const callViberTeams = async (
         engine.schedules.resolveTeamAuthentication(team_id, id, dismiss),
       );
 
+      return null;
+    }
+
+    case "viber.team.permission.list": {
+      const { team_id } = TeamScopeSchema.parse(raw);
+      return engine.permissions.listTeam(team_id);
+    }
+
+    case "viber.team.permission.respond": {
+      const { team_id, request_id, decision } = PermissionRespondSchema.extend({
+        team_id: z.string().uuid(),
+      })
+        .strict()
+        .parse(raw);
+
+      return engine.permissions.respond({ teamId: team_id }, request_id, decision);
+    }
+
+    case "viber.team.secret.respond": {
+      const { team_id, request_id, secret } = SecretRespondSchema.extend({
+        team_id: z.string().uuid(),
+      })
+        .strict()
+        .parse(raw);
+
+      engine.secrets.respond({ teamId: team_id }, request_id, secret);
       return null;
     }
 

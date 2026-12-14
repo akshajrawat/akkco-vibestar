@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 
 import { AdeError } from "../../domain";
-import { credentialKey, StreamRedactor } from "../output/stream-redactor";
+import { credentialKey, maskSecretValues, StreamRedactor } from "../output/stream-redactor";
 import { OutputBudget } from "../output/bounded-output";
 
 export interface ProcessInputProtocol {
@@ -26,6 +26,7 @@ export interface ProcessRequest {
   program: string;
   args: string[];
   cwd: string;
+  env?: NodeJS.ProcessEnv;
   input?: string;
   inputProtocol?: ProcessInputProtocol;
   timeoutMs?: number;
@@ -49,7 +50,7 @@ interface ProcessOutput {
 
 export const redact = (text: string) => {
   const redactor = new StreamRedactor();
-  return redactor.push(text) + redactor.finish(true);
+  return redactor.push(maskSecretValues(text)) + redactor.finish(true);
 };
 
 const redactJsonLine = (line: string) => {
@@ -93,9 +94,24 @@ const redactJsonLine = (line: string) => {
   return JSON.stringify(sanitize(frame));
 };
 
+const copyEnvironment = (env: NodeJS.ProcessEnv, keys: string[]) => {
+  for (const k of keys) {
+    if (process.env[k]) {
+      env[k] = process.env[k];
+    }
+  }
+
+  return env;
+};
+
+/**
+ * The environment for providers and the commands they run. Host session sockets (SSH agent,
+ * D-Bus, display servers, and the runtime directory that holds them) are left out as defence in
+ * depth: commands run on the host and could still reach those sockets by path, which the
+ * permission safety floor guards.
+ */
 export const cleanEnvironment = () => {
-  const env: NodeJS.ProcessEnv = {};
-  for (const k of [
+  const env = copyEnvironment({}, [
     "HOME",
     "USER",
     "LOGNAME",
@@ -103,28 +119,28 @@ export const cleanEnvironment = () => {
     "LANG",
     "LC_ALL",
     "TZ",
-    "XDG_RUNTIME_DIR",
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
-    "DBUS_SESSION_BUS_ADDRESS",
     "WSL_DISTRO_NAME",
     "TERM",
-    "SSH_AUTH_SOCK",
-  ]) {
-    if (process.env[k]) {
-      env[k] = process.env[k];
-    }
-  }
+  ]);
 
   env.PATH = `${homedir()}/.local/bin:${env.PATH || "/usr/local/bin:/usr/bin:/bin"}`;
   env.GIT_TERMINAL_PROMPT = "0";
   return env;
 };
 
+/** The clean environment plus the desktop session, for programs the user opens directly. */
+export const desktopEnvironment = () =>
+  copyEnvironment(cleanEnvironment(), [
+    "XDG_RUNTIME_DIR",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+  ]);
+
 export const processIdentity = async (pid: number) => {
   try {
     const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
   } catch {
     return "";
   }
@@ -168,10 +184,17 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
   checkDispatch();
 
   return new Promise((resolve, reject) => {
+    const extraEnv = Object.fromEntries(
+      Object.entries(r.env ?? {}).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
+    );
+
     const options = {
       cwd,
       env: {
         ...cleanEnvironment(),
+        ...extraEnv,
         ...(r.gitEnvironment
           ? {
               GIT_CONFIG_NOSYSTEM: "1",
@@ -186,6 +209,7 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
         ...(r.wslInterop && process.env.WSL_INTEROP
           ? { WSL_INTEROP: process.env.WSL_INTEROP }
           : {}),
+        GIT_TERMINAL_PROMPT: "0",
       },
       shell: false,
       detached: process.platform !== "win32",
@@ -231,7 +255,9 @@ export const execute = async (r: ProcessRequest): Promise<ProcessOutput> => {
 
     const line = (stream: "stdout" | "stderr", value: string) => {
       try {
-        const safe = stream === "stdout" && jsonStdout ? redactJsonLine(value) : value;
+        const safe =
+          stream === "stdout" && jsonStdout ? redactJsonLine(value) : maskSecretValues(value);
+
         if (!aborted) {
           if (stream === "stdout") {
             r.inputProtocol?.validate?.(safe);

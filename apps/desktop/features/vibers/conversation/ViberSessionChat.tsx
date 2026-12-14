@@ -16,6 +16,7 @@ import { getTaskView, useTaskView, updateTaskView } from "../../chat/drafts";
 import { Button } from "../../../components/ui/button";
 import { ProviderIcon } from "../../../components/ui/ProviderIcon";
 import { Composer, composerContent } from "../../chat/Composer";
+import { splitSkillReferences } from "../../chat/SkillChips";
 import { ChatSurface } from "../../chat/ChatSurface";
 import { AgentTimeline } from "../../chat/AgentTimeline";
 import { RunError } from "../../chat/RunError";
@@ -27,7 +28,16 @@ import { ViberProfileAvatar } from "../appearance/ViberAvatar";
 import { viberMessageStyle } from "./messageColor";
 import { SharedWorkspaceDialog } from "../SharedWorkspaceDialog";
 import { ComputerSignIn } from "../../computer/ComputerSignIn";
+import { PermissionCard } from "../../permissions/PermissionCard";
+import { SecretCard } from "../../secrets/SecretCard";
+import { PermissionModePicker } from "../../permissions/PermissionModePicker";
+import { usePermissionRequests } from "../../permissions/usePermissionRequests";
+import {
+  defaultPermissionMode,
+  type PermissionMode,
+} from "../../../../core/execution/permissions/contracts";
 import type { UserAction } from "../../../../core/computers/contracts";
+import type { SecretRequest } from "../../../../core/tools/secrets/contracts";
 import { useProviders } from "../../../hooks/useWorkspace";
 import {
   providerDisabledError,
@@ -39,6 +49,7 @@ type SessionDetail = ViberSessionDetail & {
   runs: (Run & { context_recovery?: number | null })[];
   events: AgentEvent[];
   user_actions?: UserAction[];
+  secret_requests?: SecretRequest[];
 };
 
 export const ViberSessionChat = (props: {
@@ -77,6 +88,7 @@ const SessionChat = ({
   const [busy, setBusy] = useState(false);
   const [selectionAttempted, setSelectionAttempted] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [followupPermissionMode, setFollowupPermissionMode] = useState<PermissionMode>();
 
   const [sharePrompt, setSharePrompt] = useState<{
     content: string;
@@ -116,12 +128,36 @@ const SessionChat = ({
     };
   }, [refresh, revision]);
 
+  const explicitPermissionMode = followupPermissionMode ?? data?.session.selection.permission_mode;
+
+  const permissionMode =
+    explicitPermissionMode ??
+    profile.permission_mode ??
+    settings?.default_permission_mode ??
+    defaultPermissionMode;
+
   const selection = {
     provider:
       view.followupProvider || data?.session.selection.provider || profile.execution.provider,
     model: view.followupModel ?? data?.session.selection.model ?? profile.execution.model,
     effort: view.followupEffort || data?.session.selection.effort || profile.execution.effort,
+    ...(explicitPermissionMode ? { permission_mode: explicitPermissionMode } : {}),
   };
+
+  const {
+    requests: permissionRequests,
+    error: permissionError,
+    respond: respondPermission,
+  } = usePermissionRequests({
+    listMethod: "viber.permission.list",
+    respondMethod: "viber.permission.respond",
+    scope: { session_id: sessionId },
+    scopeId: sessionId,
+    enabled: Boolean(data),
+    revision,
+    onResponded: () =>
+      void refresh().catch((reason) => setError({ message: errorMessage(reason) })),
+  });
 
   // Core decides whether the stopped turn still has a usable native session for Continue.
   const eligibleContinueMessageId =
@@ -315,7 +351,7 @@ const SessionChat = ({
       requestId = request.id;
       setSubmitted(pendingViberMessage(request.id, sessionId, content));
       if (clearDraft) {
-        updateTaskView(id, { draft: "", draftContext: [] });
+        updateTaskView(id, { draft: "", draftContext: [], draftSkills: [] });
       }
 
       const message = await rpc<ViberMessage>("viber.session.send", {
@@ -340,6 +376,7 @@ const SessionChat = ({
       await refresh();
       if (!local && input.selection) {
         updateTaskView(id, { followupProvider: null, followupModel: null, followupEffort: null });
+        setFollowupPermissionMode(undefined);
       }
     } catch (reason) {
       const kind = reason && typeof reason === "object" && "kind" in reason ? reason.kind : null;
@@ -350,6 +387,7 @@ const SessionChat = ({
           updateTaskView(id, {
             draft: previousDraft.draft,
             draftContext: previousDraft.draftContext,
+            draftSkills: previousDraft.draftSkills,
           });
         }
 
@@ -413,19 +451,35 @@ const SessionChat = ({
     void rpc("viber.session.select", {
       session_id: sessionId,
       profile_id: profile.id,
-      selection: { provider, model, effort },
+      selection: {
+        provider,
+        model,
+        effort,
+        ...(explicitPermissionMode ? { permission_mode: explicitPermissionMode } : {}),
+      },
+    }).catch((reason) => setError({ message: errorMessage(reason) }));
+  };
+
+  const changePermissionMode = (mode: PermissionMode) => {
+    setFollowupPermissionMode(mode);
+
+    void rpc("viber.session.select", {
+      session_id: sessionId,
+      profile_id: profile.id,
+      selection: { ...selection, permission_mode: mode },
     }).catch((reason) => setError({ message: errorMessage(reason) }));
   };
 
   /** Messages from other Vibers show their avatars and the first sender's color. */
   const sender = (ids: string[]) => {
     const senders = ids.flatMap((senderId) => profiles.filter(({ id }) => id === senderId));
-    return senders.length
+    const [firstSender] = senders;
+    return firstSender
       ? {
           avatar: senders.map((viber) => (
             <ViberProfileAvatar key={viber.id} profile={viber} className="size-4 shrink-0" />
           )),
-          style: viberMessageStyle(senders[0]),
+          style: viberMessageStyle(firstSender),
         }
       : undefined;
   };
@@ -440,11 +494,15 @@ const SessionChat = ({
         pendingLabel={
           data.queued
             ? "Waiting for an execution slot…"
-            : data.user_actions?.length
-              ? "Waiting for sign-in…"
-              : recovering
-                ? "Restoring conversation context…"
-                : "Working…"
+            : permissionRequests.length > 0
+              ? "Waiting for approval…"
+              : data.secret_requests?.length
+                ? "Waiting for a secret…"
+                : data.user_actions?.length
+                  ? "Waiting for sign-in…"
+                  : recovering
+                    ? "Restoring conversation context…"
+                    : "Working…"
         }
         messages={
           submitted && !data.messages.some(({ id }) => id === submitted.id)
@@ -461,6 +519,11 @@ const SessionChat = ({
       <ContextMeter
         usage={contextUsage}
         model={contextModelLabel(provider, selection.provider, contextModel)}
+        memory={{
+          profileId: profile.id,
+          enabled: settings?.viber_memory.enabled ?? true,
+          revision,
+        }}
       />
       <ChatSurface
         id={id}
@@ -485,6 +548,29 @@ const SessionChat = ({
                 />
               );
             })}
+            {permissionRequests.map((request) => (
+              <PermissionCard
+                key={request.id}
+                request={request}
+                respond={(decision) => respondPermission(request.id, decision)}
+              />
+            ))}
+            {data?.secret_requests?.map((request) => (
+              <SecretCard
+                key={request.id}
+                request={request}
+                respond={async (secret) => {
+                  await rpc("viber.secret.respond", {
+                    session_id: sessionId,
+                    request_id: request.id,
+                    ...(secret === undefined ? {} : { secret }),
+                  });
+
+                  void refresh().catch((reason) => setError({ message: errorMessage(reason) }));
+                }}
+              />
+            ))}
+            {permissionError && <RunError error={permissionError} />}
             {visibleError && <RunError error={visibleError} />}
             {selectionAttempted && composerInvalid && <SelectionNotice message={composerInvalid} />}
             {showHandoff && (
@@ -534,9 +620,10 @@ const SessionChat = ({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() =>
-                      updateTaskView(id, { draft: originalTurn.content, draftContext: [] })
-                    }
+                    onClick={() => {
+                      const { text, skills } = splitSkillReferences(originalTurn.content);
+                      updateTaskView(id, { draft: text, draftSkills: skills, draftContext: [] });
+                    }}
                   >
                     Edit original prompt
                   </Button>
@@ -553,6 +640,8 @@ const SessionChat = ({
             placeholder={`Ask ${profile.name} anything…`}
             sendLabel="Send message"
             onSend={() => void send()}
+            skillScope={{ session_id: sessionId, profile_id: profile.id }}
+            skillProviderRevision={settings?.disabled_providers?.join(",")}
             onContinue={
               eligibleContinueMessageId && !active
                 ? {
@@ -579,6 +668,18 @@ const SessionChat = ({
                 disabled={!!busy || active || stopping}
                 providerPreferences={settings}
                 change={(execution) => void changeModel(execution)}
+              />
+            }
+            permissions={
+              <PermissionModePicker
+                value={permissionMode}
+                disabled={!data || !!busy || active || stopping}
+                disabledReason={
+                  !data
+                    ? "Loading conversation…"
+                    : "Permissions can’t be changed while a turn is in progress."
+                }
+                onChange={changePermissionMode}
               />
             }
             hint="Message your Viber."

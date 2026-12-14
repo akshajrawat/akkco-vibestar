@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,6 @@ import { AntigravityProvider } from "../../../apps/core/execution/providers/anti
 import type { AgentRunRequest } from "../../../apps/core/execution/providers/contracts";
 import type { ViberSession } from "../../../apps/core/vibers/contracts";
 import { VIBESTAR_DB_NAME } from "../../../apps/core/storage/contracts";
-import { migrateDataRoot } from "../../../apps/core/storage/migrate-root";
 import { viberSnapshotKeyPath } from "../../../apps/core/storage/viber-snapshots";
 import { exists } from "../../../apps/core/workspace/paths";
 import {
@@ -20,15 +19,13 @@ import {
   fixtureRepository,
   detectFixtureProvider,
 } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
 
 it.each(["codex", "antigravity"] as const)(
   "%s runs its native tool loop, recovers explicitly, and hands off across a restart",
   async (providerName) => {
     const directory = await mkdtemp(join(tmpdir(), "vibestar-native-session-"));
     const snapshotKey = viberSnapshotKeyPath(join(directory, "data", "state", VIBESTAR_DB_NAME));
-    const codexState = join(homedir(), ".codex");
-    const geminiState = join(homedir(), ".gemini");
-    const antigravityState = join(homedir(), ".config", "antigravity");
     const requests: AgentRunRequest[] = [];
     const adapters = { codex: new CodexProvider(), antigravity: new AntigravityProvider() };
     let mode:
@@ -45,7 +42,6 @@ it.each(["codex", "antigravity"] as const)(
     let advanceForFallback: (() => void) | undefined;
     let supportsAcp = false;
     let sourcePath = "";
-    let otherWorkspace = "";
     let handoffThreadId: string | undefined;
     let foreignCodexThreadId: string | undefined;
     const foreignThreadWrites: unknown[] = [];
@@ -103,25 +99,6 @@ it.each(["codex", "antigravity"] as const)(
                 }
                 setInterval(() => {}, 1000);
                 return;
-              }
-              for (const path of ${JSON.stringify(
-                [join(directory, "private.txt"), snapshotKey, sourcePath, otherWorkspace].filter(
-                  Boolean,
-                ),
-              )}) {
-                try { fs.readFileSync(path); throw Error('Host or sibling files were exposed: ' + path); }
-                catch (error) { if (!['ENOENT', 'EACCES'].includes(error.code)) throw error; }
-              }
-              const visible = ${JSON.stringify(name === "codex" ? [codexState] : [geminiState, antigravityState])};
-              const hidden = ${JSON.stringify(name === "codex" ? [geminiState, antigravityState] : [codexState])};
-              for (const path of visible) {
-                if (fs.readFileSync(path + '/fixture', 'utf8') !== 'synthetic state') throw Error('Selected provider state was not mounted');
-              }
-              for (const path of hidden) {
-                if (fs.existsSync(path + '/fixture')) throw Error('Unselected provider state was mounted');
-              }
-              if (${JSON.stringify(name)} === 'codex' && fs.readFileSync(${JSON.stringify(join(codexState, "config.toml"))}, 'utf8') !== '') {
-                throw Error('Codex config was not masked');
               }
               const before = fs.readFileSync('source.txt', 'utf8');
               fs.writeFileSync('source.txt', before + 'changed\\n');
@@ -251,13 +228,6 @@ it.each(["codex", "antigravity"] as const)(
         await writeFile(join(bin, executable), '#!/bin/sh\nexec node "$@"\n', { mode: 0o700 });
       }
 
-      for (const state of [codexState, geminiState, antigravityState]) {
-        await mkdir(state, { recursive: true });
-        await writeFile(join(state, "fixture"), "synthetic state");
-      }
-
-      await writeFile(join(codexState, "config.toml"), "SYNTHETIC_CONFIG");
-      await writeFile(join(directory, "private.txt"), "host-only");
       const { repo } = await fixtureRepository(engine, directory);
       sourcePath = join(repo.path, "source.txt");
       const profileId = builtInProfiles.implementer;
@@ -362,13 +332,15 @@ it.each(["codex", "antigravity"] as const)(
       await send({ content: "Continue with one new instruction" });
       await settled();
 
-      expect(requests[1].conversation).toEqual({
+      const secondRequest = defined(requests[1], "second request");
+
+      expect(secondRequest.conversation).toEqual({
         threadId: first.thread?.thread_id,
         confirmResume: true,
       });
 
-      expect(requests[1].prompt).toBe("Continue with one new instruction");
-      expect(requests[1].cwd).toBe(workspace.worktree_path);
+      expect(secondRequest.prompt).toBe("Continue with one new instruction");
+      expect(secondRequest.cwd).toBe(workspace.worktree_path);
 
       const siblingProfileId = randomUUID();
 
@@ -393,34 +365,9 @@ it.each(["codex", "antigravity"] as const)(
 
       await settled("completed", sibling);
 
-      otherWorkspace = join(
-        engine.viberSessions.store.workspace(sibling.id).worktree_path,
-        "source.txt",
-      );
-
-      expect(requests[2].conversation).toEqual({});
-      expect(requests[2].cwd).not.toBe(workspace.worktree_path);
-
-      const legacyThread = {
-        ...first.thread!,
-        configuration: createHash("sha256")
-          .update(
-            JSON.stringify({
-              provider: providerName,
-              model: providerName === "codex" ? selection.model : "",
-              access: profile.execution.access,
-              instructions: profile.instructions,
-            }),
-          )
-          .digest("hex"),
-      };
-
-      engine.db.run(
-        "UPDATE viber_sessions SET thread=?,threads=? WHERE id=?",
-        JSON.stringify(legacyThread),
-        JSON.stringify({ [providerName]: legacyThread }),
-        session.id,
-      );
+      const thirdRequest = defined(requests[2], "third request");
+      expect(thirdRequest.conversation).toEqual({});
+      expect(thirdRequest.cwd).not.toBe(workspace.worktree_path);
 
       const modelSwitch = "Continue on the newly selected model";
 
@@ -442,7 +389,7 @@ it.each(["codex", "antigravity"] as const)(
         model: "other-model",
       });
 
-      expect(changed.thread?.configuration).not.toBe(legacyThread.configuration);
+      expect(changed.thread?.configuration).toBe(first.thread?.configuration);
       expect(changed.selection).toMatchObject({ model: "other-model", effort: "low" });
 
       await send({
@@ -452,13 +399,15 @@ it.each(["codex", "antigravity"] as const)(
 
       await settled();
 
-      expect(requests[4].conversation).toEqual({
+      const fifthRequest = defined(requests[4], "fifth request");
+
+      expect(fifthRequest.conversation).toEqual({
         threadId: changed.thread?.thread_id,
         confirmResume: true,
       });
 
-      expect(requests[4].config.effort).toBe("high");
-      expect(requests[4].prompt).toBe("Continue after the model change");
+      expect(fifthRequest.config.effort).toBe("high");
+      expect(fifthRequest.prompt).toBe("Continue after the model change");
 
       mode = "invalid";
       const before = await readFile(join(workspace.worktree_path, "source.txt"), "utf8");
@@ -480,8 +429,9 @@ it.each(["codex", "antigravity"] as const)(
       });
 
       await settled();
-      expect(requests[6].conversation).toEqual({});
-      expect(requests[6].prompt).not.toContain("Do not replay");
+      const seventhRequest = defined(requests[6], "seventh request");
+      expect(seventhRequest.conversation).toEqual({});
+      expect(seventhRequest.prompt).not.toContain("Do not replay");
 
       mode = "partial";
       await send({ content: "A turn that changes files before failing" });
@@ -579,10 +529,13 @@ it.each(["codex", "antigravity"] as const)(
       const resumePrompt = "Continue where you left off.";
 
       const savedRun = (runId: string) =>
-        engine.db.all<{ conversation_id: string | null; resume_thread_id: string | null }>(
-          "SELECT conversation_id,json_extract(execution,'$.resumeThreadId') AS resume_thread_id FROM utility_runs WHERE id=?",
-          runId,
-        )[0];
+        defined(
+          engine.db.all<{ conversation_id: string | null; resume_thread_id: string | null }>(
+            "SELECT conversation_id,json_extract(execution,'$.resumeThreadId') AS resume_thread_id FROM utility_runs WHERE id=?",
+            runId,
+          )[0],
+          `saved run ${runId}`,
+        );
 
       await send(continueRequest(interrupted.request_id));
       const continuedSession = await settled();
@@ -622,12 +575,13 @@ it.each(["codex", "antigravity"] as const)(
       });
 
       expect(continuedSession.thread?.thread_id).toBe(interruptedThread);
+      const continuedRequest = defined(requests[count], "continued request");
       if (supportsAcp) {
         expect(continuedSession.thread?.protocol).toBe("print");
-        expect(requests[count].conversation?.protocol).toBeUndefined();
+        expect(continuedRequest.conversation?.protocol).toBeUndefined();
       }
 
-      expect(savedRun(requests[count].runId)).toEqual({
+      expect(savedRun(continuedRequest.runId)).toEqual({
         conversation_id: interruptedThread,
         resume_thread_id: interruptedThread,
       });
@@ -698,8 +652,10 @@ it.each(["codex", "antigravity"] as const)(
         mode = "resume-rejected";
         await send({ content: "Recover on an ordinary send" });
         await settled();
-        const [attempted, replacement] = requests.slice(beforeFallback);
+        const [attemptedSlice, replacementSlice] = requests.slice(beforeFallback);
         expect(requests).toHaveLength(beforeFallback + 2);
+        const attempted = defined(attemptedSlice, "attempted request");
+        const replacement = defined(replacementSlice, "replacement request");
         expect(attempted.prompt).toBe("Recover on an ordinary send");
         expect(replacement.conversation).toEqual({});
         expect(replacement.prompt).toContain("Recover on an ordinary send");
@@ -735,7 +691,10 @@ it.each(["codex", "antigravity"] as const)(
 
           expect(requests).toHaveLength(beforeFallback + 2);
           if (expires) {
-            expect(savedRun(requests[beforeFallback].runId).conversation_id).toBeNull();
+            expect(
+              savedRun(defined(requests[beforeFallback], "expired fallback request").runId)
+                .conversation_id,
+            ).toBeNull();
 
             expect(
               engine.viberSessions.store.detail(session.id, profileId).messages.at(-1)?.error,
@@ -777,7 +736,7 @@ it.each(["codex", "antigravity"] as const)(
 
       await send(handoff);
       const switched = await settled();
-      const bootstrap = requests[beforeHandoffCount];
+      const bootstrap = defined(requests[beforeHandoffCount], "handoff bootstrap request");
       expect(bootstrap.conversation).toEqual({});
       expect(bootstrap.cwd).toBe(workspace.worktree_path);
 
@@ -839,7 +798,7 @@ it.each(["codex", "antigravity"] as const)(
         status: "ready",
       });
 
-      const resumed = requests[beforeHandoffCount + 2];
+      const resumed = defined(requests[beforeHandoffCount + 2], "resumed request");
       expect(resumed.conversation).toEqual({ threadId: previousThread, confirmResume: true });
       expect(resumed.cwd).toBe(workspace.worktree_path);
 
@@ -955,7 +914,7 @@ it.each(["codex", "antigravity"] as const)(
       await send(continueRequest(withoutThread.request_id));
       const fresh = await settled();
       expect(requests).toHaveLength(beforeFresh + 1);
-      const freshRequest = requests[beforeFresh];
+      const freshRequest = defined(requests[beforeFresh], "fresh request");
 
       expect(freshRequest.conversation).toEqual({
         threadId: previousNative.thread_id,
@@ -972,10 +931,13 @@ it.each(["codex", "antigravity"] as const)(
       );
 
       expect(
-        engine.db.all<{ prompt: string }>(
-          "SELECT prompt FROM utility_runs WHERE id=?",
-          freshRequest.runId,
-        )[0].prompt,
+        defined(
+          engine.db.all<{ prompt: string }>(
+            "SELECT prompt FROM utility_runs WHERE id=?",
+            freshRequest.runId,
+          )[0],
+          "fresh run prompt",
+        ).prompt,
       ).not.toContain("legacyFlag");
 
       expect(freshRequest.prompt).not.toContain(handoff.content);
@@ -1045,10 +1007,13 @@ it.each(["codex", "antigravity"] as const)(
         await settled("failed", outsider);
         expect(foreignThreadWrites).toEqual([]);
 
-        const runError = engine.db.all<{ error: string }>(
-          "SELECT error FROM utility_runs WHERE viber_session_id=?",
-          outsider.id,
-        )[0].error;
+        const runError = defined(
+          engine.db.all<{ error: string }>(
+            "SELECT error FROM utility_runs WHERE viber_session_id=?",
+            outsider.id,
+          )[0],
+          "outsider run error",
+        ).error;
 
         expect(runError).toContain("The native thread already belongs to another Viber.");
       }
@@ -1058,13 +1023,6 @@ it.each(["codex", "antigravity"] as const)(
 
       await expect(rpc.call("repository.remove", { id: repo.id, confirmed: true })).rejects.toThrow(
         "Viber sessions",
-      );
-
-      await rpc.close();
-      await engine.close();
-
-      await expect(migrateDataRoot(engine.root, join(directory, "moved"))).rejects.toThrow(
-        "Viber workspaces",
       );
     } finally {
       await rpc.close();

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CircleDot, Container, GitBranch, GitPullRequest, Laptop, RefreshCw } from "lucide-react";
+import { CircleDot, FolderGit2, GitBranch, GitPullRequest, Laptop, RefreshCw } from "lucide-react";
 
 import type {
   ConversationWorkspaceStatus,
@@ -94,7 +94,7 @@ export const WorkspaceSummary = ({
       className="mt-3 border-t border-border-default pt-2"
     >
       <div className="flex items-center gap-2 text-xs">
-        {workspace.kind === "Docker" ? <Container size={15} /> : <Laptop size={15} />}
+        {workspace.kind === "Git worktree" ? <FolderGit2 size={15} /> : <Laptop size={15} />}
         <strong className="min-w-0 flex-1 truncate" title={workspace.repository}>
           {workspace.repository}
         </strong>

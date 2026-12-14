@@ -2,7 +2,7 @@ import { AddRepositoryPicker } from "./AddRepositoryPicker";
 import { CloneActivity } from "./CloneActivity";
 import { OpenInEditor } from "./OpenInEditor";
 import { useEffect, useState } from "react";
-import { Search, RefreshCw, Plus, MoreHorizontal, X, Container, Laptop } from "lucide-react";
+import { Search, RefreshCw, Plus, MoreHorizontal, X, FolderGit2, Laptop } from "lucide-react";
 import type { Repository, Snapshot } from "../../lib/types";
 import { ProviderIcon } from "../../components/ui/ProviderIcon";
 import type { GitHubCatalogRepository, GitHubSyncResult } from "../../../core/github/contracts";
@@ -98,14 +98,6 @@ export const RepositoryPage = ({
       matchesCheckout(repo),
   );
 
-  const workspaces = (snapshot.docker_workspaces ?? []).flatMap((workspace) => {
-    const repo = snapshot.repositories.find(({ id }) => id === workspace.repository_id);
-    const label = repo ? [repo.owner, repo.name].filter(Boolean).join("/") : "Workspace";
-    return visible(`${label} ${workspace.branch} ${workspace.viber}`)
-      ? [{ ...workspace, label }]
-      : [];
-  });
-
   const clones = (snapshot.github?.clones ?? []).filter(
     ({ status, repository }) => status !== "completed" && visible(repository),
   );
@@ -114,9 +106,8 @@ export const RepositoryPage = ({
     visible(r.full_name + " " + (r.description || "")),
   );
 
-  const dockerCount = managed.length + workspaces.length;
-  const showDocker = dockerCount > 0 || clones.length > 0;
-  const noMatches = Boolean(query.trim()) && !local.length && !showDocker && !rows.length;
+  const showManaged = managed.length > 0 || clones.length > 0;
+  const noMatches = Boolean(query.trim()) && !local.length && !showManaged && !rows.length;
 
   const action = async (method: string, params: unknown, key: string) => {
     setBusy(key);
@@ -343,37 +334,26 @@ export const RepositoryPage = ({
         </section>
       )}
 
-      {showDocker && (
+      {showManaged && (
         <section
           className={local.length ? "repository-section" : undefined}
-          aria-labelledby="docker-workspaces-title"
+          aria-labelledby="managed-clones-title"
         >
-          <h2 id="docker-workspaces-title" className="repository-section-title">
-            <Container size={17} /> Docker workspaces{" "}
-            {dockerCount > 0 && <small>{dockerCount}</small>}
+          <h2 id="managed-clones-title" className="repository-section-title">
+            <FolderGit2 size={17} /> Managed clones{" "}
+            {managed.length > 0 && <small>{managed.length}</small>}
           </h2>
           <div className="repository-list-card">
             {clones.map((activity) => (
               <CloneActivity key={activity.id} activity={activity} />
             ))}
             {renderCheckouts(managed)}
-            {workspaces.length > 0 && (
-              <ul className="m-0 list-none px-4 py-0">
-                {workspaces.map(({ id, label, viber, branch }) => (
-                  <li key={id} className="flex flex-wrap gap-x-3 py-2 text-sm">
-                    <strong>{label}</strong>
-                    <span className="text-ink-secondary">{viber}</span>
-                    {branch && <code className="wrap-anywhere">{branch}</code>}
-                  </li>
-                ))}
-              </ul>
-            )}
           </div>
         </section>
       )}
 
       <section
-        className={local.length || showDocker ? "repository-section" : undefined}
+        className={local.length || showManaged ? "repository-section" : undefined}
         aria-labelledby="github-repositories-title"
       >
         <div className="repository-section-header flex items-center justify-between gap-2">

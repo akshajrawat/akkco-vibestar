@@ -12,7 +12,11 @@ import {
   type ProviderDetection,
 } from "../contracts";
 import { AdeError, type NormalizedEvent } from "../../../domain";
-import { antigravityAcpConversation, antigravitySharedDirectories } from "./antigravity-acp";
+import {
+  antigravityAcpConversation,
+  antigravityMode,
+  antigravitySharedDirectories,
+} from "./antigravity-acp";
 
 // The CLI exposes these models with provider-managed reasoning and rejects --effort.
 // Unknown unsuffixed models stay unavailable until their capabilities are known.
@@ -27,7 +31,6 @@ export class AntigravityProvider implements AgentProvider {
     acp: true,
     printConversations: true,
     nativeConversations: true,
-    memory: true,
     systemInstructionsOnce: true,
     schedules: true,
     fixedSessionDirectory: false,
@@ -67,14 +70,15 @@ export class AntigravityProvider implements AgentProvider {
           .split("\n")
           .filter((s) => s.includes("\t"))
           .map((s) => {
-            const [id, label] = s.trim().split("\t");
+            const [id = "", label] = s.trim().split("\t");
             const effort = id.match(/-(low|medium|high|xhigh|max)$/)?.[1];
             return {
               id,
               label,
               supportedEfforts: effort ? [effort] : automaticModels.has(id) ? ["default"] : [],
             };
-          });
+          })
+          .filter((model) => Boolean(model.id));
 
         d.connected = d.models.length > 0;
 
@@ -96,7 +100,6 @@ export class AntigravityProvider implements AgentProvider {
         "schema",
         "model-discovery",
         providerCapability.officialCli,
-        "viber-memory",
       ];
 
       if ((help.stdout + help.stderr).includes("--conversation")) {
@@ -133,7 +136,8 @@ export class AntigravityProvider implements AgentProvider {
 
     const args = [
       "--mode",
-      r.nativeTools || r.access === "workspace-write" ? "accept-edits" : "plan",
+      // Print mode cannot ask, so background turns only plan.
+      r.background ? "plan" : antigravityMode(r),
       "--sandbox",
       ...sharedDirectories,
       "--input-format",

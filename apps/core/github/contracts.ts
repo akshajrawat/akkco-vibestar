@@ -80,7 +80,7 @@ export interface ConversationWorkspaceStatus {
   branch: string | null;
   issue: number | null;
   path: string | null;
-  kind: "Local" | "Docker" | "Git worktree" | null;
+  kind: "Local" | "Git worktree" | null;
   changes: string | null;
   remote: string | null;
   base: string;

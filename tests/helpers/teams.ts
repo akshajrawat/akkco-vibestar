@@ -2,20 +2,10 @@ import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 
 import type { Rpc } from "../../apps/core/rpc";
-import type {
-  TeamDetail,
-  TeamMention,
-  TeamMessage,
-  TeamSummary,
-} from "../../apps/core/teams/contracts";
+import type { TeamDetail, TeamMention, TeamSummary } from "../../apps/core/teams/contracts";
 import { testProfileIds } from "./viber-fixtures";
 
-export type { TeamDetail, TeamMention, TeamMessage, TeamSummary };
-
-export const defaultTeamParticipantIds = [
-  testProfileIds.implementer,
-  testProfileIds.reviewer,
-] as const;
+const defaultTeamParticipantIds = [testProfileIds.implementer, testProfileIds.reviewer] as const;
 
 export const saveTeam = async (
   rpc: Rpc,

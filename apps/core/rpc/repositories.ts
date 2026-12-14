@@ -1,8 +1,6 @@
 import { open } from "node:fs/promises";
 import { join } from "node:path";
-
 import { z } from "zod";
-
 import { AdeError, remoteIdentity } from "../domain";
 import { capture } from "../execution/runtime/process";
 import { ConnectLocalInput, LocalRepositoryInput } from "../workspace/discovery";
@@ -128,6 +126,9 @@ export const callRepositories = async (
           const remote = await services.github.client.createPrivateRepository(p.name);
           await gitChecked(["remote", "add", "origin", remote.clone_url], repo.path);
           const identity = remoteIdentity(remote.clone_url);
+          if (!identity.owner || !identity.name) {
+            throw new AdeError("github", "GitHub returned an invalid repository identity.");
+          }
 
           e.db.saveRepository({
             ...repo,

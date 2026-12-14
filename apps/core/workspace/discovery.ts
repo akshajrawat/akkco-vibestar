@@ -49,7 +49,7 @@ export interface VerifiedLocalRepository {
   base_branch: string | null;
 }
 
-export interface LocalRepository {
+interface LocalRepository {
   path: string;
   origin: string | null;
   upstream: string | null;

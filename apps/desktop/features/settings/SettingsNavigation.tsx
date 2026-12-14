@@ -25,7 +25,7 @@ export type SettingsCategory = (typeof groups)[number]["items"][number]["name"];
 
 const keywords: Partial<Record<SettingsCategory, string>> = {
   General:
-    "Viber Workspaces Permission Always ask Full permission Allow Vibers to talk with each other Enable Memory",
+    "Viber Workspaces Permission Always ask Full permission Allow Vibers to talk with each other Memory Enable memory Memory model Update memory",
   "AI Providers": "Codex Antigravity OpenCode models enable disable connect sign in",
   "Source Control": "GitHub gh account connect sign in",
 };

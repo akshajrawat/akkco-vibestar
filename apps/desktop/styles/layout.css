@@ -77,6 +77,34 @@
   @apply absolute right-0 top-full z-[1500] grid w-72 gap-3 rounded-panel bg-surface-elevated p-4 text-[13px] [box-shadow:0_12px_40px_var(--shadow)] animate-[surface-enter_var(--motion-enter)_ease-out];
 }
 
+.context-meter-details-wide {
+  @apply w-[min(28rem,calc(100vw-2rem))];
+}
+
+.context-meter-tabs {
+  @apply flex gap-1 rounded-control bg-surface-hover p-0.5;
+}
+
+.context-meter-tabs button {
+  @apply flex-1 rounded-control bg-transparent px-2 py-1 text-[12px] text-ink-muted cursor-pointer [border:0];
+}
+
+.context-meter-tabs button[aria-selected="true"] {
+  @apply bg-surface-elevated text-foreground;
+}
+
+.context-memory {
+  @apply grid gap-2;
+}
+
+.context-memory textarea {
+  @apply min-h-64 max-h-[60vh] w-full resize-y font-mono text-[12px];
+}
+
+.context-memory-actions {
+  @apply flex justify-end gap-2;
+}
+
 .context-meter-details header {
   @apply grid gap-0.5;
 }

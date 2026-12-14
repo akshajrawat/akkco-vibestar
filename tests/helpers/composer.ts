@@ -1,7 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { act } from "@testing-library/react";
 
-export const editorView = (field: HTMLElement) => {
+const editorView = (field: HTMLElement) => {
   const view = EditorView.findFromDOM(field);
   if (!view) {
     throw new Error("Expected CodeMirror EditorView");

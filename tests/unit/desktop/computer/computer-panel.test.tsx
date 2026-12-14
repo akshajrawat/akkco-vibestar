@@ -7,9 +7,8 @@ import { useComputer } from "../../../../apps/desktop/features/computer/useCompu
 import { GlobalNotifications } from "../../../../apps/desktop/app/GlobalNotifications";
 import { App } from "../../../../apps/desktop/app/App";
 import { TitleBar } from "../../../../apps/desktop/app/TitleBar";
-import { NavigationSidebar } from "../../../../apps/desktop/app/NavigationSidebar";
 import { notifications } from "../../../../apps/desktop/lib/notifications";
-import type { CoreEvent } from "../../../../apps/core/domain";
+import { defaultSettings, type CoreEvent } from "../../../../apps/core/domain";
 import type { ComputerStatus } from "../../../../apps/core/computers/contracts";
 import { mockDialog } from "../../../helpers/dialog";
 
@@ -88,14 +87,6 @@ it("labels the computer status outside the interactive desktop", () => {
   const ready = screen.getByRole("status", { name: "Computer: Ready" });
   expect(ready.textContent).toBe("Ready");
   expect(ready.contains(screen.getByText("Interactive desktop"))).toBe(false);
-
-  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Reset" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Desktop" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
-  expect(screen.queryByText(/Linux \/ WSL helper/i)).toBeNull();
-  expect(screen.queryByText(/Docker Engine/i)).toBeNull();
 
   view.rerender(<ComputerPanel supported status={stopped} />);
   expect(screen.getByRole("status", { name: "Computer: Stopped" }).textContent).toBe("Stopped");
@@ -195,55 +186,31 @@ it("offers Start and Restart but not Stop Computer", async () => {
   await waitFor(() => expect(control).toHaveBeenLastCalledWith("restart"));
 });
 
-it("places the Computer icon button beside Minimize in TitleBar and omits it from NavigationSidebar", async () => {
+it("toggles the Shared Computer from the title bar", () => {
   const toggleComputer = vi.fn();
-
-  render(
-    <>
-      <NavigationSidebar
-        collapsed={false}
-        width={340}
-        snapshot={null}
-        profiles={[]}
-        previews={[]}
-        profilesError=""
-        createViber={vi.fn()}
-        selectViber={vi.fn()}
-        openTool={vi.fn()}
-        toggleSidebar={vi.fn()}
-      />
-      <TitleBar computerOpen={false} onToggleComputer={toggleComputer} />
-    </>,
-  );
-
-  await waitFor(() => expect(screen.getByRole("button", { name: "Computer" })).toBeTruthy());
-  const computerButton = screen.getByRole("button", { name: "Computer" });
-  const minimizeButton = screen.getByRole("button", { name: "Minimize window" });
-  expect(computerButton.textContent).toBe("");
-  expect(computerButton.closest("aside")).toBeNull();
-  expect(computerButton.nextElementSibling?.contains(minimizeButton)).toBe(true);
-  fireEvent.click(computerButton);
+  render(<TitleBar computerOpen={false} onToggleComputer={toggleComputer} />);
+  fireEvent.click(screen.getByRole("button", { name: "Computer" }));
   expect(toggleComputer).toHaveBeenCalledOnce();
 });
 
 const BootHarness = ({
   supported = true,
-  migrationPending = false,
   snapshotReady = true,
   monitor = false,
+  unavailable,
 }: {
   supported?: boolean;
-  migrationPending?: boolean;
   snapshotReady?: boolean;
   monitor?: boolean;
+  unavailable?: { message: string; retry: () => Promise<void> };
 }) => {
-  const computer = useComputer(supported, snapshotReady && !migrationPending, monitor);
+  const computer = useComputer(supported, snapshotReady, monitor);
   return (
     <GlobalNotifications
       preference="necessary"
+      unavailable={unavailable}
       computer={{
         snapshotReady,
-        migrationPending,
         supported,
         status: computer.status,
         didStart: computer.didStart,
@@ -312,7 +279,7 @@ it("auto-starts Shared Computer on initial load, merges WSL + computer progress,
   expect(await screen.findByText("Vibestar ready")).toBeTruthy();
 });
 
-it("handles Linux auto-start without runtime.status events and defers while migration is pending", async () => {
+it("handles Linux auto-start without runtime.status events and defers until the snapshot is ready", async () => {
   rpc.mockImplementation((method: string) => {
     if (method === "computer.status") {
       return Promise.resolve(stopped);
@@ -325,12 +292,28 @@ it("handles Linux auto-start without runtime.status events and defers while migr
     return Promise.resolve({});
   });
 
-  const view = render(<BootHarness migrationPending />);
+  const view = render(<BootHarness snapshotReady={false} />);
   expect(rpc).not.toHaveBeenCalled();
 
-  view.rerender(<BootHarness migrationPending={false} />);
+  view.rerender(<BootHarness />);
   await waitFor(() => expect(rpc).toHaveBeenCalledWith("computer.control", { action: "start" }));
   expect(await screen.findByText("Vibestar ready")).toBeTruthy();
+});
+
+it("offers Retry when the execution core exits without a runtime status, and clears it on recovery", async () => {
+  rpc.mockResolvedValue({});
+  const retry = vi.fn(async () => undefined);
+
+  const view = render(
+    <BootHarness supported={false} unavailable={{ message: "Execution core stopped.", retry }} />,
+  );
+
+  expect(await screen.findByText("Execution core stopped.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledOnce());
+
+  view.rerender(<BootHarness supported={false} />);
+  await waitFor(() => expect(screen.queryByText("Execution core stopped.")).toBeNull());
 });
 
 it("reports a startup RPC failure after the helper has announced progress", async () => {
@@ -437,91 +420,51 @@ it("still auto-starts when the first computer.status RPC is slower than the 4-se
   }
 });
 
-it("keeps sidebar refresh available across WSL and Docker failures", async () => {
-  const dockerDown: ComputerStatus = {
-    ...stopped,
-    status: "error",
-    error: "Docker daemon is stopped",
-    docker: { ready: false, detail: "Docker daemon is stopped" },
+it("syncs memory from the sidebar and hides the action when memory is turned off", async () => {
+  const memory = {
+    running: false,
+    last_run_at: null,
+    last_error: null,
+    next_run_at: null,
   };
 
-  let helperReady = false;
-  let autoStart = true;
-  let resolveStart!: (status: ComputerStatus) => void;
-  let computerStatus = dockerDown;
-  const retryRuntime = vi.mocked(window.vibestar.retryRuntime);
-
-  retryRuntime.mockImplementation(async () => {
-    receive({ event: "runtime.status", data: { phase: "starting" } });
-    helperReady = true;
-    receive({ event: "runtime.status", data: { phase: "ready" } });
-  });
+  let enabled = true;
+  let running = false;
 
   rpc.mockImplementation(async (method: string) => {
     if (method === "snapshot") {
-      if (!helperReady) {
-        throw { kind: "helper_disconnected", message: "WSL unavailable" };
-      }
-
-      return { settings: {}, capabilities: { shared_computer: 1 } };
+      return {
+        settings: {
+          ...defaultSettings,
+          viber_memory: { ...defaultSettings.viber_memory, enabled },
+        },
+        capabilities: { shared_computer: 1 },
+        memory: { ...memory, running },
+      };
     }
 
     if (method === "computer.status") {
-      return computerStatus;
+      return stopped;
     }
 
-    if (method === "computer.control") {
-      if (autoStart) {
-        autoStart = false;
-        return dockerDown;
-      }
-
-      return new Promise<ComputerStatus>((resolve) => {
-        resolveStart = resolve;
-      });
+    if (method === "viber.memory.sync") {
+      running = true;
+      return { ...memory, running };
     }
 
     return [];
   });
 
   render(<App />);
-  const refresh = screen.getByRole("button", { name: "Refresh connection" });
+  const sync = await screen.findByRole("button", { name: "Sync memory" });
 
-  await waitFor(() =>
-    expect(refresh.getAttribute("aria-description")).toBe("Execution helper disconnected"),
-  );
+  await act(async () => fireEvent.click(sync));
+  expect(rpc).toHaveBeenCalledWith("viber.memory.sync", {});
+  await waitFor(() => expect(sync.getAttribute("aria-busy")).toBe("true"));
 
-  fireEvent.click(refresh);
-  await waitFor(() => expect(refresh.getAttribute("aria-description")).toBe("Docker disconnected"));
-  expect(retryRuntime).toHaveBeenCalledOnce();
-
-  fireEvent.click(refresh);
-  expect(refresh.getAttribute("aria-busy")).toBe("true");
-  expect(refresh.querySelector(".sidebar-refresh-dot")).toBeTruthy();
-  await act(async () => resolveStart(dockerDown));
-  expect(refresh.getAttribute("aria-description")).toBe("Docker disconnected");
-
-  fireEvent.click(refresh);
-
-  await act(async () => {
-    computerStatus = { ...stopped, status: "ready" };
-    resolveStart(computerStatus);
-  });
-
-  expect(refresh.querySelector(".sidebar-refresh-dot")).toBeNull();
-
-  expect(rpc.mock.calls.filter(([method]) => method === "computer.control")).toEqual([
-    ["computer.control", { action: "start" }],
-    ["computer.control", { action: "start" }],
-    ["computer.control", { action: "start" }],
-  ]);
-
-  fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-  expect(screen.getByRole("button", { name: "Refresh connection" })).toBe(refresh);
-  const callsBeforeRefresh = rpc.mock.calls.length;
-  await act(async () => fireEvent.click(refresh));
-  expect(rpc.mock.calls.slice(callsBeforeRefresh)).toContainEqual(["computer.status", {}]);
-  expect(retryRuntime).toHaveBeenCalledOnce();
+  enabled = false;
+  await act(async () => receive({ event: "changed" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Sync memory" })).toBeNull());
 });
 
 it("confirms a Retry Reset and sends reset instead of starting", async () => {

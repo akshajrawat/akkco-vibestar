@@ -8,7 +8,7 @@ import {
 } from "react";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Copy, Check } from "lucide-react";
+import { Copy, Check, WrapText } from "lucide-react";
 
 import { highlightCode } from "../../lib/highlight";
 import { Button } from "./button";
@@ -33,6 +33,7 @@ const CodeBlock = ({ children }: ComponentProps<"pre">) => {
     ]).get(language) || language;
 
   const [feedback, setFeedback] = useState("");
+  const [wrap, setWrap] = useState(false);
 
   useEffect(() => {
     if (feedback !== "Copied") {
@@ -44,46 +45,80 @@ const CodeBlock = ({ children }: ComponentProps<"pre">) => {
   }, [feedback]);
 
   return (
-    <div className="code-block mx-0 my-3 border border-border-default">
-      <div className="flex items-center justify-between px-2.5 py-[5px] font-mono text-[11px] text-ink-muted border-b border-b-border-subtle">
+    <div className="code-block" data-wrap={wrap}>
+      <div className="code-block-toolbar">
         <span>{language}</span>
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={feedback === "Copied" ? "Code copied" : "Copy code"}
-          disabled={!code}
-          onClick={() => {
-            void navigator.clipboard
-              .writeText(code)
-              .then(() => setFeedback("Copied"))
-              .catch(() => setFeedback("Copy unavailable"));
-          }}
-        >
-          {feedback === "Copied" ? <Check size={12} /> : <Copy size={12} />}
-          {feedback || "Copy"}
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="Wrap code lines"
+            aria-pressed={wrap}
+            title="Wrap code lines"
+            onClick={() => setWrap((value) => !value)}
+          >
+            <WrapText size={14} aria-hidden />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={feedback === "Copied" ? "Code copied" : "Copy code"}
+            title="Copy code"
+            disabled={!code}
+            onClick={() => {
+              void navigator.clipboard
+                .writeText(code)
+                .then(() => setFeedback("Copied"))
+                .catch(() => setFeedback("Copy unavailable"));
+            }}
+          >
+            {feedback === "Copied" ? (
+              <Check size={14} aria-hidden />
+            ) : (
+              <Copy size={14} aria-hidden />
+            )}
+          </Button>
+        </div>
       </div>
-
-      <pre>
-        <code>
-          {code && code.length <= 24000
-            ? code.split("\n").map((line, index, lines) => (
-                <span key={index}>
-                  {highlightCode(line, `snippet.${extension}`).map((token, part) => (
-                    <span key={part} className={`syntax-${token.kind}`}>
-                      {token.text}
-                    </span>
-                  ))}
-                  {index < lines.length - 1 ? "\n" : ""}
-                </span>
-              ))
-            : code || children}
-        </code>
+      <pre tabIndex={0} aria-label={`${language} code`}>
+        {codeElement ? (
+          <code>
+            {code && code.length <= 24000
+              ? code.split("\n").map((line, index, lines) => (
+                  <span key={index}>
+                    {highlightCode(line, `snippet.${extension}`).map((token, part) => (
+                      <span key={part} className={`syntax-${token.kind}`}>
+                        {token.text}
+                      </span>
+                    ))}
+                    {index < lines.length - 1 ? "\n" : ""}
+                  </span>
+                ))
+              : code || codeElement.props.children}
+          </code>
+        ) : (
+          children
+        )}
       </pre>
-      {feedback === "Copy unavailable" && <small role="status">Copy unavailable</small>}
+      {feedback && (
+        <span className="sr-only" role="status">
+          {feedback}
+        </span>
+      )}
+      {feedback === "Copy unavailable" && (
+        <small className="block px-3 pb-2">Copy unavailable</small>
+      )}
     </div>
   );
 };
+
+const TableBlock = ({ children }: ComponentProps<"table">) => (
+  <div className="markdown-table" role="region" aria-label="Scrollable table" tabIndex={0}>
+    <table>{children}</table>
+  </div>
+);
+
+const markdownComponents = { pre: CodeBlock, table: TableBlock };
 
 export const MarkdownContent = ({
   text,
@@ -95,7 +130,7 @@ export const MarkdownContent = ({
 }) => (
   <Markdown
     remarkPlugins={[remarkGfm]}
-    components={MentionLink ? { pre: CodeBlock, a: MentionLink } : { pre: CodeBlock }}
+    components={MentionLink ? { ...markdownComponents, a: MentionLink } : markdownComponents}
     urlTransform={
       MentionLink
         ? (url, key) =>

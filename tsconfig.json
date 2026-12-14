@@ -12,10 +12,12 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitReturns": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "types": ["vite/client", "node"],
     "esModuleInterop": true
   },
-  "include": ["apps", "tests", "vite.config.ts", "vitest.config.ts"]
+  "include": ["apps", "tests", "vite.config.ts", "vitest.config.ts", "playwright.config.ts"]
 }

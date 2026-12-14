@@ -11,15 +11,29 @@
 }
 
 .code-block {
-  @apply rounded-input overflow-hidden bg-surface-app;
+  @apply max-w-full min-w-0 rounded-control overflow-hidden border border-border-default bg-surface-app;
+}
+
+.code-block-toolbar {
+  @apply flex items-center justify-between gap-2 px-3 py-1 font-mono text-[11px] text-ink-secondary border-b border-border-default bg-surface-elevated;
+}
+
+.code-block-toolbar button[aria-pressed="true"] {
+  @apply bg-surface-selected text-ink-primary;
 }
 
 .markdown .code-block pre {
-  @apply m-0 [border:0] p-3.5 whitespace-pre overflow-auto max-h-[540px];
+  @apply m-0 p-3.5 whitespace-pre overflow-auto max-h-[540px];
+  overflow-wrap: normal;
 }
 
-.markdown .code-block code {
-  @apply bg-transparent text-ink-primary p-0;
+.markdown .code-block[data-wrap="true"] pre {
+  @apply whitespace-pre-wrap wrap-anywhere;
+}
+
+.markdown .code-block pre > code {
+  @apply bg-transparent rounded-none text-ink-primary p-0;
+  font-size: 0.86em;
 }
 
 .error-box,

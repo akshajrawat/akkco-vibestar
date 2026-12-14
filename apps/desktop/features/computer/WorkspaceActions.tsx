@@ -69,8 +69,6 @@ export const WorkspaceActions = ({
 
         if (typeof result === "string" && (action === "diff" || action === "worktrees")) {
           setOutput(result || "No changes");
-        } else if (result && typeof result === "object" && "transferred" in result) {
-          setMessage(result.transferred ? "Changes copied" : "No changes to copy");
         } else if (
           result &&
           typeof result === "object" &&
@@ -122,18 +120,10 @@ export const WorkspaceActions = ({
             </Button>
           </>
         )}
-        {workspace.kind === "Docker" && (
-          <>
-            <Button size="sm" disabled={busy} onClick={() => void run("toLocal")}>
-              Copy to local
-            </Button>
-            <Button size="sm" disabled={busy} onClick={() => void run("fromLocal")}>
-              Copy from local
-            </Button>
-            <Button size="sm" disabled={busy} onClick={() => void run("cleanup")}>
-              Release worktree
-            </Button>
-          </>
+        {workspace.kind === "Git worktree" && (
+          <Button size="sm" disabled={busy} onClick={() => void run("cleanup")}>
+            Release worktree
+          </Button>
         )}
         {github && (
           <>

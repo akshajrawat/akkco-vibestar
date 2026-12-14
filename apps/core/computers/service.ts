@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { AdeError, type WorkspaceAssignment } from "../domain";
+import { AdeError } from "../domain";
 import type { Engine } from "../execution/engine";
 import { redact } from "../execution/runtime/process";
 import { ComputerDocker, type ContainerInspection, type Daemon } from "./docker";
@@ -23,7 +23,6 @@ import { desktopSeccomp } from "./seccomp";
 import { guestExec, openComputerServices, verifiedBootFile, type DesktopAccess } from "./services";
 import type { ComputerSetupStep, ComputerStatus } from "./contracts";
 import { browserScript } from "../tools/computer/browser";
-import { inside } from "../workspace/paths";
 import { systemTimezone } from "../runtime/timezone";
 
 type Binding = Daemon & { reset_pending: number; workspace_root: string };
@@ -250,7 +249,7 @@ export class Computers {
     );
   };
 
-  private isReady = async (container: ContainerInspection | null, revision: number) => {
+  private isReady = async (container: ContainerInspection | null | undefined, revision: number) => {
     const verified = this.verified;
 
     const identity = container?.State.Running
@@ -405,92 +404,10 @@ export class Computers {
           const update = imageBuildUpdates.findIndex((entry) => entry.line.test(line));
           if (update > lastUpdate) {
             lastUpdate = update;
-            progress?.(imageBuildUpdates[update].message);
+            progress?.(imageBuildUpdates[update]?.message ?? "");
           }
         },
       });
-    }
-  };
-
-  runWorkspace = async (task: WorkspaceAssignment, script: string, signal: AbortSignal) => {
-    const cwd = await this.engine.git.assertOwnedTask(task);
-    if (
-      task.placement !== "docker" ||
-      /[,\n\r]/.test(cwd) ||
-      !["worktrees", "workspaces"].some((directory) =>
-        inside(join(this.engine.root, directory), cwd),
-      )
-    ) {
-      throw new AdeError("isolation", "The Docker command requires a managed task workspace.");
-    }
-
-    await this.engine.git.assertWritableWorkspaceEntries(task);
-    const { socket } = await this.daemon(this.binding());
-    await this.ensureImage(socket);
-    signal.throwIfAborted();
-
-    const name = `vibestar-task-${randomUUID()}`;
-    const label = "dev.vibestar.workspace-run";
-    const profile = await mkdtemp(join(tmpdir(), "vibestar-dev-seccomp-"));
-    try {
-      const seccomp = join(profile, "profile.json");
-      await writeFile(seccomp, desktopSeccomp, { mode: 0o600 });
-      const image = await this.docker.inspect<{ Id: string }>(socket, "image", this.image);
-      if (!image?.Id || !/^sha256:[a-f0-9]{64}$/.test(image.Id)) {
-        throw new AdeError("docker", "Docker could not resolve the development image.");
-      }
-
-      return await this.docker.run(
-        socket,
-        [
-          "run",
-          "--rm",
-          "--interactive",
-          "--pull=never",
-          "--name",
-          name,
-          "--label",
-          `${label}=${name}`,
-          "--user",
-          `${process.getuid!()}:${process.getgid!()}`,
-          "--cap-drop",
-          "ALL",
-          "--security-opt",
-          "no-new-privileges",
-          "--security-opt",
-          `seccomp=${seccomp}`,
-          "--read-only",
-          "--pids-limit",
-          "256",
-          "--init",
-          "--tmpfs",
-          "/tmp:rw,nosuid,nodev,size=512m",
-          "--env",
-          "HOME=/tmp",
-          "--env",
-          "GIT_TERMINAL_PROMPT=0",
-          "--mount",
-          `type=bind,source=${cwd},target=/workspace,bind-recursive=disabled`,
-          "--workdir",
-          "/workspace",
-          "--entrypoint",
-          "/bin/bash",
-          image.Id,
-          "--noprofile",
-          "--norc",
-          "-s",
-        ],
-        { signal, input: script, timeoutMs: 125_000 },
-      );
-    } finally {
-      try {
-        const remaining = await this.docker.inspect<ContainerInspection>(socket, "container", name);
-        if (remaining?.Config.Labels[label] === name) {
-          await this.docker.command(socket, ["container", "rm", "--force", remaining.Id]);
-        }
-      } finally {
-        await rm(profile, { recursive: true, force: true });
-      }
     }
   };
 
@@ -731,7 +648,7 @@ export class Computers {
       ),
     ]);
 
-    const [tags, dangling] = results.map((result) =>
+    const [tags = [], dangling = []] = results.map((result) =>
       result.status === "fulfilled" ? result.value.split("\n") : [],
     );
 
@@ -746,7 +663,7 @@ export class Computers {
     }
   };
 
-  private stop = async (socket: string, container: ContainerInspection | null) => {
+  private stop = async (socket: string, container?: ContainerInspection | null) => {
     if (container?.State.Running) {
       await this.docker.command(socket, ["stop", "--time", "10", container.Id], {
         timeoutMs: 16000,

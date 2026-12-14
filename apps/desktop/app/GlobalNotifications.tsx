@@ -9,7 +9,6 @@ import type { ComputerStatus } from "../../core/computers/contracts";
 
 interface ComputerBootState {
   snapshotReady: boolean;
-  migrationPending: boolean;
   supported: boolean;
   status?: ComputerStatus;
   didStart: boolean;
@@ -21,10 +20,13 @@ export const GlobalNotifications = ({
   preference,
   onRuntimeStatus,
   computer,
+  unavailable,
 }: {
   preference?: Settings["notification_preference"];
   onRuntimeStatus?: (phase: string) => void;
   computer?: ComputerBootState;
+  /** Set while the execution core has exited, which never reports a failed runtime status. */
+  unavailable?: { message: string; retry: () => Promise<void> };
 }) => {
   const [host] = useState(() => document.createElement("div"));
 
@@ -36,6 +38,7 @@ export const GlobalNotifications = ({
 
   const hadStartupProgress = useRef(false);
   const settledReady = useRef(false);
+  const reportedUnavailable = useRef(false);
 
   useLayoutEffect(() => {
     const place = () => {
@@ -104,6 +107,24 @@ export const GlobalNotifications = ({
   }, [onRuntimeStatus]);
 
   useEffect(() => {
+    if (unavailable) {
+      reportedUnavailable.current = true;
+      settledReady.current = false;
+
+      notifications.error(unavailable.message, {
+        id: "runtime",
+        essential: true,
+        action: { label: "Retry", run: unavailable.retry },
+      });
+
+      return;
+    }
+
+    if (reportedUnavailable.current) {
+      reportedUnavailable.current = false;
+      notifications.dismiss("runtime");
+    }
+
     if (runtimeState?.phase === "failed") {
       settledReady.current = false;
 
@@ -132,7 +153,7 @@ export const GlobalNotifications = ({
       return;
     }
 
-    if (!computer?.supported || computer.migrationPending) {
+    if (!computer?.supported) {
       if (runtimeState?.phase === "ready" && !settledReady.current) {
         settledReady.current = true;
         notifications.success("Runtime ready", { id: "runtime" });
@@ -174,7 +195,7 @@ export const GlobalNotifications = ({
         essential: hadStartupProgress.current,
       });
     }
-  }, [computer, runtimeState]);
+  }, [computer, runtimeState, unavailable]);
 
   return createPortal(
     <Toaster

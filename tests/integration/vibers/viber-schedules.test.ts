@@ -1,29 +1,20 @@
 import { randomUUID } from "node:crypto";
-import {
-  chmod,
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import BetterSqlite3 from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Engine } from "../../../apps/core/execution/engine";
 import { CodexProvider } from "../../../apps/core/execution/providers/codex/codex";
 import type { AgentRunRequest } from "../../../apps/core/execution/providers/contracts";
 import { Rpc } from "../../../apps/core/rpc";
-import { VIBESTAR_DB_NAME } from "../../../apps/core/storage/contracts";
 import type { ViberMessage, ViberSession } from "../../../apps/core/vibers/contracts";
 import type { ViberSchedule } from "../../../apps/core/scheduling/contracts";
 import { TriggerInput } from "../../../apps/core/tools/scheduling/inputs";
 import { scheduleEvidenceTools } from "../../../apps/core/tools/scheduling/evidence";
 import { createTestProfiles, testProfileIds } from "../../helpers/viber-fixtures";
 import { detectFixtureProvider } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
+import { nativeToolHeaders } from "../../helpers/native-tools";
 import {
   mention,
   responses,
@@ -90,7 +81,7 @@ class ScheduleProvider extends CodexProvider {
         `
       const { request } = require("node:http");
       const read = (payload) => new Promise((resolve, reject) => {
-        const operation = request({socketPath: ${JSON.stringify(request.nativeTools?.args[1])}, method: "POST", path: "/"}, response => {
+        const operation = request({socketPath: ${JSON.stringify(request.nativeTools?.args[1])}, method: "POST", path: "/", headers: ${nativeToolHeaders(request.nativeTools)}}, response => {
           let text = "";
           response.on("data", chunk => { text += chunk; });
           response.on("end", () => resolve(JSON.parse(text)));
@@ -176,7 +167,10 @@ const list = () =>
   rpc.call("viber.schedule.list", { profile_id: profileId }) as Promise<ViberSchedule[]>;
 
 const create = (input: unknown) =>
-  engine.schedules.trigger(scope(), TriggerInput.parse(input)).schedules[0];
+  defined(
+    engine.schedules.trigger(scope(), TriggerInput.parse(input)).schedules[0],
+    "created schedule",
+  );
 
 const due = (id: string) => {
   const time = Date.now();
@@ -223,8 +217,10 @@ const signInPending = async (name: string, activate?: () => Promise<void>) => {
   due(schedule.id);
   await expect.poll(async () => (await list())[0]?.status).toBe("blocked_sign_in");
 
-  const [action] = engine.viberSessions.detail(session.id, profileId).user_actions;
-  expect(action).toBeDefined();
+  const action = defined(
+    engine.viberSessions.detail(session.id, profileId).user_actions[0],
+    "user action",
+  );
 
   return { schedule, action };
 };
@@ -245,8 +241,9 @@ it("loads the skill, schedules, handles contextual updates and deletes both from
 
   await completed(send("Remind me to send the demo and review the agenda."));
   expect(provider.calls).toHaveLength(1);
-  expect(provider.calls[0].prompt).toContain("Remind me");
-  expect(provider.calls[0].systemInstructions).toContain("Built-in skill: scheduling");
+  const firstCall = defined(provider.calls[0], "first provider call");
+  expect(firstCall.prompt).toContain("Remind me");
+  expect(firstCall.systemInstructions).toContain("Built-in skill: scheduling");
   expect(messages().some(({ content }) => content.includes("Use the user's timezone"))).toBe(true);
   expect((await list()).map(({ name }) => name)).toEqual(["Review the agenda", "Send the demo"]);
 
@@ -256,7 +253,7 @@ it("loads the skill, schedules, handles contextual updates and deletes both from
   ];
 
   await completed(send("Change both to hourly."));
-  expect(provider.calls[1].conversation?.threadId).toBeTruthy();
+  expect(defined(provider.calls[1], "second provider call").conversation?.threadId).toBeTruthy();
 
   expect(
     (await list()).every(({ cadence }) => cadence.kind === "interval" && cadence.minutes === 60),
@@ -281,10 +278,13 @@ it("rejects cross-Viber IDs atomically and limits all to the caller's Viber", as
     selection,
   });
 
-  const other = engine.schedules.trigger(
-    { profileId: foreign.profile_id, sessionId: foreign.id },
-    TriggerInput.parse(reminder("Foreign")),
-  ).schedules[0];
+  const other = defined(
+    engine.schedules.trigger(
+      { profileId: foreign.profile_id, sessionId: foreign.id },
+      TriggerInput.parse(reminder("Foreign")),
+    ).schedules[0],
+    "foreign schedule",
+  );
 
   expect(() => engine.schedules.remove(scope(), [current.id, other.id])).toThrow("does not belong");
   expect(await list()).toHaveLength(1);
@@ -295,7 +295,7 @@ it("rejects cross-Viber IDs atomically and limits all to the caller's Viber", as
 it("delivers reminders without AI and persists run history", async () => {
   const schedule = create(reminder("Send the demo"));
   due(schedule.id);
-  await expect.poll(async () => (await list())[0].status).toBe("completed");
+  await expect.poll(async () => (await list())[0]?.status).toBe("completed");
   expect(provider.calls).toHaveLength(0);
   expect(messages().filter(({ content }) => content.startsWith("**Reminder**"))).toHaveLength(1);
 
@@ -334,7 +334,7 @@ it("creates and resumes a team watch and posts its change in the team chat", asy
   provider.script = () => [
     call("computer_browser", { action: "open", url: browserTarget }),
     call("trigger", monitor("Watch the team target")),
-    call("read_conversation_history"),
+    call("get_context"),
   ];
 
   const content = "@Implementer watch the target.";
@@ -353,7 +353,7 @@ it("creates and resumes a team watch and posts its change in the team chat", asy
 
   expect(JSON.parse(reply.content)[2]).toMatchObject({
     ok: true,
-    result: { items: [{ role: "user", status: "completed" }] },
+    result: { history: { items: [{ role: "user", status: "completed" }] } },
   });
 
   const teamList = () =>
@@ -361,7 +361,7 @@ it("creates and resumes a team watch and posts its change in the team chat", asy
       ViberSchedule[]
     >;
 
-  const [schedule] = await teamList();
+  const schedule = defined((await teamList())[0], "team schedule");
 
   expect(schedule).toMatchObject({
     name: "Watch the team target",
@@ -384,7 +384,7 @@ it("creates and resumes a team watch and posts its change in the team chat", asy
   due(schedule.id);
 
   const waiting = await waitForTeam(rpc, team.id, (detail) => Boolean(detail.user_actions?.length));
-  const [action] = waiting.user_actions!;
+  const action = defined(waiting.user_actions?.[0], "team user action");
   expect(action.hostname).toBe("example.com");
   expect(engine.viberSessions.detail(session.id, profileId).user_actions).toEqual([]);
   const teamAction = { team_id: team.id, action_id: action.id };
@@ -411,14 +411,17 @@ it("runs a Team member's first schedule before their first chat reply", async ()
   const team = await saveTeam(rpc);
   expect(engine.teams.store.workspace(team.id, profileId).worktree_path).toBe("");
 
-  const [schedule] = engine.schedules.trigger(
-    { ...scope(), teamId: team.id },
-    TriggerInput.parse({
-      ...reminder("First team check"),
-      task: "instruction",
-      instructions: "Report that the team workspace is ready.",
-    }),
-  ).schedules;
+  const schedule = defined(
+    engine.schedules.trigger(
+      { ...scope(), teamId: team.id },
+      TriggerInput.parse({
+        ...reminder("First team check"),
+        task: "instruction",
+        instructions: "Report that the team workspace is ready.",
+      }),
+    ).schedules[0],
+    "team schedule",
+  );
 
   provider.script = () => [
     call("save_scheduled_result", {
@@ -496,7 +499,7 @@ it("keeps an initial observation and notifies only once for a verified change", 
     ["read-only", true, false],
   ]);
 
-  expect((await list())[0].last_result).toBe("Checked the target.");
+  expect(defined((await list())[0], "listed schedule").last_result).toBe("Checked the target.");
 });
 
 it("rejects an unrelated same-origin read as evidence for a new or scheduled baseline", async () => {
@@ -537,7 +540,7 @@ it("rejects an unrelated same-origin read as evidence for a new or scheduled bas
   ];
 
   due(schedule.id);
-  await expect.poll(async () => (await list())[0].status).toBe("retrying");
+  await expect.poll(async () => (await list())[0]?.status).toBe("retrying");
 
   expect(engine.db.all("SELECT cursor FROM viber_schedules WHERE id=?", schedule.id)).toEqual([
     { cursor: null },
@@ -569,6 +572,7 @@ it("rejects malformed UTF-8 without recording file evidence", async () => {
 });
 
 it("pauses a crashed one-time instruction and keeps the recurring interval floor", async () => {
+  // A crash may also leave a run waiting for approval; both are interrupted on restart.
   const once = create({ ...reminder("Check once"), task: "instruction" });
   const recurring = create(monitor("Recurring"));
   const time = Date.now();
@@ -583,11 +587,12 @@ it("pauses a crashed one-time instruction and keeps the recurring interval floor
     );
 
     engine.db.run(
-      "INSERT INTO viber_schedule_runs(id,schedule_id,profile_id,started_at,status) VALUES(?,?,?,?,'running')",
+      "INSERT INTO viber_schedule_runs(id,schedule_id,profile_id,started_at,status) VALUES(?,?,?,?,?)",
       claim,
       schedule.id,
       profileId,
       time,
+      schedule === once ? "running" : "awaiting_approval",
     );
   }
 
@@ -610,6 +615,7 @@ it("pauses a crashed one-time instruction and keeps the recurring interval floor
       .map(({ status }) => status),
   ).toEqual(["interrupted", "interrupted"]);
 
+  expect(rows.some(({ awaiting_approval }) => awaiting_approval)).toBe(false);
   expect(provider.calls).toHaveLength(0);
 });
 
@@ -651,9 +657,14 @@ it("waits on a real runtime authentication event and verifies again after user r
     .toBe(1);
 
   expect(messages().find(({ id }) => id === message.id)?.status).toBe("pending");
-  const [action] = engine.viberSessions.detail(session.id, profileId).user_actions;
+
+  const action = defined(
+    engine.viberSessions.detail(session.id, profileId).user_actions[0],
+    "user action",
+  );
+
   due(schedule.id);
-  await expect.poll(async () => (await list())[0].next_run_at).toBeGreaterThan(Date.now());
+  await expect.poll(async () => (await list())[0]?.next_run_at).toBeGreaterThan(Date.now());
   expect(provider.calls).toHaveLength(1);
   signedIn = true;
 
@@ -674,10 +685,15 @@ it("waits on a real runtime authentication event and verifies again after user r
   expect(messages().some(({ content }) => content.includes("Content is available"))).toBe(true);
 
   await expect
-    .poll(async () => (await list())[0].last_result, { timeout: 3000 })
+    .poll(async () => (await list())[0]?.last_result, { timeout: 3000 })
     .toBe("Checked the target.");
 
-  expect(browser.mock.calls[3][0]).toEqual(["open", "", browserTarget, browserOrigin]);
+  expect(defined(browser.mock.calls[3], "fourth browser call")[0]).toEqual([
+    "open",
+    "",
+    browserTarget,
+    browserOrigin,
+  ]);
 });
 
 it("persists and releases scheduled sign-in, without crossing browser origins", async () => {
@@ -708,13 +724,17 @@ it("persists and releases scheduled sign-in, without crossing browser origins", 
 
   due(schedule.id);
   await expect.poll(async () => (await list())[0]?.status).toBe("blocked_sign_in");
-  expect((await list())[0].next_run_at).toBeNull();
+  expect(defined((await list())[0], "blocked schedule").next_run_at).toBeNull();
 
   expect(browser.mock.calls.map(([args]) => args)).toEqual([
     ["open", "", browserTarget, browserOrigin],
   ]);
 
-  const [action] = engine.viberSessions.detail(session.id, profileId).user_actions;
+  const action = defined(
+    engine.viberSessions.detail(session.id, profileId).user_actions[0],
+    "sign-in user action",
+  );
+
   expect(action.hostname).toBe("example.com");
   expect(provider.calls).toHaveLength(1);
 
@@ -732,7 +752,7 @@ it("persists and releases scheduled sign-in, without crossing browser origins", 
     action_id: action.id,
   });
 
-  await expect.poll(async () => (await list())[0].last_result).toBe("Checked the target.");
+  await expect.poll(async () => (await list())[0]?.last_result).toBe("Checked the target.");
   expect(provider.calls).toHaveLength(2);
 
   expect(browser.mock.calls.map(([args]) => args)).toEqual([
@@ -774,9 +794,12 @@ it("invalidates a pending sign-in when the schedule is actually edited", async (
 it("rechecks the persisted revision and task before takeover or resume", async () => {
   const { schedule, action } = await signInPending("Revise during sign-in");
 
-  const [approval] = engine.db.all<{ revision: number; task: string }>(
-    "SELECT revision,task FROM viber_schedules WHERE id=?",
-    schedule.id,
+  const approval = defined(
+    engine.db.all<{ revision: number; task: string }>(
+      "SELECT revision,task FROM viber_schedules WHERE id=?",
+      schedule.id,
+    )[0],
+    "schedule approval",
   );
 
   engine.db.run("UPDATE viber_schedules SET revision=revision+1 WHERE id=?", schedule.id);
@@ -923,14 +946,14 @@ it("rolls back a reminder occurrence and retries delivery after a failed notific
       .toBe(true);
 
     expect((await list())[0]).toMatchObject({ status: "active" });
-    expect((await list())[0].running).toBeUndefined();
+    expect(defined((await list())[0], "active schedule").running).toBeUndefined();
     expect(messages().filter(({ content }) => content.startsWith("**Reminder**"))).toHaveLength(0);
     expect(engine.schedules.info(profileId, "history", [schedule.id])).toEqual({ runs: [] });
   } finally {
     engine.db.run("DROP TRIGGER fail_schedule_notice");
   }
 
-  await expect.poll(async () => (await list())[0].status).toBe("completed");
+  await expect.poll(async () => (await list())[0]?.status).toBe("completed");
   expect(messages().filter(({ content }) => content.startsWith("**Reminder**"))).toHaveLength(1);
 
   expect(engine.schedules.info(profileId, "history", [schedule.id])).toMatchObject({
@@ -964,7 +987,7 @@ it("delivers a due reminder while the original instruction run is retrying final
       .poll(() => writes.mock.calls.some(([, , , content]) => content === summary))
       .toBe(true);
 
-    [{ id: runId }] = runs();
+    runId = defined(runs()[0], "instruction schedule run").id;
 
     const duplicate = create(input);
     expect(duplicate.id).toBe(instruction.id);
@@ -1028,23 +1051,6 @@ it("runs a browser schedule on its origins without approval, including after edi
   ).toMatchObject({ status: "active", error: null });
 });
 
-it("releases schedules that were waiting for browser approval when the app starts", async () => {
-  const schedule = create(monitor("Waiting for approval"));
-
-  engine.db.run(
-    `UPDATE viber_schedules SET error='Approve browser origins in the Computer panel.',
-      task=json_set(task,'$.browser_approval_required',json('true')) WHERE id=?`,
-    schedule.id,
-  );
-
-  await close();
-  await open();
-
-  const [released] = await list();
-  expect(released).toMatchObject({ status: "active", error: null });
-  expect(released.task).toEqual({ ...schedule.task });
-});
-
 it("keeps the current claim when a running retry receives Resume again", () => {
   const schedule = create(monitor("Retry in progress"));
   const claim = randomUUID();
@@ -1083,7 +1089,7 @@ it("checks maintenance admission before aborting and retries release of the orig
       schedule.id,
     );
 
-  const [{ id: runId }] = runs();
+  const runId = defined(runs()[0], "maintenance schedule run").id;
   expect(engine.isActive(`viber:${session.id}`)).toBe(true);
 
   const unblock = engine.trackActivity(
@@ -1242,7 +1248,7 @@ it("enforces the recurring interval floor for run now and validates clock schedu
   const time = Date.now();
   engine.db.run("UPDATE viber_schedules SET last_run_at=? WHERE id=?", time, recurring.id);
   const updated = engine.schedules.trigger(scope(), { action: "run_now", targets: [recurring.id] });
-  expect(updated.schedules[0].next_run_at).toBe(time + 300000);
+  expect(defined(updated.schedules[0], "updated schedule").next_run_at).toBe(time + 300000);
 
   const daily = create({
     ...monitor("Clock"),
@@ -1267,297 +1273,159 @@ it("enforces the recurring interval floor for run now and validates clock schedu
   ).toContain("Monday");
 });
 
-it("carries forward legacy viber_pr_watches and old github rows without reviving cancelled watches", async () => {
-  const pull = "https://github.com/owner/example/pull/10";
-  const active = randomUUID();
-  const cancelled = randomUUID();
-  const oldGithub = randomUUID();
-  const approvedGithub = randomUUID();
-  const transcript = randomUUID();
+const writableSchedule = (name: string, access?: "read-only" | "workspace-write") =>
+  create({
+    action: "create",
+    name,
+    instructions: "Run the build and fix what fails.",
+    task: "instruction",
+    cadence: "interval",
+    minutes: 5,
+    ...(access ? { access } : {}),
+  });
 
-  const sealedRequest = {
+const runs = (id: string) =>
+  engine.db.all<{ status: string }>(
+    "SELECT status FROM viber_schedule_runs WHERE schedule_id=? ORDER BY started_at",
+    id,
+  );
+
+const permissions = () =>
+  rpc.call("viber.permission.list", { session_id: session.id }) as Promise<
+    { id: string; command?: string }[]
+  >;
+
+it("pauses a writable schedule on an unapproved action until the user answers in chat", async () => {
+  engine.viberSessions.store.select(session.id, profileId, {
+    ...selection,
+    permission_mode: "edits",
+  });
+
+  const schedule = writableSchedule("Nightly build", "workspace-write");
+  expect(schedule.task).toMatchObject({ kind: "instruction", access: "workspace-write" });
+
+  provider.wait = true;
+  due(schedule.id);
+  await expect.poll(() => provider.calls.length).toBe(1);
+  const turn = defined(provider.calls[0], "scheduled turn");
+
+  // The run inherits the chat's saved mode and can reach the user.
+  expect(turn).toMatchObject({
+    access: "workspace-write",
+    background: true,
+    permissionMode: "edits",
+  });
+
+  const ask = (command: string) =>
+    defined(
+      turn.onPermissionRequest,
+      "permission handler",
+    )({ tool: "shell", kind: "command", command });
+
+  const build = ask("npm run build");
+
+  await expect
+    .poll(async () => (await permissions()).map(({ command }) => command))
+    .toEqual(["npm run build"]);
+
+  await expect
+    .poll(async () => (await list()).find(({ id }) => id === schedule.id)?.awaiting_approval)
+    .toBe(true);
+
+  expect(runs(schedule.id)).toEqual([{ status: "awaiting_approval" }]);
+
+  // A due schedule does not fire again while its run waits for approval.
+  due(schedule.id);
+  (engine.schedules as unknown as { runDue: () => void }).runDue();
+  expect(runs(schedule.id)).toHaveLength(1);
+  expect(provider.calls).toHaveLength(1);
+
+  const [request] = await permissions();
+
+  await rpc.call("viber.permission.respond", {
     session_id: session.id,
-    profile_id: profileId,
+    request_id: defined(request, "permission request").id,
+    decision: "allow_once",
+  });
+
+  await expect(build).resolves.toBe("allow_once");
+
+  const resumed = defined(
+    (await list()).find(({ id }) => id === schedule.id),
+    "schedule",
+  );
+
+  expect(resumed).toMatchObject({ running: true });
+  expect(resumed.awaiting_approval).toBeUndefined();
+  expect(runs(schedule.id)).toEqual([{ status: "running" }]);
+
+  // Cancelling the run while it waits fails the request closed.
+  const lint = ask("npm run lint");
+  await expect.poll(async () => (await permissions()).length).toBe(1);
+  engine.schedules.trigger(scope(), { action: "pause", targets: [schedule.id] });
+  await expect(lint).resolves.toBe("deny");
+  await expect.poll(permissions).toEqual([]);
+  await expect.poll(() => runs(schedule.id)).toEqual([{ status: "interrupted" }]);
+});
+
+it("keeps instruction schedules read-only unless both the schedule and the Viber may write", async () => {
+  engine.viberSessions.store.select(session.id, profileId, {
+    ...selection,
+    permission_mode: "full",
+  });
+
+  const readOnly = writableSchedule("Status check");
+  expect(readOnly.task).toEqual({ kind: "instruction" });
+
+  provider.script = () => [
+    call("save_scheduled_result", { outcome: "observed", summary: "Checked.", observations: [] }),
+  ];
+
+  due(readOnly.id);
+  await expect.poll(() => provider.calls.length).toBe(1);
+
+  expect(provider.calls[0]).toMatchObject({
+    access: "read-only",
+    permissionMode: "supervised",
+    onPermissionRequest: undefined,
+  });
+
+  await expect.poll(() => runs(readOnly.id)).toEqual([{ status: "completed" }]);
+
+  // A read-only Viber cannot widen its own schedule.
+  const reviewer = engine.viberSessions.store.create({
+    profile_id: testProfileIds.reviewer,
     request_id: randomUUID(),
-    content: "A sealed message before migration.",
-    history_ids: [],
-  };
-
-  await completed(engine.viberSessions.send(sealedRequest));
-
-  expect(
-    engine.db.all(
-      "SELECT json_type(configuration,'$.sealed') AS sealed FROM viber_messages WHERE id=?",
-      sealedRequest.request_id,
-    ),
-  ).toEqual([{ sealed: "text" }]);
-
-  engine.db.run("ALTER TABLE viber_messages DROP COLUMN timeline_kind");
-  engine.db.run("ALTER TABLE viber_schedules ADD COLUMN account TEXT");
-
-  engine.db.run(`CREATE TABLE viber_pr_watches (
-    id TEXT, session_id TEXT, owner TEXT, repo TEXT, pull_number INTEGER,
-    url TEXT, status TEXT, cursor TEXT, last_checked_at TEXT
-  )`);
-
-  for (const [id, status] of [
-    [active, "active"],
-    [cancelled, "cancelled"],
-  ]) {
-    engine.db.run(
-      "INSERT INTO viber_pr_watches VALUES(?,?,?,?,?,?,?,?,?)",
-      id,
-      session.id,
-      "owner",
-      "example",
-      10,
-      pull,
-      status,
-      JSON.stringify({ state: "OPEN" }),
-      new Date().toISOString(),
-    );
-  }
-
-  engine.db.run(
-    "INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,timezone,next_run_at,status,cursor) VALUES(?,?,?,?,?,?,?,?,?,?)",
-    oldGithub,
-    profileId,
-    "Old GitHub watch",
-    "Watch PR #10",
-    JSON.stringify({ kind: "github", pull, events: "review_requested" }),
-    JSON.stringify({ kind: "interval", minutes: 5 }),
-    "UTC",
-    Date.now() + 60_000,
-    "blocked_sign_in",
-    JSON.stringify({ pull: { state: "OPEN" } }),
-  );
-
-  engine.db.run(
-    "INSERT INTO viber_schedules(id,profile_id,name,instructions,task,cadence,timezone,status) VALUES(?,?,?,?,?,?,?,?)",
-    approvedGithub,
-    profileId,
-    "Previously approved GitHub watch",
-    "Watch PR #10",
-    JSON.stringify({
-      kind: "github",
-      repository: "owner/example",
-      browser_origins: ["https://github.com/", "https://unrelated.example.org"],
-    }),
-    JSON.stringify({ kind: "interval", minutes: 5 }),
-    "UTC",
-    "paused",
-  );
-
-  engine.db.run(
-    `INSERT INTO viber_messages(id,session_id,role,content,status,configuration,created_at,effects)
-      VALUES(?,?,'assistant','Archived schedule notice','completed','{"kind":"pr_watch"}',?,'none')`,
-    transcript,
-    session.id,
-    new Date().toISOString(),
-  );
-
-  const databasePath = join(directory, "state", VIBESTAR_DB_NAME);
-  const key = await readFile(`${databasePath}.viber-key`);
-  const watches = engine.db.all("SELECT * FROM viber_pr_watches ORDER BY id");
-
-  const [github] = engine.db.all(
-    "SELECT task,cursor,status FROM viber_schedules WHERE id=?",
-    oldGithub,
-  );
-
-  await close();
-  const legacy = new BetterSqlite3(databasePath, { fileMustExist: true });
-  try {
-    legacy.pragma("wal_autocheckpoint = 0");
-
-    legacy
-      .prepare("INSERT OR REPLACE INTO settings VALUES('github_schedule_account','owner')")
-      .run();
-
-    expect((await readFile(`${databasePath}-wal`)).length).toBeGreaterThan(0);
-
-    legacy.exec(`CREATE TRIGGER fail_legacy_conversion BEFORE DELETE ON settings
-      WHEN OLD.key='github_schedule_account' BEGIN SELECT raise(ABORT, 'Test conversion failure'); END`);
-
-    try {
-      await expect(open()).rejects.toThrow("Test conversion failure");
-
-      expect(
-        (await readdir(join(directory, "state"))).filter((name) =>
-          name.includes("before-generic-schedules"),
-        ),
-      ).toEqual([`${VIBESTAR_DB_NAME}.before-generic-schedules`]);
-    } finally {
-      legacy.exec("DROP TRIGGER fail_legacy_conversion");
-    }
-
-    await open();
-  } finally {
-    legacy.close();
-  }
-
-  expect(engine.db.all("SELECT name FROM sqlite_schema WHERE name='viber_pr_watches'")).toEqual([]);
-  expect(engine.db.all("SELECT key FROM settings WHERE key='github_schedule_account'")).toEqual([]);
-
-  expect(
-    engine.db.all("SELECT name FROM pragma_table_info('viber_schedules') WHERE name='account'"),
-  ).toEqual([]);
-
-  const rows = await list();
-
-  expect(rows.find(({ id }) => id === approvedGithub)).toMatchObject({
-    status: "paused",
-    instructions: "Watch PR #10\nTarget URL: https://github.com/owner/example",
-    task: {
-      kind: "instruction",
-      changes_only: true,
-      browser_origins: ["https://github.com"],
-    },
+    selection,
   });
 
-  expect(rows.filter(({ task }) => "browser_approval_required" in task)).toEqual([]);
+  const clamped = defined(
+    engine.schedules.trigger(
+      { profileId: testProfileIds.reviewer, sessionId: reviewer.id },
+      TriggerInput.parse({
+        action: "create",
+        name: "Reviewer edit",
+        instructions: "Fix the typo.",
+        task: "instruction",
+        cadence: "interval",
+        minutes: 5,
+        access: "workspace-write",
+      }),
+    ).schedules[0],
+    "reviewer schedule",
+  );
 
-  expect(rows.find(({ id }) => id === active)).toMatchObject({
-    status: "active",
-    task: {
-      kind: "instruction",
-      changes_only: true,
-      browser_origins: ["https://github.com"],
-    },
-  });
+  due(clamped.id);
+  await expect.poll(() => provider.calls.length).toBe(2);
+  expect(provider.calls[1]).toMatchObject({ access: "read-only", permissionMode: "supervised" });
 
-  expect(rows.find(({ id }) => id === cancelled)).toMatchObject({
-    status: "cancelled",
-    next_run_at: null,
-    task: {
-      kind: "instruction",
-      changes_only: true,
-      browser_origins: ["https://github.com"],
-    },
-  });
+  // Updating access back to read-only removes write access from the saved schedule.
+  const writable = writableSchedule("Fixer", "workspace-write");
 
-  expect(rows.find(({ id }) => id === oldGithub)).toMatchObject({
-    status: "blocked_sign_in",
-    instructions: `Watch PR #10\nTarget URL: ${pull}\nOnly notify for newly requested reviews.`,
-    task: {
-      kind: "instruction",
-      changes_only: true,
-      browser_origins: ["https://github.com"],
-    },
-    error: "Sign in on Shared Computer before resuming.",
-  });
+  const updated = engine.schedules.trigger(
+    scope(),
+    TriggerInput.parse({ action: "update", targets: [writable.id], access: "read-only" }),
+  );
 
-  expect(engine.db.all("SELECT cursor FROM viber_schedules WHERE id=?", oldGithub)).toEqual([
-    { cursor: null },
-  ]);
-
-  expect(messages().find(({ id }) => id === transcript)).toMatchObject({ local_schedule: true });
-
-  const stateDirectory = join(directory, "state");
-  const backupPrefix = `${VIBESTAR_DB_NAME}.before-generic-schedules`;
-
-  const backups = async () =>
-    (await readdir(stateDirectory)).filter((name) => name.startsWith(backupPrefix));
-
-  expect(await backups()).toHaveLength(1);
-  const [backupName] = await backups();
-  const backupPath = join(stateDirectory, backupName);
-
-  const backup = new BetterSqlite3(backupPath, { readonly: true, fileMustExist: true });
-  try {
-    expect(backup.prepare("SELECT * FROM viber_pr_watches ORDER BY id").all()).toEqual(watches);
-
-    expect(
-      backup.prepare("SELECT task,cursor,status FROM viber_schedules WHERE id=?").get(oldGithub),
-    ).toEqual(github);
-
-    expect(
-      backup.prepare("SELECT value FROM settings WHERE key='github_schedule_account'").get(),
-    ).toEqual({ value: "owner" });
-
-    expect(
-      backup
-        .prepare("SELECT name FROM pragma_table_info('viber_schedules') WHERE name='account'")
-        .get(),
-    ).toBeTruthy();
-
-    expect(
-      backup
-        .prepare("SELECT name FROM pragma_table_info('viber_messages') WHERE name='timeline_kind'")
-        .get(),
-    ).toBeFalsy();
-
-    expect(backup.pragma("user_version", { simple: true })).toBe(0);
-  } finally {
-    backup.close();
-  }
-
-  const backupBytes = await readFile(backupPath);
-
-  await close();
-  await open();
-
-  expect(await backups()).toEqual([backupName]);
-  expect(await readFile(backupPath)).toEqual(backupBytes);
-  expect(await readFile(`${databasePath}.viber-key`)).toEqual(key);
-
-  const restoreRoot = join(directory, "restored");
-  const restoreDirectory = join(restoreRoot, "state");
-  await mkdir(restoreDirectory, { recursive: true, mode: 0o700 });
-  const restoredDatabase = join(restoreDirectory, VIBESTAR_DB_NAME);
-  const restoredKey = `${restoredDatabase}.viber-key`;
-  await copyFile(backupPath, restoredDatabase);
-  await copyFile(`${databasePath}.viber-key`, restoredKey);
-  await chmod(restoredKey, 0o600);
-
-  const restoreFixture = new BetterSqlite3(restoredDatabase, { fileMustExist: true });
-  try {
-    restoreFixture.exec("DROP TRIGGER fail_legacy_conversion");
-  } finally {
-    restoreFixture.close();
-  }
-
-  const restored = await Engine.create(restoreRoot);
-  try {
-    expect(restored.db.all("SELECT name FROM sqlite_schema WHERE name='viber_pr_watches'")).toEqual(
-      [],
-    );
-
-    expect(
-      restored.db
-        .all<{ name: string }>("PRAGMA table_info(viber_schedules)")
-        .map(({ name }) => name),
-    ).not.toContain("account");
-
-    expect(
-      restored.db.all("SELECT value FROM settings WHERE key='github_schedule_account'"),
-    ).toEqual([]);
-
-    const restoredRows = restored.schedules.list(profileId);
-
-    expect(restoredRows.find(({ id }) => id === active)).toMatchObject({
-      status: "active",
-      task: {
-        kind: "instruction",
-        changes_only: true,
-        browser_origins: ["https://github.com"],
-      },
-    });
-
-    expect(restoredRows.find(({ id }) => id === oldGithub)).toMatchObject({
-      status: "blocked_sign_in",
-      instructions: `Watch PR #10\nTarget URL: ${pull}\nOnly notify for newly requested reviews.`,
-      error: "Sign in on Shared Computer before resuming.",
-    });
-
-    expect(await readFile(restoredKey)).toEqual(key);
-
-    expect(restored.viberSessions.send(sealedRequest)).toMatchObject({
-      id: sealedRequest.request_id,
-      content: sealedRequest.content,
-      status: "completed",
-    });
-  } finally {
-    await restored.close();
-  }
+  expect(defined(updated.schedules[0], "updated").task).toEqual({ kind: "instruction" });
 });

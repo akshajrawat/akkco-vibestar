@@ -5,7 +5,7 @@ import {
   type ViberMessage,
   type ViberSession,
 } from "../../../../core/vibers/contracts";
-import type { Settings } from "../../../lib/types";
+import type { Repository, Settings } from "../../../lib/types";
 import { rpc, errorMessage } from "../../../lib/api";
 import { getTaskView, useTaskView, updateTaskView } from "../../chat/drafts";
 import { Composer, composerContent } from "../../chat/Composer";
@@ -25,10 +25,17 @@ import {
   selectionError,
 } from "../../../../core/execution/providers/contracts";
 import { Button } from "../../../components/ui/button";
+import { Select } from "../../../components/ui/Select";
+import { PermissionModePicker } from "../../permissions/PermissionModePicker";
+import {
+  defaultPermissionMode,
+  type PermissionMode,
+} from "../../../../core/execution/permissions/contracts";
 
 export const ViberChat = ({
   profile,
   profiles = [],
+  repositories = [],
   revision,
   computerSupported = false,
   settings,
@@ -37,6 +44,7 @@ export const ViberChat = ({
   profile: AgentProfile;
   /** Every Viber, so messages another Viber sent show its avatar and color. */
   profiles?: AgentProfile[];
+  repositories?: Repository[];
   revision: number;
   computerSupported?: boolean;
   settings?: Settings;
@@ -51,17 +59,26 @@ export const ViberChat = ({
   const [selectionAttempted, setSelectionAttempted] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [sharePrompt, setSharePrompt] = useState<{ content: string }>();
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>();
   const request = useRef({ signature: "", id: "", session: null as ViberSession | null });
   const starting = useRef(false);
   const aborted = useRef(false);
   const draftId = `viber:${profile.id}:new-chat`;
   const view = useTaskView(draftId);
+  const repositoryId = view.draftRepositoryId;
   const { providers } = useProviders();
+
+  const activePermissionMode =
+    permissionMode ??
+    profile.permission_mode ??
+    settings?.default_permission_mode ??
+    defaultPermissionMode;
 
   const selection = {
     provider: view.followupProvider || profile.execution.provider,
     model: view.followupModel ?? profile.execution.model,
     effort: view.followupEffort || profile.execution.effort,
+    ...(permissionMode ? { permission_mode: permissionMode } : {}),
   };
 
   const provider = providers.find((provider) => provider.provider === selection.provider);
@@ -95,6 +112,15 @@ export const ViberChat = ({
     };
   }, [profile.id, revision, lookupAttempt]);
 
+  const readyRepositories = repositories.filter(
+    ({ connected, clone_status }) => connected !== false && clone_status !== "cloning",
+  );
+
+  const workspaceError =
+    repositoryId && !readyRepositories.some(({ id }) => id === repositoryId)
+      ? "This repository is unavailable. Choose a connected repository or Private workspace."
+      : undefined;
+
   const handlesLocally = (content: string) => content.trim() === "/clear";
 
   const start = async (content = composerContent(getTaskView(draftId)), shareChoice?: boolean) => {
@@ -103,8 +129,8 @@ export const ViberChat = ({
       return;
     }
 
-    setSelectionAttempted(Boolean(invalid && !local));
-    if (invalid && !local) {
+    setSelectionAttempted(Boolean(workspaceError || (invalid && !local)));
+    if (workspaceError || (invalid && !local)) {
       return;
     }
 
@@ -114,8 +140,7 @@ export const ViberChat = ({
         ...(share && !local ? { shared_computer: true } : {}),
         profile_id: profile.id,
         selection,
-        // Preserve the request signature used by existing managed-workspace drafts.
-        repositoryId: "",
+        repositoryId,
       });
 
     const saved = getTaskView(draftId).messageRequest;
@@ -172,7 +197,7 @@ export const ViberChat = ({
       );
 
       if (clearDraft) {
-        updateTaskView(draftId, { draft: "", draftContext: [] });
+        updateTaskView(draftId, { draft: "", draftContext: [], draftSkills: [] });
       }
 
       const session =
@@ -181,6 +206,7 @@ export const ViberChat = ({
           request_id: request.current.id,
           profile_id: profile.id,
           selection,
+          ...(repositoryId ? { repository_id: repositoryId } : {}),
         }));
 
       request.current.session = session;
@@ -205,9 +231,14 @@ export const ViberChat = ({
         followupProvider: null,
         followupModel: null,
         followupEffort: null,
+        // A repository picked for the next message while this one was sending stays selected.
+        ...(getTaskView(draftId).draftRepositoryId === repositoryId
+          ? { draftRepositoryId: "" }
+          : {}),
         messageRequest: null,
       });
 
+      setPermissionMode(undefined);
       setSessionId(session.id);
       request.current = { signature: "", id: "", session: null };
     } catch (reason) {
@@ -223,6 +254,7 @@ export const ViberChat = ({
           updateTaskView(draftId, {
             draft: previousDraft.draft,
             draftContext: previousDraft.draftContext,
+            draftSkills: previousDraft.draftSkills,
           });
         }
 
@@ -272,7 +304,9 @@ export const ViberChat = ({
     />
   );
 
-  const composerInvalid = handlesLocally(composerContent(view)) ? null : invalid;
+  const composerInvalid =
+    workspaceError ?? (handlesLocally(composerContent(view)) ? null : invalid);
+
   return (
     <section
       className="viber-chat-page flex flex-1 flex-col min-h-0 min-w-[260px] chat-workspace"
@@ -303,6 +337,11 @@ export const ViberChat = ({
             selection.provider,
             selection.model || provider?.models.find((model) => model.isDefault)?.id || "",
           )}
+          memory={{
+            profileId: profile.id,
+            enabled: settings?.viber_memory.enabled ?? true,
+            revision,
+          }}
         />
       )}
       {sessionId ? (
@@ -345,6 +384,8 @@ export const ViberChat = ({
               placeholder={`Ask ${profile.name} anything…`}
               sendLabel="Send message"
               onSend={() => void start()}
+              skillScope={repositoryId ? { repository_id: repositoryId } : {}}
+              skillProviderRevision={settings?.disabled_providers?.join(",")}
               context={[
                 {
                   label: "Text",
@@ -355,7 +396,44 @@ export const ViberChat = ({
               busy={busy || stopping}
               draftLocked={busy}
               stop={submitted ? () => void stop() : undefined}
-              model={modelControl}
+              model={
+                <div className="flex min-w-0 items-center gap-2">
+                  {(readyRepositories.length > 0 || workspaceError) && (
+                    <Select
+                      label="Chat workspace"
+                      triggerAppearance="chip"
+                      value={repositoryId}
+                      options={[
+                        { value: "", label: "Private workspace" },
+                        ...(workspaceError
+                          ? [
+                              {
+                                value: repositoryId,
+                                label: "Repository unavailable",
+                                disabled: true,
+                              },
+                            ]
+                          : []),
+                        ...readyRepositories.map(({ id, owner, name }) => ({
+                          value: id,
+                          label: owner ? `${owner}/${name}` : name,
+                        })),
+                      ]}
+                      onChange={(value) => updateTaskView(draftId, { draftRepositoryId: value })}
+                      disabled={busy || Boolean(request.current.session)}
+                    />
+                  )}
+                  {modelControl}
+                </div>
+              }
+              permissions={
+                <PermissionModePicker
+                  value={activePermissionMode}
+                  disabled={busy || stopping}
+                  disabledReason="Permissions can’t be changed while starting a conversation."
+                  onChange={setPermissionMode}
+                />
+              }
               hint="Each Viber uses its own workspace."
             />
           }

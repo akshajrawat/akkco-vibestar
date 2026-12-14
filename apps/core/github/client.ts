@@ -353,7 +353,7 @@ export class GitHubClient {
     try {
       const version = await capture("gh", ["--version"], this.cwd, signal);
       status.installed = version.code === 0;
-      status.version = version.stdout.split("\n")[0];
+      status.version = version.stdout.split("\n")[0] ?? "";
       if (!status.installed) {
         return status;
       }

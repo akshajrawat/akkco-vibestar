@@ -56,7 +56,7 @@ it("uses the cached catalog on open and displays the repositories returned by Sy
   const view = render(<RepositoryPage snapshot={snapshot} refresh={refresh} />);
   await screen.findByText("fixture/old-project");
   expect(screen.queryByRole("region", { name: /Local repositories/ })).toBeNull();
-  expect(screen.queryByRole("region", { name: /Docker workspaces/ })).toBeNull();
+  expect(screen.queryByRole("region", { name: /Managed clones/ })).toBeNull();
   expect(screen.getByRole("button", { name: "Add repository" })).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Sync GitHub repositories" }));
@@ -69,7 +69,7 @@ it("uses the cached catalog on open and displays the repositories returned by Sy
   expect(screen.queryByText("fixture/new-project")).toBeNull();
 });
 
-it("groups repositories into Local repositories, Docker workspaces, and GitHub repositories", async () => {
+it("groups repositories into Local repositories, Managed clones, and GitHub repositories", async () => {
   const localRepo: Repository = {
     id: crypto.randomUUID(),
     owner: "fixture",
@@ -87,13 +87,13 @@ it("groups repositories into Local repositories, Docker workspaces, and GitHub r
   const managedRepo: Repository = {
     id: crypto.randomUUID(),
     owner: "fixture",
-    name: "docker-app",
-    upstream_url: "https://github.com/fixture/docker-app.git",
+    name: "managed-app",
+    upstream_url: "https://github.com/fixture/managed-app.git",
     origin_url: null,
     base_branch: "main",
     source: "managed",
     connected: true,
-    path: "/fixture/docker-app",
+    path: "/fixture/managed-app",
     last_fetched: null,
     created_at: now(),
   };
@@ -139,30 +139,30 @@ it("groups repositories into Local repositories, Docker workspaces, and GitHub r
   await screen.findByText("fixture/github-app");
 
   const localSection = screen.getByRole("region", { name: /Local repositories/ });
-  const dockerSection = screen.getByRole("region", { name: /Docker workspaces/ });
+  const managedSection = screen.getByRole("region", { name: /Managed clones/ });
   const githubSection = screen.getByRole("region", { name: /GitHub repositories/ });
 
   expect(within(localSection).getByText("fixture/local-app", { selector: "strong" })).toBeTruthy();
-  expect(within(localSection).queryByText("fixture/docker-app")).toBeNull();
+  expect(within(localSection).queryByText("fixture/managed-app")).toBeNull();
   expect(within(localSection).queryByText("fixture/github-app")).toBeNull();
 
   expect(
-    within(dockerSection).getByText("fixture/docker-app", { selector: "strong" }),
+    within(managedSection).getByText("fixture/managed-app", { selector: "strong" }),
   ).toBeTruthy();
 
-  expect(within(dockerSection).queryByText("fixture/local-app")).toBeNull();
-  expect(within(dockerSection).queryByText("fixture/github-app")).toBeNull();
+  expect(within(managedSection).queryByText("fixture/local-app")).toBeNull();
+  expect(within(managedSection).queryByText("fixture/github-app")).toBeNull();
 
   expect(within(githubSection).getByText("fixture/github-app")).toBeTruthy();
   expect(within(githubSection).queryByText("fixture/local-app")).toBeNull();
-  expect(within(githubSection).queryByText("fixture/docker-app")).toBeNull();
+  expect(within(githubSection).queryByText("fixture/managed-app")).toBeNull();
 
   fireEvent.change(screen.getByRole("textbox", { name: "Search repositories" }), {
     target: { value: "unmatched" },
   });
 
   expect(screen.queryByRole("region", { name: /Local repositories/ })).toBeNull();
-  expect(screen.queryByRole("region", { name: /Docker workspaces/ })).toBeNull();
+  expect(screen.queryByRole("region", { name: /Managed clones/ })).toBeNull();
 
   expect(screen.getByRole("status").textContent).toBe(
     "No repositories or workspaces match your search.",

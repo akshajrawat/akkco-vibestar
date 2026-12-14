@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { Rpc } from "../../apps/core/rpc";
 import { testProfileIds } from "../helpers/viber-fixtures";
 import type { ViberSession } from "../../apps/core/vibers/contracts";
+import { defined } from "../helpers/defined";
 import { createFixtureEngine } from "../helpers/fixtures";
 import { TeamTestProvider } from "../helpers/team-provider";
 import { mention, saveTeam, sendTeamMessage, waitForResponses } from "../helpers/teams";
@@ -81,12 +82,7 @@ it("excludes private Viber conversations, memory and other teams from team conte
     )
     .toBe("completed");
 
-  engine.db.run(
-    "INSERT INTO viber_memory_facts(profile_id,id,text) VALUES(?,?,?)",
-    profileId,
-    randomUUID(),
-    memorySentinel,
-  );
+  engine.memory.documents.update(profileId, memorySentinel, 0);
 
   provider.requests.length = 0;
 
@@ -107,6 +103,7 @@ it("excludes private Viber conversations, memory and other teams from team conte
   expect(firstPrompt).not.toContain("Leave Git pushes");
   expect(firstPrompt).not.toContain(privateSentinel);
   expect(firstPrompt).not.toContain(memorySentinel);
+  expect(provider.requests.at(-1)!.systemInstructions ?? "").not.toContain(memorySentinel);
   expect(firstPrompt).not.toContain(teamTwoSentinel);
 
   const second = await saveTeam(rpc, { name: "Team Two" });
@@ -127,7 +124,11 @@ it("excludes private Viber conversations, memory and other teams from team conte
   expect(provider.requests.at(-1)!.conversation?.threadId).toBeUndefined();
 
   const firstDetail = await rpc.call("viber.team.get", { team_id: first.id });
-  const firstMessageId = (firstDetail as { messages: { id: string }[] }).messages[0].id;
+
+  const firstMessageId = defined(
+    (firstDetail as { messages: { id: string }[] }).messages[0],
+    "first team message",
+  ).id;
 
   await expect(
     sendTeamMessage(rpc, second.id, {

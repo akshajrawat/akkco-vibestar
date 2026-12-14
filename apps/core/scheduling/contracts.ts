@@ -10,6 +10,8 @@ export type ScheduleTask =
   | {
       kind: "instruction";
       changes_only?: true;
+      /** Omitted means read-only. */
+      access?: "workspace-write";
       browser_origins?: string[];
       github_workspace_session_id?: string;
       github_investigate?: true;
@@ -30,6 +32,8 @@ export interface ViberSchedule {
   next_run_at: number | null;
   status: ScheduleStatus;
   running?: true;
+  /** The running execution is waiting for the user to answer a permission request. */
+  awaiting_approval?: true;
   last_result?: string | null;
 }
 

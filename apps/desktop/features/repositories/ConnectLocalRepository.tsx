@@ -129,6 +129,7 @@ export const ConnectLocalRepository = ({
   const forkRemotes = githubRemotes.filter((r) => r.name !== upstream);
 
   const verify = async () => {
+    browseRequest.current++;
     setBusy(true);
     setError("");
     setVerification(undefined);
@@ -291,7 +292,7 @@ export const ConnectLocalRepository = ({
                   size="icon"
                   variant="ghost"
                   aria-label="Parent folder"
-                  disabled={directories.parent === directories.path}
+                  disabled={busy || directories.parent === directories.path}
                   onClick={() => {
                     setPath(directories.parent);
                     setLocated(null);
@@ -304,6 +305,7 @@ export const ConnectLocalRepository = ({
                 <code className="min-w-0 flex-1 truncate">{directories.path}</code>
                 <Button
                   size="sm"
+                  disabled={busy}
                   onClick={() => {
                     setPath(directories.path);
                     setLocated(null);
@@ -319,6 +321,7 @@ export const ConnectLocalRepository = ({
                   <li key={name}>
                     <button
                       type="button"
+                      disabled={busy}
                       className={`flex w-full items-center gap-2 rounded-control border-0 px-2 py-1 text-left ${index === directoryIndex ? "bg-surface-selected" : "bg-transparent"}`}
                       onMouseEnter={() => setDirectoryIndex(index)}
                       onClick={() => chooseDirectory(name)}

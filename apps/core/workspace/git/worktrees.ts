@@ -8,8 +8,6 @@ import {
 import { gitChecked, gitExecute, gitCapture } from "./command";
 import {
   mkdir,
-  mkdtemp,
-  rm,
   unlink,
   readFile,
   stat,
@@ -365,6 +363,11 @@ export class GitWorkspace {
     checkpoint?: (task: WorkspaceAssignment) => void,
     trace?: (record: unknown) => Promise<void>,
   ) => {
+    const kind = args[0];
+    if (!kind) {
+      throw new AdeError("git_policy", "Missing Git command.");
+    }
+
     const started = now();
     let finished = false;
 
@@ -381,7 +384,7 @@ export class GitWorkspace {
         }
 
         task.workspace_checkpoint.operation = {
-          kind: args[0],
+          kind,
           pid,
           identity,
           started_at: started,
@@ -515,7 +518,7 @@ export class GitWorkspace {
         repo.path,
       );
 
-      const [selector, message] = creation.split("\0");
+      const [selector = "", message] = creation.split("\0");
       const created = Number(selector.match(/@\{(\d+) /)?.[1]);
       const started = Date.parse(task.workspace_checkpoint?.started_at || "") / 1000;
       if (
@@ -694,14 +697,17 @@ export class GitWorkspace {
   ) =>
     this.withLock(repo.id, async () => {
       if (
-        task.placement !== "docker" ||
+        task.workspace_mode ||
         task.repo_id !== repo.id ||
         !task.workspace_checkpoint?.git_common_dir
       ) {
-        throw new AdeError("ownership", "Only an owned Docker worktree can be released.");
+        throw new AdeError("ownership", "Only an owned Git worktree can be released.");
       }
 
       const cwd = await this.assertOwnedTask(task);
+      if (!inside(join(this.root, "worktrees", repo.id), cwd)) {
+        throw new AdeError("ownership", "Only a managed Git worktree can be released.");
+      }
 
       const changed = await gitChecked(
         ["status", "--porcelain", "--untracked-files=all", "--ignored"],
@@ -733,120 +739,6 @@ export class GitWorkspace {
 
       if ((await readWorktreeOwner(common, "vibestar-task-owner")) === task.id) {
         await unlink(join(common, "vibestar-task-owner"));
-      }
-    });
-
-  syncCheckout = (
-    repo: Repository,
-    task: WorkspaceAssignment,
-    direction: "toLocal" | "fromLocal",
-    signal: AbortSignal,
-  ) =>
-    this.withLock(repo.id, async () => {
-      if (task.placement !== "docker" || (await realpath(repo.path)) !== repo.path) {
-        throw new AdeError(
-          "isolation",
-          "Sync requires an owned Docker worktree and its registered checkout.",
-        );
-      }
-
-      const worktree = await this.assertOwnedTask(task);
-      const gitdir = await this.commonDirectory(repo.path);
-      if (
-        gitdir !== join(repo.path, ".git") ||
-        (await readWorktreeOwner(gitdir, "vibestar-task-owner"))
-      ) {
-        throw new AdeError("busy", "Release the local checkout before transferring changes.");
-      }
-
-      for (const name of [
-        "index.lock",
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-      ]) {
-        if (await exists(join(gitdir, name))) {
-          throw new AdeError("busy", "Finish the local Git operation before transferring changes.");
-        }
-      }
-
-      // Validate both sides before staging into a private index. The real indexes are untouched.
-      await this.assertWritableWorkspaceEntries(task);
-
-      await this.workspaceFingerprint(task, false, true, {
-        physicalDirectory: repo.path,
-        validateOnly: true,
-      });
-
-      const source = direction === "toLocal" ? worktree : repo.path;
-      const target = direction === "toLocal" ? repo.path : worktree;
-      const sourceHead = await gitChecked(["rev-parse", "HEAD"], source, signal);
-      const targetHead = await gitChecked(["rev-parse", "HEAD"], target, signal);
-
-      const ancestor = await gitCapture(
-        ["merge-base", "--is-ancestor", targetHead, sourceHead],
-        source,
-        signal,
-      );
-
-      if (ancestor.code !== 0) {
-        throw new AdeError(
-          "git_conflict",
-          "The destination has different commits. Reconcile the branches before copying changes.",
-        );
-      }
-
-      const temporary = await mkdtemp(join(await managedPath(this.root, "state"), "transfer-"));
-      try {
-        const gitIndexFile = join(temporary, "index");
-
-        const run = (args: string[], cwd: string, input?: string) =>
-          gitExecute({
-            program: "git",
-            args,
-            cwd,
-            signal,
-            rawStdoutForIntegrity: true,
-            ...(cwd === source ? { gitIndexFile } : {}),
-            input,
-          });
-
-        for (const args of [
-          ["read-tree", targetHead],
-          ["add", "--all", "--", "."],
-        ]) {
-          const result = await run(args, source);
-          if (result.code !== 0) {
-            throw new AdeError("git_sync", result.stderr);
-          }
-        }
-
-        const patch = await run(
-          ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "--"],
-          source,
-        );
-
-        if (patch.code !== 0 || patch.stdout_truncated || patch.stdout.includes("\uFFFD")) {
-          throw new AdeError("git_sync", "The change set could not be read in full.");
-        }
-
-        if (!patch.stdout) {
-          return { transferred: false };
-        }
-
-        const result = await run(["apply", "--whitespace=nowarn", "-"], target, patch.stdout);
-        if (result.code !== 0) {
-          throw new AdeError(
-            "git_conflict",
-            `Changes conflict with the destination: ${result.stderr}`,
-          );
-        }
-
-        return { transferred: true };
-      } finally {
-        await rm(temporary, { recursive: true, force: true });
       }
     });
 
@@ -1209,16 +1101,20 @@ export class GitWorkspace {
     for (let i = 0; i < fields.length - 1;) {
       const status = fields[i++];
       const old = fields[i++];
-      if (!status) {
+      if (!status || old === undefined) {
         break;
       }
 
       const renamed = status.startsWith("R") || status.startsWith("C");
+      const path = renamed ? fields[i++] : old;
+      if (path === undefined) {
+        break;
+      }
 
       files.push({
-        path: renamed ? fields[i++] : old,
+        path,
         old_path: renamed ? old : null,
-        status: status[0],
+        status: status[0] ?? status,
         staged: false,
         unstaged: false,
         untracked: false,
@@ -1251,7 +1147,7 @@ export class GitWorkspace {
     const rows = head ? [] : porcelain.stdout.split("\0");
     for (let i = 0; i < rows.length; i++) {
       const line = rows[i];
-      if (line.length < 4) {
+      if (!line || line.length < 4) {
         continue;
       }
 

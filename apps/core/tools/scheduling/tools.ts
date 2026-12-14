@@ -29,7 +29,7 @@ export const schedulingTools = (
   {
     name: "trigger",
     description:
-      "Create, update, pause, resume, or queue a schedule for immediate execution. Create requires name, instructions, and task. Other actions require targets (exact IDs from trigger_info, or 'all'). Pause, resume, and run_now accept only action and targets. For clock cadence, use local hour and minute, optional weekday (Sunday=0) or weekdays=true, and an IANA timezone. Background browser origins are public HTTPS origins such as https://example.com.",
+      "Create, update, pause, resume, or queue a schedule for immediate execution. Create requires name, instructions, and task. Other actions require targets (exact IDs from trigger_info, or 'all'). Pause, resume, and run_now accept only action and targets. For clock cadence, use local hour and minute, optional weekday (Sunday=0) or weekdays=true, and an IANA timezone. Background browser origins are public HTTPS origins such as https://example.com. Instruction schedules are read-only unless access is 'workspace-write'; choose it only when the user wants the schedule to edit files or run commands. Those runs follow this Viber's permission mode and ask the user in chat before unapproved actions.",
     input: TriggerInput,
     run: (raw) => {
       assertAvailable();

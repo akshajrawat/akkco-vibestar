@@ -24,12 +24,11 @@ export interface Snapshot {
   };
   persistence?: import("../../core/storage/records").PersistenceDiagnostic[];
   repositories: Repository[];
-  docker_workspaces?: { id: string; repository_id: string; branch: string; viber: string }[];
   settings: Settings;
   root: string;
   execution_environment?: { distro: string };
-  migration?: { old_root: string; new_root: string } | null;
   repository_index?: import("../../core/workspace/discovery").RepositoryIndexSnapshot;
+  memory?: import("../../core/vibers/contracts").MemoryCycleStatus;
   github?: import("../../core/github/contracts").GitHubOverview;
 }
 

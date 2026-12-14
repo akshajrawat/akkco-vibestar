@@ -394,7 +394,8 @@
 .viber-chat-page .saved-assistant-message,
 .viber-chat-page .message-event,
 .viber-chat-page .agent-turn > .agent-response {
-  @apply mr-auto rounded-bl-md bg-[#1c1c1f];
+  @apply mr-auto min-w-0 max-w-full rounded-bl-md bg-[#1c1c1f];
+  max-width: min(100%, 76ch);
 }
 
 .viber-chat-page .agent-turn {
@@ -405,10 +406,13 @@
   @apply my-0;
 }
 
-.viber-chat-page .user-message p,
+.viber-chat-page .user-message p {
+  @apply text-[14px] font-normal leading-[1.6];
+}
+
 .viber-chat-page :is(.saved-assistant-message, .message-event) > .agent-response,
 .viber-chat-page .agent-turn > .agent-response {
-  @apply text-[14px] font-normal leading-[1.6];
+  @apply min-w-0 text-[15px] font-normal leading-[1.65];
 }
 
 .viber-chat-page .saved-assistant-message {
@@ -438,12 +442,16 @@
 }
 
 .viber-chat-page .chat-input {
-  @apply flex flex-col gap-2 min-h-25 p-[14px_12px_10px] border-0 rounded-[18px] bg-surface-elevated [box-shadow:0_8px_28px_var(--shadow)];
+  @apply flex flex-col gap-2.5 min-h-30 p-[16px_14px_12px] border-0 rounded-[20px] bg-surface-elevated [box-shadow:0_8px_28px_var(--shadow)];
+}
+
+.viber-chat-page:not(.team-chat-page) .chat-input {
+  @apply max-w-[min(var(--chat-reading-width),_700px)];
 }
 
 .viber-chat-page .composer-markdown-editor {
   --composer-font-size: 15px;
-  --composer-min-height: 36px;
+  --composer-min-height: 52px;
 }
 
 .viber-chat-page .composer-toolbar {
@@ -483,99 +491,12 @@
   @apply bg-surface-app rounded-control text-ink-secondary;
 }
 
-.viber-model-popover {
-  @apply flex-row h-[360px] p-0 rounded-panel bg-surface-elevated ring-1 ring-inset ring-border-strong [box-shadow:0_16px_48px_var(--shadow)];
-}
-
-.viber-model-providers {
-  @apply flex flex-col items-center gap-1.5 m-px pt-2.5 flex-[0_0_46px] border-r border-r-border-default bg-surface-sidebar;
-}
-
-.viber-model-providers button {
-  @apply relative grid place-items-center size-8.5 p-0 border-0 rounded-control bg-transparent;
-}
-
-.viber-model-providers button[aria-pressed="true"],
-.viber-model-providers button:hover {
-  @apply bg-surface-selected;
-}
-
-.viber-model-providers button[aria-pressed="true"]::after {
-  @apply absolute right-0 inset-y-1.5 w-0.5 rounded-full bg-ink-secondary content-[''];
-}
-
-.select-trigger-chip .brand-openai,
-.viber-model-popover .brand-openai {
+.select-trigger-chip .brand-openai {
   @apply p-0 bg-transparent invert;
 }
 
-.viber-model-popover .select-search {
-  @apply min-h-11 mx-3 p-0 text-ink-secondary;
-}
-
-.viber-model-popover .select-search input::placeholder,
-.viber-model-popover .select-options > p {
-  @apply text-ink-secondary;
-}
-
-.viber-model-notice {
-  @apply mx-3 pt-2 text-[11px] text-ink-secondary;
-}
-
-.viber-model-popover .select-options {
-  @apply p-[6px_8px];
-}
-
-.viber-model-popover .select-option {
-  @apply min-h-8.5 px-2.5 py-1.5 text-[13px];
-}
-
-.viber-model-popover .select-option.bg-surface-hover {
-  @apply bg-surface-selected;
-}
-
-.viber-model-popover .select-option[aria-selected="true"] > svg,
-.viber-model-reasoning button[aria-pressed="true"] > svg {
-  @apply text-ink-secondary;
-}
-
-.viber-model-reasoning {
-  @apply flex-[0_0_34%] min-w-0 overflow-auto border-l border-l-border-default p-[0_8px_6px];
-}
-
-.viber-model-reasoning header {
-  @apply flex flex-wrap items-center min-h-11 justify-between gap-1 mx-1 mb-1 border-b border-b-border-default text-ink-secondary text-xs;
-}
-
-.viber-model-reasoning header small {
-  @apply truncate text-ink-secondary;
-}
-
-.viber-model-reasoning button {
-  @apply flex items-center justify-between w-full px-2 py-[8px] border-0 rounded-control bg-transparent text-left;
-}
-
-.viber-model-reasoning button:hover {
-  @apply bg-surface-selected;
-}
-
-.viber-model-reasoning p {
-  @apply p-2 text-ink-secondary text-xs;
-}
-
 @media (max-width: 700px) {
-  .viber-model-providers {
-    @apply basis-10;
-  }
-
-  .viber-model-providers button {
-    @apply size-7.5;
-  }
-
-  .viber-chat-page .user-message,
-  .viber-chat-page .saved-assistant-message,
-  .viber-chat-page .message-event,
-  .viber-chat-page .agent-turn > .agent-response {
+  .viber-chat-page .user-message {
     @apply max-w-[88%];
   }
 }

@@ -5,6 +5,7 @@ import {
   codexSchema,
   codexResult,
 } from "../../../apps/core/execution/providers/codex/codex-schema";
+import { defined } from "../../helpers/defined";
 
 const TestSchema = z.object({
   summary: z.string(),
@@ -23,7 +24,10 @@ it("adapts optional review fields to the official Codex strict schema and restor
   const schema = z.toJSONSchema(TestSchema);
   const strict = codexSchema(schema);
   const properties = strict.properties as Record<string, Record<string, unknown>>;
-  const items = properties.outstandingRequests.items as Record<string, unknown>;
+
+  const items = defined(properties.outstandingRequests, "outstandingRequests property")
+    .items as Record<string, unknown>;
+
   expect(items.required).toContain("path");
   expect(strict.required).toContain("lastMeaningfulActor");
 
@@ -46,5 +50,6 @@ it("adapts optional review fields to the official Codex strict schema and restor
 
   expect(result.summary).toBe("Add coverage");
   expect(result.lastMeaningfulActor).toBeUndefined();
-  expect(result.outstandingRequests[0].path).toBeUndefined();
+
+  expect(defined(result.outstandingRequests[0], "first outstanding request").path).toBeUndefined();
 });

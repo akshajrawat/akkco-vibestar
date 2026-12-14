@@ -14,6 +14,9 @@ import type { ConversationWorkspaceStatus } from "../github/contracts";
 import { capture } from "../execution/runtime/process";
 import { gitCapture, gitChecked } from "../workspace/git/command";
 import { managedFiles } from "../workspace/managed-files";
+import { listChatSkills } from "../tools/skills/discovery";
+import { PermissionRespondSchema } from "../execution/permissions/contracts";
+import { SecretRespondSchema } from "../tools/secrets/contracts";
 
 export const viberSessionMethods = [
   "profile.list",
@@ -25,6 +28,7 @@ export const viberSessionMethods = [
   "viber.workspace.links",
   "viber.workspace.action",
   "viber.workspace.watch",
+  "viber.skill.list",
   "viber.schedule.list",
   "viber.userAction.takeControl",
   "viber.userAction.resolve",
@@ -32,6 +36,9 @@ export const viberSessionMethods = [
   "viber.session.cancel",
   "viber.session.select",
   "viber.session.inspect",
+  "viber.permission.list",
+  "viber.permission.respond",
+  "viber.secret.respond",
 ] as const;
 
 export const callViberSessions = async (
@@ -178,14 +185,7 @@ export const callViberSessions = async (
         branch: branch || null,
         issue: workspace.issue_number || null,
         path: cwd,
-        kind:
-          workspace.placement === "docker"
-            ? "Docker"
-            : workspace.workspace_mode === "local"
-              ? "Local"
-              : cwd
-                ? "Git worktree"
-                : null,
+        kind: workspace.workspace_mode === "local" ? "Local" : cwd ? "Git worktree" : null,
         remote: repo.origin_url || repo.upstream_url || null,
         base: repo.base_branch,
         hasUpstream: Boolean(repo.upstream_url),
@@ -217,8 +217,6 @@ export const callViberSessions = async (
           "worktrees",
           "release",
           "cleanup",
-          "toLocal",
-          "fromLocal",
           "comment",
           "approve",
           "requestChanges",
@@ -243,10 +241,6 @@ export const callViberSessions = async (
             "repository_missing",
             "Resume the conversation in its connected workspace first.",
           );
-        }
-
-        if (input.action === "toLocal" || input.action === "fromLocal") {
-          return engine.git.syncCheckout(repo, task, input.action, signal);
         }
 
         if (input.action === "cleanup") {
@@ -401,6 +395,34 @@ export const callViberSessions = async (
       });
     }
 
+    case "viber.skill.list": {
+      const scope = z
+        .union([ViberSessionScopeSchema, z.strictObject({ repository_id: z.uuid().optional() })])
+        .parse(raw);
+
+      let repositoryId: string | null | undefined;
+      const workspaces: string[] = [];
+      if ("session_id" in scope) {
+        const session = sessions.store.session(scope.session_id, scope.profile_id);
+        repositoryId = session.repository_id;
+        const assignment = sessions.store.workspace(session.id);
+        if (assignment.worktree_path && assignment.workspace_checkpoint?.state === "ready") {
+          workspaces.push(await engine.git.assertOwnedTask(assignment));
+        }
+      } else {
+        repositoryId = scope.repository_id;
+      }
+
+      if (repositoryId) {
+        const repository = engine.db.repository(repositoryId);
+        if (repository.connected !== false && repository.clone_status !== "cloning") {
+          workspaces.push(repository.path);
+        }
+      }
+
+      return listChatSkills(engine.db.settings().disabled_providers, workspaces);
+    }
+
     case "viber.session.send":
       return sessions.send(ViberSessionSendSchema.parse(raw));
 
@@ -444,6 +466,32 @@ export const callViberSessions = async (
       const input = ViberSessionSelectSchema.parse(raw);
       sessions.store.select(input.session_id, input.profile_id, input.selection);
       engine.changed(input.session_id);
+      return null;
+    }
+
+    case "viber.permission.list": {
+      const input = z.object({ session_id: z.string().uuid() }).strict().parse(raw);
+      return engine.permissions.list(input.session_id);
+    }
+
+    case "viber.permission.respond": {
+      const input = PermissionRespondSchema.extend({ session_id: z.string().uuid() })
+        .strict()
+        .parse(raw);
+
+      return engine.permissions.respond(
+        { sessionId: input.session_id },
+        input.request_id,
+        input.decision,
+      );
+    }
+
+    case "viber.secret.respond": {
+      const input = SecretRespondSchema.extend({ session_id: z.string().uuid() })
+        .strict()
+        .parse(raw);
+
+      engine.secrets.respond({ sessionId: input.session_id }, input.request_id, input.secret);
       return null;
     }
 

@@ -57,6 +57,8 @@ export const SettingsPage = ({
       if (saved) {
         return window.electronWindow.close();
       }
+
+      return undefined;
     });
   });
 

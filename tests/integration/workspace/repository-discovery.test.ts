@@ -8,6 +8,7 @@ import { Rpc } from "../../../apps/core/rpc";
 import { randomUUID } from "node:crypto";
 import { checked } from "../../../apps/core/execution/runtime/process";
 import { createFixtureEngine } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
 
 const directories: string[] = [];
 
@@ -69,7 +70,7 @@ it("connects, disconnects, and reconnects a verified local checkout when idle", 
       upstream_remote: "origin",
     });
 
-    const [connected] = engine.db.repositories();
+    const connected = defined(engine.db.repositories()[0], "connected repository");
     const disconnect = { id: connected.id, confirmed: true };
     const pendingVerification = engine.verifyLocalRepository(local);
     try {

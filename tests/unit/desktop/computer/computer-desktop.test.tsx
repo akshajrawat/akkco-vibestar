@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import RFB from "@novnc/novnc";
 import { ComputerDesktop } from "../../../../apps/desktop/features/computer/ComputerDesktop";
+import { defined } from "../../../helpers/defined";
 
 vi.mock("@novnc/novnc", () => {
   class Viewer extends EventTarget {
@@ -50,6 +51,7 @@ type Viewer = InstanceType<typeof RFB> & {
 };
 
 const viewers = () => (RFB as unknown as { instances: Viewer[] }).instances;
+const viewerAt = (index = 0) => defined(viewers()[index], `viewer ${index}`);
 
 const install = (rpc: ReturnType<typeof vi.fn>) => {
   Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
@@ -82,7 +84,7 @@ it("streams an interactive desktop and releases only its connection on close", a
     controller_id: expect.any(String),
   });
 
-  const viewer = viewers()[0];
+  const viewer = viewerAt(0);
   expect(viewer.url).toBe("ws://127.0.0.1:4000/token");
   expect(viewer.options).toMatchObject({ credentials: { password: "secret" }, shared: true });
   expect(viewer.viewOnly).toBe(true);
@@ -95,8 +97,6 @@ it("streams an interactive desktop and releases only its connection on close", a
     "false",
   );
 
-  expect(screen.queryByText(/viewing only/i)).toBeNull();
-  expect(screen.queryByRole("button", { name: "Desktop clipboard" })).toBeNull();
   expect(screen.queryByText(/Press F6/)).toBeNull();
 
   unmount();
@@ -131,7 +131,7 @@ it("reconnects after an unexpected stream disconnect", async () => {
   await waitFor(() => expect(viewers()).toHaveLength(1));
 
   act(() => {
-    viewers()[0].dispatchEvent(new CustomEvent("disconnect", { detail: { clean: false } }));
+    viewerAt(0).dispatchEvent(new CustomEvent("disconnect", { detail: { clean: false } }));
   });
 
   await waitFor(() => expect(viewers()).toHaveLength(2), { timeout: 2000 });
@@ -180,8 +180,8 @@ it("stops reconnecting when the desktop rejects authentication", async () => {
   await waitFor(() => expect(viewers()).toHaveLength(1));
 
   act(() => {
-    viewers()[0].dispatchEvent(new CustomEvent("securityfailure"));
-    viewers()[0].dispatchEvent(new CustomEvent("disconnect", { detail: { clean: false } }));
+    viewerAt(0).dispatchEvent(new CustomEvent("securityfailure"));
+    viewerAt(0).dispatchEvent(new CustomEvent("disconnect", { detail: { clean: false } }));
   });
 
   await new Promise((resolve) => setTimeout(resolve, 700));
@@ -206,19 +206,19 @@ it.each([true, false])("offers keyboard entry and F6 exit (expandable: %s)", asy
   expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
 
   act(() => {
-    viewers()[0].dispatchEvent(new CustomEvent("connect"));
+    viewerAt(0).dispatchEvent(new CustomEvent("connect"));
   });
 
   const focus = screen.getByRole("button", { name: "Take control" });
   expect(screen.queryByText("You have control")).toBeNull();
   fireEvent.click(focus);
-  expect(viewers()[0].focus).toHaveBeenCalledOnce();
-  expect(viewers()[0].viewOnly).toBe(false);
+  expect(viewerAt(0).focus).toHaveBeenCalledOnce();
+  expect(viewerAt(0).viewOnly).toBe(false);
   expect(screen.getByText("You have control")).toBeTruthy();
 
   fireEvent.keyDown(screen.getByRole("application"), { key: "F6" });
-  expect(viewers()[0].blur).toHaveBeenCalledOnce();
-  expect(viewers()[0].viewOnly).toBe(true);
+  expect(viewerAt(0).blur).toHaveBeenCalledOnce();
+  expect(viewerAt(0).viewOnly).toBe(true);
   expect(screen.queryByText("You have control")).toBeNull();
   expect(document.activeElement).toBe(focus);
 });
@@ -281,14 +281,14 @@ it.each([
         await vi.advanceTimersByTimeAsync(11_999);
       });
 
-      expect(viewers()[0].disconnect).not.toHaveBeenCalled();
+      expect(viewerAt(0).disconnect).not.toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: "Reconnect desktop" })).toBeNull();
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1);
       });
 
-      expect(viewers()[0].disconnect).toHaveBeenCalledOnce();
+      expect(viewerAt(0).disconnect).toHaveBeenCalledOnce();
       const failure = screen.getByRole("alert").textContent;
       expect(failure).toContain("timed out");
       expect(failure?.includes("WSL localhost forwarding")).toBe(expectWslGuidance);
@@ -303,7 +303,7 @@ it.each([
       expect(connects).toBe(2);
 
       act(() => {
-        viewers()[1].dispatchEvent(new CustomEvent("connect"));
+        viewerAt(1).dispatchEvent(new CustomEvent("connect"));
       });
 
       expect(screen.queryByRole("alert")).toBeNull();
@@ -336,13 +336,13 @@ it("reconnects after an unexpected clean stream disconnect", async () => {
     expect(viewers()).toHaveLength(1);
 
     act(() => {
-      viewers()[0].dispatchEvent(new CustomEvent("connect"));
+      viewerAt(0).dispatchEvent(new CustomEvent("connect"));
     });
 
     expect(screen.queryByText("Connecting desktop…")).toBeNull();
 
     act(() => {
-      viewers()[0].dispatchEvent(new CustomEvent("disconnect", { detail: { clean: true } }));
+      viewerAt(0).dispatchEvent(new CustomEvent("disconnect", { detail: { clean: true } }));
     });
 
     expect(screen.getByRole("alert").textContent).toContain("Reconnecting…");

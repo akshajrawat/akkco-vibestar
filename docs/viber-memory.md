@@ -1,7 +1,19 @@
-# Viber Memory
+# Viber memory
 
-Use **Settings → General → Viber Workspaces → Enable Memory** to control automatic learning from chats. Vibestar checks model suggestions against what you said and saves accepted facts locally. Codex can suggest facts through its `save_memory` action when supported. Antigravity and Codex turns without a native suggestion can use a local Ollama model. Saved facts stay local.
+Each Viber has one memory document: short Markdown notes about you and your work, written from your chats with that Viber. Vibestar adds the document to that Viber's own chat turns as background. The message you send wins when they conflict.
 
-Run Ollama in the environment that runs the Vibestar core. On Windows this is the selected WSL distribution. Install `qwen2.5:1.5b` for local suggestions. Disable Ollama cloud features and restart Ollama. If you previously set a custom model, Vibestar uses that model. Vibestar verifies local-only mode and connects on `127.0.0.1:11434`. It skips the memory operation when Ollama is unavailable or exceeds its deadline. [Ollama local setup](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
+**Settings → General → Memory** controls it:
 
-Conflicting facts are marked for review until the Viber learns an explicit correction in chat. `/clear` resets conversation context and keeps saved memory. Provider threads that received recalled facts in earlier releases keep their replies out of diagnostics and conversation handoffs.
+- **Enable memory** turns memory updates and their use in chats on or off. Turning it off keeps the documents.
+- **Memory model** picks the model that writes the documents. **Automatic** uses the most economical model of your connected Codex, Antigravity or Claude Code providers. OpenCode cannot run the isolated turns memory needs. A chosen model is never swapped for another; if it is unavailable, the update fails and reports why.
+- **Update memory** sets the interval: every 12 hours, every day, every 2 to 6 days, every week, or manual only.
+
+A memory update reads the new messages of every Viber you chatted with since its last update, oldest first, and asks the memory model for the complete updated document. It follows this policy: save only durable facts that will improve future work, or facts you ask it to remember; skip temporary progress, one-off instructions, guesses and sensitive details; label repository-specific facts with the repository name. Messages other Vibers sent, Team chats, `/` commands and attached context are left out. A long backlog is processed in bounded batches over several updates.
+
+An update that comes due while Vibestar is closed runs the next time it opens. For example, after an update at 08:00 on a daily interval, opening Vibestar 20 hours later does nothing; opening it 40 hours later runs the update at once, and the next one is due a day after that. If every Viber's update fails, Vibestar retries after an hour.
+
+**Sync memory** at the bottom of the left sidebar runs an update now. It also consolidates every existing document: it removes duplicates, merges overlapping facts, and drops stale or contradicted ones. The button spins while an update runs and shows a red dot when the last one failed; hover it for the error.
+
+Open a Viber's memory from the context ring in the title bar, under **Memory**. Edits are saved with a revision check, so an update never overwrites a change you saved while it ran; those messages are picked up on the next update. Documents are limited to 16 KB.
+
+Memory updates send your chat text to the memory model's provider. Facts saved by earlier Vibestar versions were converted into each Viber's document on upgrade, after a backup of the database next to it (`.before-memory-documents`).

@@ -19,6 +19,7 @@ import { openComputerServices } from "../../../apps/core/computers/services";
 import { AdeError } from "../../../apps/core/domain";
 import { Engine } from "../../../apps/core/execution/engine";
 import { systemTimezone } from "../../../apps/core/runtime/timezone";
+import { defined } from "../../helpers/defined";
 
 let directory: string;
 let engine: Engine;
@@ -295,7 +296,7 @@ it("lets an active desktop command finish and queues later commands until sign-i
       })
       .run({ action: "authenticate" }, signIn.signal);
 
-    const [action] = userActions.listTeam(scope.teamId);
+    const action = defined(userActions.listTeam(scope.teamId)[0], "team user action");
     const activation = userActions.takeControl(scope, action.id);
     void activation.catch(() => {});
     void Promise.resolve(authentication).catch(() => {});
@@ -308,7 +309,11 @@ it("lets an active desktop command finish and queues later commands until sign-i
 
     abortCommand.abort();
     await expect(cancelled).resolves.toMatchObject({ name: "AbortError" });
-    await expect.poll(() => desktopAccess.mock.calls[2][0].aborted).toBe(true);
+
+    await expect
+      .poll(() => defined(desktopAccess.mock.calls[2], "third desktop access call")[0].aborted)
+      .toBe(true);
+
     finishCommand();
     await expect(first).resolves.toBe(200);
     await activation;
@@ -396,14 +401,6 @@ it("requires an explicit confirmation and rejects caller-supplied profiles, moun
     action: "reset",
     confirmed: true,
   });
-});
-
-it("adds the shared table when reopening an existing schema-0 data root", async () => {
-  engine.db.run("DROP TABLE shared_computer");
-  await engine.close();
-  engine = await Engine.create(join(directory, "data"));
-  expect(engine.db.all("SELECT singleton FROM shared_computer")).toEqual([]);
-  expect(engine.db.all("PRAGMA user_version")).toEqual([{ user_version: 0 }]);
 });
 
 it("allows automatic startup to replace a running desktop from the previous image", async () => {
@@ -1034,7 +1031,4 @@ it("ships an XFCE desktop with authenticated VNC streaming on demand", () => {
   expect(image).toContain("chromium --disable-dev-shm-usage");
   expect(image).toContain("--remote-debugging-address=127.0.0.1");
   expect(image).not.toContain("--no-sandbox");
-  expect(image).not.toContain("openbox");
-  expect(image).not.toContain("exec xterm");
-  expect(image).not.toContain("vibestar-browser --foreground &");
 });

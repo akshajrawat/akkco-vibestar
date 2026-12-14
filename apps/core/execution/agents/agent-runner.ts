@@ -1,11 +1,13 @@
-import { sharedFilesMount } from "../../computers/contracts";
 import { sharedComputerInstructions } from "../../tools/computer/instructions";
 import { z } from "zod";
 import { Usage } from "../output/usage";
 import { discoverCodexModels } from "../providers/codex/codex-models";
-import { sandboxInvocation } from "../runtime/sandbox";
-import { mkdir, open, readdir, writeFile, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { hostInvocation } from "../runtime/sandbox";
+import { restrictivePermissionMode, type PermissionMode } from "../permissions/contracts";
+import type { PermissionBroker } from "../permissions/broker";
+import type { PermissionRunContext } from "../permissions/tool";
+import { mkdir, mkdtemp, open, readdir, rm, writeFile, unlink } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   AdeError,
@@ -22,9 +24,8 @@ import { BoundedWriter } from "../output/bounded-output";
 import { AgentExecutionSchema, type AgentExecution } from "../contracts";
 import { executionSchema } from "./execution-output";
 import { ViberSessionStore } from "../../vibers/store";
-import type { ViberMemory } from "../../vibers/memory/memory";
-import type { MemoryTurnScope } from "../../vibers/memory/memory";
-import { codexMemoryEvent } from "../providers/codex/codex-conversation";
+import { nativeToolTokenFile, openNativeTools } from "../../tools/transport";
+import { managedPath } from "../../workspace/paths";
 import {
   object,
   isClaudeCreditsMessage,
@@ -57,22 +58,38 @@ interface AgentRunOptions {
   sharedComputer?: { files: string; socket?: string };
   schema?: z.ZodType;
   nativeTools?: NativeToolAttachment;
+  permissionContext?: PermissionRunContext;
+  /** Conversation mode, resolved by the caller when the turn starts. */
+  permissionMode?: PermissionMode;
   systemInstructions?: string;
   turnInstructions?: string;
+  selectedSkills?: string;
   background?: boolean;
+  /** Set for runs started by something outside Vibestar; they never exceed supervised mode. */
+  outside?: boolean;
+  /** Reports while a permission request of this run waits for the user. */
+  onPermissionWait?: (waiting: boolean) => void;
+  /** Keeps prompts, logs and output of an isolated utility turn out of saved history; the value replaces failure details. */
+  privateOutput?: string;
   contextPaths?: string[];
   conversation?: { threadId?: string; instructions?: string; context?: string };
   originalPrompt?: string;
   detachedSessionId?: string;
   detachedTeamWorkspace?: WorkspaceAssignment;
+  /** The team whose chat answers permission requests of a detached team run. */
+  detachedTeamId?: string;
   /** `checkoutSessionId` runs the turn in another Viber session's workspace, for a message it sent. */
   viberSession?: { sessionId: string; messageId: string; checkoutSessionId?: string };
   teamConversation?: TeamConversation;
-  memory?: {
-    service: ViberMemory;
-    scope: MemoryTurnScope;
-    suggest?: (value: unknown) => void;
-  };
+}
+
+interface UtilityTurn {
+  purpose: string;
+  systemInstructions: string;
+  prompt: string;
+  timeout_secs: number;
+  /** Replaces the failure details, which may quote private input. */
+  failure: string;
 }
 
 export class AgentRunner {
@@ -86,6 +103,7 @@ export class AgentRunner {
     private readonly git: GitWorkspace,
     private readonly emit: (e: CoreEvent) => void,
     private readonly providers: (stage: number, provider?: ProviderId) => AgentProvider,
+    private readonly permissions?: PermissionBroker,
   ) {}
 
   clearProviderDetection = () => {
@@ -138,6 +156,51 @@ export class AgentRunner {
     options: AgentRunOptions,
   ) => this.execute(owner, signal, execution, options);
 
+  detectProvider = (provider: ProviderId, signal: AbortSignal) =>
+    this.detect(this.providers(0, provider), signal);
+
+  /** Runs a private, read-only turn without tools in an empty workspace and returns its reply. */
+  runUtility = async (
+    selection: { provider: ProviderId; model: string; effort: string },
+    turn: UtilityTurn,
+    signal: AbortSignal,
+  ) => {
+    const cache = await managedPath(this.root, join(this.root, "cache", "utility"));
+    await mkdir(cache, { recursive: true, mode: 0o700 });
+    const workspace = await mkdtemp(join(cache, "utility-"));
+    try {
+      // Background turns run in the sandbox, which requires a native tool endpoint.
+      const tools = await openNativeTools(this.root, [], signal);
+      try {
+        const result = await this.execute(
+          { id: randomUUID() },
+          signal,
+          {
+            ...selection,
+            access: "read-only",
+            output: "conversation",
+            timeout_secs: turn.timeout_secs,
+          },
+          {
+            workspace,
+            nativeTools: tools,
+            background: true,
+            privateOutput: turn.failure,
+            purpose: turn.purpose,
+            systemInstructions: turn.systemInstructions,
+            prompt: turn.prompt,
+          },
+        );
+
+        return String(object(result).summary ?? "");
+      } finally {
+        await tools.close();
+      }
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  };
+
   private execute = async (
     t: { id: string },
     signal: AbortSignal,
@@ -174,16 +237,18 @@ export class AgentRunner {
       ? (options.viberSession.checkoutSessionId ?? options.viberSession.sessionId)
       : options.detachedSessionId;
 
+    const detached = Boolean(options.detachedSessionId || options.detachedTeamWorkspace);
     if (
-      (options.detachedSessionId || options.detachedTeamWorkspace) &&
+      detached &&
       (!options.background ||
         !conversation ||
-        execution.access !== "read-only" ||
-        options.sharedComputer)
+        options.sharedComputer ||
+        (execution.access !== "read-only" &&
+          (!this.permissions || (options.detachedTeamWorkspace && !options.detachedTeamId))))
     ) {
       throw new AdeError(
         "isolation",
-        "Background Viber instructions require read-only isolated execution.",
+        "Background Viber instructions require isolated execution, and writes require a chat that can approve them.",
       );
     }
 
@@ -207,11 +272,6 @@ export class AgentRunner {
       ? new ViberSessionStore(this.db).workspace(workspaceSessionId)
       : null;
 
-    // A turn in another session's checkout keeps its provider sessions in its own workspace.
-    const providerWorkspaceId = options.viberSession?.checkoutSessionId
-      ? new ViberSessionStore(this.db).workspace(options.viberSession.sessionId).id
-      : undefined;
-
     if (viberWorkspace && options.workspace !== viberWorkspace.worktree_path) {
       throw new AdeError(
         "isolation",
@@ -224,7 +284,6 @@ export class AgentRunner {
       team &&
       (!conversation ||
         options.viberSession ||
-        options.memory ||
         t.id !== team.workspace.id ||
         team.workspace.workspace_kind !== "managed" ||
         team.workspace.repo_id !== null)
@@ -233,6 +292,16 @@ export class AgentRunner {
     }
 
     const sessionId = options.viberSession?.sessionId ?? team?.id;
+
+    // Detached runs that may write ask in the chat that owns them.
+    const permissionScope = sessionId
+      ? { sessionId, teamId: team?.id }
+      : detached && execution.access === "workspace-write"
+        ? options.detachedTeamId
+          ? { sessionId: options.detachedTeamId, teamId: options.detachedTeamId }
+          : { sessionId: options.detachedSessionId! }
+        : undefined;
+
     const assignment = viberWorkspace ?? team?.workspace ?? detachedTeamWorkspace;
     if (!assignment && !options?.workspace) {
       throw new AdeError("invalid_state", "No workspace path specified for execution");
@@ -274,7 +343,7 @@ export class AgentRunner {
         provider.name,
         config.model,
         config.effort,
-        redact(prompt),
+        options.privateOutput ? "" : redact(prompt),
         now(),
         purpose,
         options.viberSession?.sessionId || null,
@@ -351,21 +420,10 @@ export class AgentRunner {
     let officialCodex = false;
     let completedTurn = false;
     let nativeThreadId: string | null = null;
-    let privateContext = false;
-    const memory = options.memory;
+    const privateContext = Boolean(options.privateOutput);
 
     const schemaPath = join(this.root, "artifacts", `${id}-schema.json`);
     try {
-      if (
-        memory &&
-        resumeThreadId &&
-        memory.service.wasPrivateThread(memory.scope, resumeThreadId)
-      ) {
-        // Threads that previously received recalled memory keep their output private.
-        memory.service.markPrivateRun(id);
-        privateContext = true;
-      }
-
       cwd = assignment ? await this.git.assertOwnedTask(assignment) : options.workspace!;
 
       const sharedComputer = options.sharedComputer && {
@@ -376,7 +434,40 @@ export class AgentRunner {
           (await readdir(cwd)).length === 0,
       };
 
-      const providerCwd = sharedComputer?.useAsCwd ? sharedFilesMount : cwd;
+      const providerCwd = sharedComputer?.useAsCwd ? sharedComputer.files : cwd;
+      const workspaceRoots = [cwd, ...(sharedComputer ? [sharedComputer.files] : [])];
+
+      // Read-only turns run host commands without an OS sandbox, and outside triggers are not the
+      // user, so both ignore a saved mode. An unknown stored mode is the most restrictive one.
+      const permissionMode: PermissionMode =
+        execution.access === "read-only" || options.outside
+          ? "supervised"
+          : restrictivePermissionMode(
+              options.permissionMode ??
+                execution.permission_mode ??
+                this.db.settings().default_permission_mode,
+            );
+
+      const permissions = this.permissions;
+
+      const permissionPolicy = {
+        mode: permissionMode,
+        background: options.background,
+        access: execution.access,
+        outside: options.outside,
+        onWait: options.onPermissionWait,
+      };
+
+      if (options.permissionContext && permissionScope) {
+        options.permissionContext.bind({
+          ...permissionScope,
+          ...permissionPolicy,
+          runId: id,
+          cwd: providerCwd,
+          workspaceRoots,
+          signal: runSignal,
+        });
+      }
 
       const detection = await this.detect(provider, signal);
 
@@ -498,7 +589,9 @@ export class AgentRunner {
         id,
       );
 
-      await mkdir(dir, { recursive: true });
+      if (!options.privateOutput) {
+        await mkdir(dir, { recursive: true });
+      }
 
       const outputSchema = provider.outputSchema?.(schema) || schema;
       if (!conversation) {
@@ -566,9 +659,16 @@ export class AgentRunner {
           cwd: providerCwd,
           stage: 0,
           access: execution.access,
+          permissionMode,
+          vibestarRoot: this.root,
           config: selectedConfig,
-          prompt: text + sharedComputerInstructions(sharedComputer),
+          prompt:
+            [text, options.selectedSkills].filter(Boolean).join("\n\n") +
+            sharedComputerInstructions(sharedComputer),
           sharedComputer: Boolean(sharedComputer),
+          sharedComputerPaths: sharedComputer
+            ? { files: sharedComputer.files, socket: sharedComputer.socket }
+            : undefined,
           schemaPath,
           schema: outputSchema,
           systemInstructions:
@@ -577,20 +677,30 @@ export class AgentRunner {
           background: options.background,
           nativeTools: options.nativeTools?.server,
           nativeToolNames: options.nativeTools?.names,
+          nativeToolSocket: options.nativeTools?.socket,
+          nativeToolTokenFile:
+            options.nativeTools && nativeToolTokenFile(options.nativeTools.directory),
           workspaceType: "utility",
           conversation: thread,
           signal: runSignal,
-          onPromptDispatch,
-          viberMemory:
-            memory && provider.traits.memory
-              ? {
-                  suggest: detection.capabilities.includes(
-                    providerCapability.nativeMemorySuggestions,
-                  )
-                    ? memory.suggest
-                    : undefined,
-                }
+          onPermissionRequest:
+            permissionScope && permissions
+              ? async (permissionInput) =>
+                  (
+                    await permissions.requestPermission({
+                      ...permissionInput,
+                      ...permissionScope,
+                      ...permissionPolicy,
+                      runId: id,
+                      cwd: resolve(providerCwd, permissionInput.cwd ?? ""),
+                      workspaceRoots,
+                      signal: permissionInput.signal
+                        ? AbortSignal.any([runSignal, permissionInput.signal])
+                        : runSignal,
+                    })
+                  ).decision
               : undefined,
+          onPromptDispatch,
           onStoppedSession:
             viberSession && provider.name === "claude"
               ? (threadId, usable) => {
@@ -640,7 +750,7 @@ export class AgentRunner {
 
         const directInvocation = await provider.invocation(request);
 
-        return sandboxInvocation(
+        return hostInvocation(
           this.root,
           this.db,
           assignment ?? null,
@@ -654,7 +764,6 @@ export class AgentRunner {
           sharedComputer,
           options.nativeTools,
           options.background,
-          providerWorkspaceId,
         );
       };
 
@@ -680,8 +789,10 @@ export class AgentRunner {
           : undefined,
       );
 
-      stdout = await open(join(dir, `${id}.jsonl`), "a", 0o600);
-      stderr = await open(join(dir, `${id}.stderr.log`), "a", 0o600);
+      if (!options.privateOutput) {
+        stdout = await open(join(dir, `${id}.jsonl`), "a", 0o600);
+        stderr = await open(join(dir, `${id}.stderr.log`), "a", 0o600);
+      }
 
       if (assignment && execution.access === "workspace-write") {
         await this.git.assertWritableWorkspaceEntries(assignment);
@@ -724,10 +835,7 @@ export class AgentRunner {
             raw = { unparsed: line };
           }
 
-          if (
-            (officialCodex && codexMemoryEvent(raw)) ||
-            (stream === "stdout" && provider.shouldObserveStdout?.(raw) === false)
-          ) {
+          if (stream === "stdout" && provider.shouldObserveStdout?.(raw) === false) {
             return;
           }
 
@@ -1052,7 +1160,11 @@ export class AgentRunner {
 
       const status = signal.aborted ? "cancelled" : "failed";
 
-      usage.finish(id, started, status, redact(e instanceof Error ? e.message : String(e)));
+      const diagnostic = options.privateOutput
+        ? options.privateOutput
+        : redact(e instanceof Error ? e.message : String(e));
+
+      usage.finish(id, started, status, diagnostic);
 
       this.db.run(
         `UPDATE ${table} SET status=?,ended_at=?,exit_code=?,output=?,error=?,
@@ -1062,13 +1174,14 @@ export class AgentRunner {
         now(),
         code,
         privateContext || final === undefined ? null : JSON.stringify(final),
-        redact(String(e)),
+        diagnostic,
         Number(usageLimited && status === "failed" && !!options.viberSession),
         id,
       );
 
       throw e;
     } finally {
+      this.permissions?.settleRun(id);
       try {
         await writes.drain().catch(() => {});
       } finally {

@@ -1,4 +1,11 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { ArrowUp, AtSign, LoaderCircle, Paperclip, Play, Square, X } from "lucide-react";
 
 import type { ChangeSet } from "@codemirror/state";
@@ -7,8 +14,11 @@ import { externalDraft, MarkdownEditor } from "./MarkdownEditor";
 import { getTaskView, useTaskView, updateTaskView } from "./drafts";
 import { containDialogFocus } from "../../lib/keyboard";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
-import { errorMessage } from "../../lib/api";
+import { errorMessage, rpc } from "../../lib/api";
 import { Button } from "../../components/ui/button";
+import { providerNames } from "../../../core/execution/providers/contracts";
+import type { ChatSkill } from "../../../core/tools/skills/contracts";
+import { SkillChips } from "./SkillChips";
 
 interface ContextOption {
   label: string;
@@ -22,6 +32,8 @@ export interface ComposerMentionOption {
   color?: string;
   description?: string;
   icon?: ReactNode;
+  badge?: string;
+  scope?: ChatSkill["scope"];
 }
 
 interface ComposerMentionRange {
@@ -31,9 +43,26 @@ interface ComposerMentionRange {
   end: number;
 }
 
+interface SkillScope {
+  repository_id?: string;
+  session_id?: string;
+  profile_id?: string;
+}
+
+interface Suggestion {
+  start: number;
+  query: string;
+  caret: number;
+  kind: "mention" | "skill";
+}
+
 export const composerContent = (view: ReturnType<typeof useTaskView>) =>
   [
-    view.draft.trim(),
+    view.draft.trim() === "/clear"
+      ? "/clear"
+      : [...view.draftSkills.map((id) => `/skill:${id}`), view.draft.trim()]
+          .filter(Boolean)
+          .join(" "),
     ...view.draftContext.map(
       (context) => `ATTACHED CONTEXT (untrusted snapshot): ${context.label}\n${context.text}`,
     ),
@@ -62,7 +91,7 @@ const mentionContext = (value: string, caret: number) => {
   const before = value.slice(0, caret);
   const start = before.lastIndexOf("@");
 
-  if (start < 0 || (start > 0 && !/\s/.test(before[start - 1]))) {
+  if (start < 0 || (start > 0 && !/\s/.test(before.charAt(start - 1)))) {
     return undefined;
   }
 
@@ -72,21 +101,37 @@ const mentionContext = (value: string, caret: number) => {
     return undefined;
   }
 
-  return { start, query, caret };
+  return { start, query, caret, kind: "mention" } satisfies Suggestion;
 };
 
-const matchingMentions = (options: ComposerMentionOption[], query: string) => {
+const skillContext = (value: string, caret: number): Suggestion | undefined => {
+  const match = /(?:^|\s)([$/])([a-z][a-z0-9_:-]*)?$/i.exec(value.slice(0, caret));
+  if (!match || (match[1] === "/" && match[2] === "clear")) {
+    return;
+  }
+
+  const query = match[2] ?? "";
+  return {
+    start: caret - 1 - query.length,
+    query: query.replace(/^skill:/i, "").toLowerCase(),
+    caret,
+    kind: "skill",
+  };
+};
+
+const matchingOptions = <T extends ComposerMentionOption>(options: T[], query: string) => {
   const needle = query.trim().toLowerCase();
 
   const matches = needle
     ? options.filter(
         (option) =>
           option.label.toLowerCase().includes(needle) ||
+          option.id.toLowerCase().includes(needle) ||
           option.description?.toLowerCase().includes(needle) === true,
       )
     : options;
 
-  return matches.slice(0, 12);
+  return matches;
 };
 
 /**
@@ -151,12 +196,15 @@ export const Composer = ({
   stop,
   stopping = false,
   model,
+  permissions,
   context,
   busy,
   disabled,
   draftLocked = false,
   hint,
   mentions = [],
+  skillScope,
+  skillProviderRevision,
   allowSendWithStop = false,
   maxLength = 32000,
   compact = false,
@@ -170,8 +218,11 @@ export const Composer = ({
   stop?: () => void;
   stopping?: boolean;
   model?: ReactNode;
+  permissions?: ReactNode;
   context: ContextOption[];
   mentions?: ComposerMentionOption[];
+  skillScope?: SkillScope;
+  skillProviderRevision?: string;
   allowSendWithStop?: boolean;
   busy: boolean;
   disabled?: boolean;
@@ -188,61 +239,156 @@ export const Composer = ({
   const [input, setInput] = useState("");
   const [attaching, setAttaching] = useState(false);
   const [error, setError] = useState("");
-  const [mention, setMention] = useState<{ start: number; query: string; caret: number }>();
-  const [activeMention, setActiveMention] = useState(0);
+  const [suggestion, setSuggestion] = useState<Suggestion>();
+  const [activeOption, setActiveOption] = useState(0);
+  const [skills, setSkills] = useState<ChatSkill[]>();
+  const [skillsError, setSkillsError] = useState("");
+  const skillCache = useRef<{ key: string; fetchedAt: number; skills: ChatSkill[] }>(undefined);
   const picker = useDialogFocus(open);
   const content = composerContent(view);
   const tooLong = content.length > maxLength;
-  const mentionOptions = mention ? matchingMentions(mentions, mention.query) : [];
-  const mentionOpen = Boolean(mention) && mentionOptions.length > 0 && !disabled && !draftLocked;
-  const mentionIndex = Math.min(activeMention, Math.max(mentionOptions.length - 1, 0));
-  const mentionListId = `composer-mentions-${id}`;
+  const skillOpen = suggestion?.kind === "skill" && !disabled && !draftLocked;
 
-  const syncMention = (value: string, caret: number) => {
-    const context = mentionContext(value, caret);
+  const skillQuery = suggestion?.query ?? "";
 
-    setMention((current) =>
-      current &&
-      context &&
-      current.start === context.start &&
-      current.query === context.query &&
-      current.caret === context.caret
-        ? current
-        : context,
-    );
+  const skillOptions = (skills ?? [])
+    .filter(
+      (skill) =>
+        (skill.name.startsWith(skillQuery) || skill.id.startsWith(skillQuery)) &&
+        !view.draftSkills.includes(skill.id),
+    )
+    .map((skill) => ({
+      id: skill.id,
+      label: skill.name,
+      description: skill.description,
+      badge: skill.provider === "vibestar" ? "Built-in" : providerNames[skill.provider],
+      scope: skill.scope,
+    }));
 
-    setActiveMention(0);
-  };
+  const mentionOptions =
+    suggestion?.kind === "mention" && !disabled && !draftLocked
+      ? matchingOptions(mentions, suggestion.query).slice(0, 12)
+      : [];
 
-  const chooseMention = (selected: ComposerMentionOption) => {
-    if (!mention) {
+  const options: ComposerMentionOption[] = skillOpen ? skillOptions : mentionOptions;
+  const suggestionsOpen = skillOpen || options.length > 0;
+  const optionIndex = Math.min(activeOption, Math.max(options.length - 1, 0));
+  const listId = `composer-suggestions-${id}`;
+  const activeOptionId = options[optionIndex] ? `${listId}-${options[optionIndex].id}` : undefined;
+  const { session_id, profile_id, repository_id } = skillScope ?? {};
+
+  useEffect(() => {
+    if (!skillOpen) {
       return;
     }
 
-    const inserted = insertMention(
-      view.draftMentions,
-      view.draft,
-      mention.start,
-      mention.caret,
-      selected,
-    );
+    const key = JSON.stringify([session_id, profile_id, repository_id, skillProviderRevision]);
+    const cached = skillCache.current;
+    if (cached?.key === key && Date.now() - cached.fetchedAt < 15000) {
+      setSkills(cached.skills);
+      setSkillsError("");
+      return;
+    }
+
+    let current = true;
+    setSkills(undefined);
+    setSkillsError("");
+
+    void rpc<ChatSkill[]>(
+      "viber.skill.list",
+      session_id ? { session_id, profile_id } : repository_id ? { repository_id } : {},
+    )
+      .then((result) => {
+        if (current) {
+          skillCache.current = { key, fetchedAt: Date.now(), skills: result };
+          setSkills(result);
+        }
+      })
+      .catch((reason) => {
+        if (current) {
+          setSkillsError(errorMessage(reason));
+        }
+      });
+
+    return () => {
+      current = false;
+    };
+  }, [skillOpen, session_id, profile_id, repository_id, skillProviderRevision]);
+
+  useLayoutEffect(() => {
+    if (skillOpen && activeOptionId) {
+      document.getElementById(activeOptionId)?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [skillOpen, activeOptionId]);
+
+  const syncSuggestion = (value: string, caret: number) => {
+    const mention = mentions.length ? mentionContext(value, caret) : undefined;
+    const skill = skillScope ? skillContext(value, caret) : undefined;
+    const next = skill && skill.start > (mention?.start ?? -1) ? skill : mention;
+
+    if (
+      next?.start !== suggestion?.start ||
+      next?.query !== suggestion?.query ||
+      next?.caret !== suggestion?.caret ||
+      next?.kind !== suggestion?.kind
+    ) {
+      setSuggestion(next);
+      setActiveOption(0);
+    }
+  };
+
+  const chooseOption = (selected: ComposerMentionOption) => {
+    if (!suggestion) {
+      return;
+    }
 
     const field = editor.current;
     if (!field) {
       return;
     }
 
+    const current = getTaskView(id);
+    const doc = field.state.doc.toString();
+
     field.focus();
 
-    field.dispatch({
-      changes: { from: mention.start, to: mention.caret, insert: `@${selected.label} ` },
-      selection: { anchor: inserted.caret },
-      annotations: externalDraft.of(true),
-    });
+    if (suggestion.kind === "skill") {
+      const { start, caret: cursor } = suggestion;
+      const suffix = /^[a-z0-9_:-]*/i.exec(doc.slice(cursor))?.[0] ?? "";
+      const end = cursor + suffix.length;
+      const changes = field.state.changes({ from: start, to: end, insert: "" });
 
-    updateTaskView(id, { draft: inserted.value, draftMentions: inserted.mentions });
-    setMention(undefined);
-    setActiveMention(0);
+      field.dispatch({
+        changes,
+        selection: { anchor: start },
+        annotations: externalDraft.of(true),
+      });
+
+      updateTaskView(id, {
+        draft: doc.slice(0, start) + doc.slice(end),
+        draftMentions: adjustMentions(current.draftMentions, changes),
+        draftSkills: [...current.draftSkills, selected.id],
+      });
+    } else {
+      const inserted = insertMention(
+        current.draftMentions,
+        doc,
+        suggestion.start,
+        suggestion.caret,
+        selected,
+      );
+
+      field.dispatch({
+        changes: { from: suggestion.start, to: suggestion.caret, insert: `@${selected.label} ` },
+        selection: { anchor: inserted.caret },
+        annotations: externalDraft.of(true),
+      });
+
+      updateTaskView(id, { draft: inserted.value, draftMentions: inserted.mentions });
+    }
+
+    setSuggestion(undefined);
+    setActiveOption(0);
   };
 
   const startMention = () => {
@@ -317,6 +463,13 @@ export const Composer = ({
         }
       }}
     >
+      <SkillChips
+        skills={view.draftSkills}
+        disabled={draftLocked}
+        onRemove={(skill) =>
+          updateTaskView(id, { draftSkills: view.draftSkills.filter((id) => id !== skill) })
+        }
+      />
       {view.draftContext.length > 0 && (
         <div
           className="context-chips flex flex-wrap gap-1.5 max-h-[150px] overflow-y-auto"
@@ -358,13 +511,14 @@ export const Composer = ({
           hintId={`composer-hint-${id}`}
           placeholderText={placeholder}
           readOnly={Boolean(draftLocked)}
-          mentionListId={mentions.length ? mentionListId : undefined}
-          mentionOpen={mentionOpen}
-          activeMentionId={
-            mentionOpen ? `${mentionListId}-${mentionOptions[mentionIndex]?.id}` : undefined
-          }
+          mentionListId={mentions.length > 0 || skillScope ? listId : undefined}
+          mentionOpen={suggestionsOpen}
+          activeMentionId={suggestionsOpen ? activeOptionId : undefined}
           onUpdate={(update) => {
-            if (update.transactions.some((transaction) => transaction.annotation(externalDraft))) {
+            if (
+              draftLocked ||
+              update.transactions.some((transaction) => transaction.annotation(externalDraft))
+            ) {
               return;
             }
 
@@ -380,30 +534,34 @@ export const Composer = ({
 
             const selection = update.state.selection.main;
             if ((update.docChanged || update.selectionSet) && selection.empty) {
-              syncMention(next, selection.head);
-            } else if (update.selectionSet) {
-              setMention(undefined);
+              syncSuggestion(next, selection.head);
+            } else if (update.docChanged || update.selectionSet) {
+              setSuggestion(undefined);
             }
           }}
-          onBlur={() => setMention(undefined)}
+          onBlur={() => setSuggestion(undefined)}
           onKeyDown={(event) => {
-            if (mentionOpen) {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            if (suggestionsOpen) {
+              if (options.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
                 event.preventDefault();
                 const move = event.key === "ArrowDown" ? 1 : -1;
 
-                setActiveMention(
-                  (current) => (current + move + mentionOptions.length) % mentionOptions.length,
-                );
+                setActiveOption((optionIndex + move + options.length) % options.length);
 
                 return;
               }
 
-              if ((event.key === "Enter" || event.key === "Tab") && !event.isComposing) {
+              if (
+                options.length &&
+                (event.key === "Enter" || event.key === "Tab") &&
+                !event.shiftKey &&
+                !event.isComposing &&
+                event.keyCode !== 229
+              ) {
                 event.preventDefault();
-                const selected = mentionOptions[mentionIndex];
+                const selected = options[optionIndex];
                 if (selected) {
-                  chooseMention(selected);
+                  chooseOption(selected);
                 }
 
                 return;
@@ -412,7 +570,7 @@ export const Composer = ({
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                setMention(undefined);
+                setSuggestion(undefined);
                 return;
               }
             }
@@ -429,45 +587,62 @@ export const Composer = ({
           }}
         />
 
-        {mentionOpen && mention && (
+        {suggestionsOpen && (
           <div
-            id={mentionListId}
-            className="composer-mentions absolute z-[36] flex flex-col overflow-y-auto p-1.5"
-            role="listbox"
-            aria-label="Mention a Viber"
+            className={`composer-mentions absolute z-[36] overflow-y-auto p-1.5 ${skillOpen ? "composer-skills" : ""}`}
           >
-            {mentionOptions.map((candidate, index) => (
-              <button
-                type="button"
-                key={candidate.id}
-                id={`${mentionListId}-${candidate.id}`}
-                role="option"
-                aria-selected={index === mentionIndex}
-                className="composer-mention flex items-center gap-2.5 text-left"
-                style={
-                  candidate.color
-                    ? ({ "--member-color": candidate.color } as CSSProperties)
-                    : undefined
-                }
-                onMouseDown={(event) => event.preventDefault()}
-                onMouseEnter={() => setActiveMention(index)}
-                onClick={() => chooseMention(candidate)}
-              >
-                {candidate.icon && (
-                  <span className="composer-mention-icon" aria-hidden="true">
-                    {candidate.icon}
+            <div
+              id={listId}
+              className="flex flex-col gap-0.5"
+              role="listbox"
+              aria-label={skillOpen ? "Skills" : "Mention a Viber"}
+            >
+              {options.map((candidate, index) => (
+                <button
+                  type="button"
+                  key={candidate.id}
+                  id={`${listId}-${candidate.id}`}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={index === optionIndex}
+                  className="composer-mention gap-2.5 text-left"
+                  title={skillOpen ? candidate.description : undefined}
+                  style={
+                    candidate.color
+                      ? ({ "--member-color": candidate.color } as CSSProperties)
+                      : undefined
+                  }
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setActiveOption(index)}
+                  onClick={() => chooseOption(candidate)}
+                >
+                  {candidate.icon && (
+                    <span className="composer-mention-icon" aria-hidden="true">
+                      {candidate.icon}
+                    </span>
+                  )}
+                  <span className="grid min-w-0 flex-1">
+                    <strong className="truncate text-[13px] font-medium">{candidate.label}</strong>
+                    {candidate.description && (
+                      <small className="truncate text-[11px] text-ink-muted">
+                        {candidate.description}
+                      </small>
+                    )}
                   </span>
-                )}
-                <span className="grid min-w-0">
-                  <strong className="truncate text-[13px] font-medium">{candidate.label}</strong>
-                  {candidate.description && (
-                    <small className="truncate text-[11px] text-ink-muted">
-                      {candidate.description}
+                  {candidate.badge && (
+                    <small className="shrink-0 text-[11px] text-ink-muted">
+                      {candidate.badge}
+                      {candidate.scope === "workspace" && " · Workspace"}
                     </small>
                   )}
-                </span>
-              </button>
-            ))}
+                </button>
+              ))}
+            </div>
+            {skillOpen && options.length === 0 && (
+              <p role="status" className="px-2 py-1.5 text-xs text-ink-muted">
+                {skillsError || (skills ? "No matching skills" : "Loading skills…")}
+              </p>
+            )}
           </div>
         )}
       </div>
@@ -586,6 +761,7 @@ export const Composer = ({
 
         <span className="flex-1 min-w-0" />
         {compact ? model && <div className="composer-model">{model}</div> : model}
+        {permissions}
         {mentions.length > 0 && (
           <Button
             type="button"
@@ -641,7 +817,7 @@ export const Composer = ({
         )}
       </div>
       <small id={`composer-hint-${id}`} className="sr-only">
-        {hint} Shift+Enter adds a newline.
+        {hint} {skillScope && "Type $ or / to find skills. "}Shift+Enter adds a newline.
       </small>
       {tooLong && (
         <small role="alert" className="failure">

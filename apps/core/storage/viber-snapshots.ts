@@ -63,6 +63,8 @@ const readViberSnapshotKey = async (path: string) => {
       const bytes = await file.readFile();
       return bytes.length === 32 ? bytes : undefined;
     }
+
+    return undefined;
   } finally {
     await file.close();
   }
@@ -109,6 +111,8 @@ export const loadViberSnapshotKey = async (path: string, create: boolean) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT" && create) {
       return createViberSnapshotKey(path);
     }
+
+    return undefined;
   }
 };
 

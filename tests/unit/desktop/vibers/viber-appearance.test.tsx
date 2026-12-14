@@ -9,41 +9,14 @@ import {
   resolveAppearance,
   ViberAppearanceSchema,
 } from "../../../../apps/core/vibers/appearance";
-import { AgentProfileSchema } from "../../../../apps/core/vibers/contracts";
 import { AvatarShowcase } from "../../../../apps/desktop/features/vibers/appearance/AvatarShowcase";
 import { CreateViberDialog } from "../../../../apps/desktop/features/vibers/CreateViberDialog";
 import { ViberAvatar } from "../../../../apps/desktop/features/vibers/appearance/ViberAvatar";
 import { viberProfile } from "../../../helpers/viber-fixtures";
 import { mockDialog } from "../../../helpers/dialog";
+import { defined } from "../../../helpers/defined";
 
 const rpc = vi.fn();
-
-const legacyAppearance = {
-  version: 1,
-  shape: "capsule",
-  color: "#123aBc",
-  device: "laptop",
-  eyes: "wink",
-  eyebrows: "sharp",
-  glasses: "oversized",
-  accessory: "headphones",
-};
-
-const atlasAppearance = {
-  version: 2,
-  face: "triangle",
-  palette: "mint",
-  customColor: "#34B98f",
-  hair: "swoop",
-  eyebrows: "focused",
-  eyes: "wide",
-  nose: "shine",
-  mouth: "soft-smile",
-  glasses: "none",
-  headwear: "red-headset",
-  neckwear: "striped-scarf",
-  effect: "sparkles",
-};
 
 beforeEach(() => {
   mockDialog();
@@ -56,22 +29,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   rpc.mockReset();
 });
-
-const pixelAppearance = {
-  version: 3,
-  shape: "cloud",
-  color: "#28ac97",
-  eyes: "happy",
-  nose: "button",
-  mouth: "grin",
-  headwear: "none",
-  eyewear: "square",
-  neckwear: "scarf",
-  extra: "none",
-};
-
-const loadAppearance = (appearance: unknown) =>
-  AgentProfileSchema.parse({ ...viberProfile, appearance }).appearance;
 
 it("validates appearances and defaults to no accessory", () => {
   const base = defaultAppearance();
@@ -100,42 +57,6 @@ it("validates appearances and defaults to no accessory", () => {
   const fallback = resolveAppearance(undefined, viberProfile.id);
   expect(ViberAppearanceSchema.parse(fallback)).toEqual(fallback);
   expect(resolveAppearance(undefined, viberProfile.id)).toEqual(fallback);
-});
-
-it("upgrades profiles saved by every retired avatar system when they are read", () => {
-  expect(loadAppearance(legacyAppearance)).toEqual({
-    version: 4,
-    shape: "blob",
-    mood: "playful",
-    colors: { body: "#123aBc" },
-    accessory: "glasses",
-  });
-
-  expect(loadAppearance(atlasAppearance)).toEqual({
-    version: 4,
-    shape: "flame",
-    mood: "curious",
-    colors: { body: "#34B98f" },
-    accessory: "none",
-  });
-
-  expect(loadAppearance({ ...defaultAppearance(), accessory: "headphones" })).toEqual(
-    defaultAppearance(),
-  );
-
-  const { customColor: _customColor, ...paletteOnly } = atlasAppearance;
-  expect(loadAppearance(paletteOnly)?.colors).toEqual({ body: "#63d97a" });
-
-  expect(loadAppearance(pixelAppearance)).toEqual({
-    version: 4,
-    shape: "cloud",
-    mood: "playful",
-    colors: { body: "#28ac97" },
-    accessory: "glasses",
-  });
-
-  expect(() => loadAppearance({ ...pixelAppearance, color: "bad input" })).toThrow();
-  expect(() => loadAppearance({ ...pixelAppearance, version: 9 })).toThrow();
 });
 
 it("creates a Viber from colors, face parts and an accessory chosen on separate tabs", async () => {
@@ -254,14 +175,15 @@ it.each([
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Renamed Viber" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(saved).toHaveBeenCalledOnce());
-    expect(saved.mock.calls[0][0]).toEqual({ ...original, revision: 2, name: "Renamed Viber" });
+    const firstSaved = defined(saved.mock.calls[0], "first saved call")[0];
+    expect(firstSaved).toEqual({ ...original, revision: 2, name: "Renamed Viber" });
 
     dialog.unmount();
 
     render(
       <CreateViberDialog
         profiles={[viberProfile]}
-        profile={saved.mock.calls[0][0]}
+        profile={firstSaved}
         saved={saved}
         close={close}
       />,
@@ -271,7 +193,7 @@ it.each([
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
 
-    expect(saved.mock.calls[1][0]).toEqual({
+    expect(defined(saved.mock.calls[1], "second saved call")[0]).toEqual({
       ...original,
       name: "Renamed Viber",
       revision: 3,

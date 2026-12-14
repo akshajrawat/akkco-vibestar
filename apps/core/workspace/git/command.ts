@@ -138,7 +138,7 @@ const inspectConfiguration = async (request: GitRequest) => {
     }
 
     for (const entry of result.stdout.split("\0").filter(Boolean)) {
-      const key = entry.split("\n", 1)[0].toLowerCase();
+      const key = (entry.split("\n", 1)[0] ?? "").toLowerCase();
       if (!safeKey(key)) {
         throw refusal(key);
       }
@@ -231,17 +231,22 @@ export const gitExecute = async (request: GitRequest, executor = execute) => {
 
   const args = [...request.args];
   let index = 0;
-  while (index < args.length && args[index].startsWith("-")) {
-    if (args[index] === "--no-optional-locks") {
+  while (index < args.length) {
+    const current = args[index];
+    if (!current?.startsWith("-")) {
+      break;
+    }
+
+    if (current === "--no-optional-locks") {
       index++;
       continue;
     }
 
-    if (args[index] !== "-c" || !args[index + 1]) {
+    const setting = args[index + 1];
+    if (current !== "-c" || !setting) {
       throw new AdeError("git_policy", "Unsupported Git global option");
     }
 
-    const setting = args[index + 1];
     const separator = setting.indexOf("=");
     const key = setting.slice(0, separator).toLowerCase();
     const allowed = Object.entries(overrides).find(([name]) => name.toLowerCase() === key);
@@ -259,7 +264,7 @@ export const gitExecute = async (request: GitRequest, executor = execute) => {
   }
 
   const command = args[index];
-  if (!commands.has(command)) {
+  if (!command || !commands.has(command)) {
     throw new AdeError("git_policy", "Unsupported host Git command");
   }
 
@@ -267,11 +272,11 @@ export const gitExecute = async (request: GitRequest, executor = execute) => {
   if (["clone", "fetch", "ls-remote", "push"].includes(command)) {
     // Host transports are always explicit, never mutable remote aliases.
     const separator = args.indexOf("--", index + 1);
-    if (separator < 0 || !args[separator + 1]) {
+    const destination = separator >= 0 ? args[separator + 1] : undefined;
+    if (!destination) {
       throw new AdeError("git_policy", "Git transport must be explicit");
     }
 
-    const destination = args[separator + 1];
     if (!(request.allowLocalTransport && isAbsolute(destination))) {
       args[separator + 1] = request.allowHttpsTransport
         ? httpsGitRemote(destination).href

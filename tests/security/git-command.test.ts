@@ -115,7 +115,7 @@ it("blocks a configured merge driver before a conflicting merge can modify the w
   for (const [cwd, value] of [
     [source, "incoming\n"],
     [task.worktree_path, "local\n"],
-  ]) {
+  ] as const) {
     await writeFile(join(cwd, ".gitattributes"), "file.txt merge=hostile\n");
     await writeFile(join(cwd, "file.txt"), value);
     await checked("git", ["add", "."], cwd);

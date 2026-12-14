@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-
 import { AdeError, now } from "../domain";
 import { redact } from "../execution/runtime/process";
 import type { Database } from "../storage/database";
@@ -17,7 +16,7 @@ import { nextScheduleRun } from "./time";
 import { browserOrigin } from "../tools/computer/urls";
 import { TeamStore } from "../teams/store";
 
-interface ScheduleRow extends Omit<ViberSchedule, "task" | "cadence"> {
+interface ScheduleRow extends Omit<ViberSchedule, "task" | "cadence" | "awaiting_approval"> {
   task: string;
   cadence: string;
   profile_id: string;
@@ -26,6 +25,7 @@ interface ScheduleRow extends Omit<ViberSchedule, "task" | "cadence"> {
   cursor: string | null;
   claim: string | null;
   last_result: string | null;
+  awaiting_approval?: number;
 }
 
 interface ScheduleOutcome {
@@ -47,6 +47,11 @@ type ScheduleScope = { profileId: string; sessionId: string; teamId?: string };
 const minDelay = minimumScheduleMinutes * 60000;
 
 const runnable = `next_run_at IS NOT NULL AND status IN ('pending','active','retrying')`;
+
+const unfinishedRun = `status IN ('running','awaiting_approval')`;
+
+const scheduleColumns = `*, EXISTS (SELECT 1 FROM viber_schedule_runs
+  WHERE id=viber_schedules.claim AND status='awaiting_approval') AS awaiting_approval`;
 
 const terminal = (status: ScheduleStatus) => status === "completed" || status === "cancelled";
 
@@ -83,6 +88,7 @@ const unpack = (row: ScheduleRow): ViberSchedule => {
     last_result: row.last_result ?? null,
     status: row.status,
     ...(row.claim ? { running: true } : {}),
+    ...(row.awaiting_approval ? { awaiting_approval: true } : {}),
   };
 };
 
@@ -111,6 +117,7 @@ export class ViberSchedules {
       baseline: string | null,
       signal: AbortSignal,
       teamId?: string,
+      onApproval?: (waiting: boolean) => void,
     ) => Promise<ScheduledOutput>,
   ) {}
 
@@ -126,7 +133,7 @@ export class ViberSchedules {
 
       this.db.run(
         `UPDATE viber_schedule_runs SET status='interrupted',finished_at=?
-         WHERE status='running' AND NOT EXISTS (
+         WHERE ${unfinishedRun} AND NOT EXISTS (
            SELECT 1 FROM viber_schedules WHERE id=schedule_id AND claim=viber_schedule_runs.id
          )`,
         Date.now(),
@@ -160,7 +167,7 @@ export class ViberSchedules {
 
   private interruptRun = (claim: string | null) => {
     this.db.run(
-      "UPDATE viber_schedule_runs SET status='interrupted',finished_at=? WHERE id=? AND status='running'",
+      `UPDATE viber_schedule_runs SET status='interrupted',finished_at=? WHERE id=? AND ${unfinishedRun}`,
       Date.now(),
       claim,
     );
@@ -221,7 +228,7 @@ export class ViberSchedules {
   list = (profileId: string, teamId?: string | null) =>
     this.db
       .all<ScheduleRow>(
-        `SELECT * FROM viber_schedules WHERE profile_id=?
+        `SELECT ${scheduleColumns} FROM viber_schedules WHERE profile_id=?
        AND (? OR team_id IS ?)
        AND NOT EXISTS (SELECT 1 FROM retired_viber_profiles WHERE profile_id=?)
        ORDER BY status IN ('completed','cancelled'), name COLLATE NOCASE, rowid`,
@@ -257,7 +264,7 @@ export class ViberSchedules {
     this.db.transaction(() => {
       this.db.run(
         `UPDATE viber_schedule_runs SET status='interrupted',finished_at=?
-         WHERE status='running' AND id IN (
+         WHERE ${unfinishedRun} AND id IN (
            SELECT claim FROM viber_schedules WHERE profile_id=? AND status NOT IN ('completed','cancelled')
          )`,
         Date.now(),
@@ -467,9 +474,12 @@ export class ViberSchedules {
       ...new Set(input.browser_origins?.map(browserOrigin) ?? instruction?.browser_origins),
     ];
 
+    const writable = (input.access ?? instruction?.access) === "workspace-write";
+
     return {
       kind: "instruction",
       ...(changesOnly ? { changes_only: true } : {}),
+      ...(writable ? { access: "workspace-write" } : {}),
       ...(origins.length ? { browser_origins: origins } : {}),
       ...(instruction?.github_workspace_session_id
         ? { github_workspace_session_id: instruction.github_workspace_session_id }
@@ -527,14 +537,19 @@ export class ViberSchedules {
       ? (scheduledChanges(ScheduledOutputSchema.parse(result), null).cursor ?? null)
       : null;
 
-  private get = (profileId: string, id: string) =>
-    unpack(
-      this.db.all<ScheduleRow>(
-        "SELECT * FROM viber_schedules WHERE id=? AND profile_id=?",
-        id,
-        profileId,
-      )[0],
-    );
+  private get = (profileId: string, id: string) => {
+    const row = this.db.all<ScheduleRow>(
+      `SELECT ${scheduleColumns} FROM viber_schedules WHERE id=? AND profile_id=?`,
+      id,
+      profileId,
+    )[0];
+
+    if (!row) {
+      throw new AdeError("schedule_missing", "Schedule not found.");
+    }
+
+    return unpack(row);
+  };
 
   private update = (
     profileId: string,
@@ -566,7 +581,7 @@ export class ViberSchedules {
           profileId,
         );
 
-        if (cursor === saved.cursor) {
+        if (cursor === saved?.cursor) {
           cursor = null;
         }
       }
@@ -645,6 +660,10 @@ export class ViberSchedules {
         profileId,
       );
 
+      if (!row) {
+        throw new AdeError("schedule_missing", "Schedule not found.");
+      }
+
       this.interruptRun(row.claim);
     }
 
@@ -679,7 +698,11 @@ export class ViberSchedules {
   };
 
   resumeAfterAuthentication = (profileId: string, scheduleId: string) => {
-    const schedule = this.select(profileId, [scheduleId])[0];
+    const [schedule] = this.select(profileId, [scheduleId]);
+    if (!schedule) {
+      throw new AdeError("schedule_missing", "Schedule not found.");
+    }
+
     if (schedule.status !== "blocked_sign_in") {
       throw new AdeError("schedule_state", "This schedule is no longer waiting for sign-in.");
     }
@@ -936,6 +959,7 @@ export class ViberSchedules {
         changesOnly ? row.cursor : null,
         signal,
         row.team_id ?? undefined,
+        (waiting) => this.markApproval(row.claim, waiting),
       );
 
       if (result.outcome === "observed") {
@@ -979,6 +1003,20 @@ export class ViberSchedules {
           : "retrying",
         error instanceof Error ? error.message : String(error),
       );
+    }
+  };
+
+  private markApproval = (claim: string | null, waiting: boolean) => {
+    try {
+      this.db.run(
+        `UPDATE viber_schedule_runs SET status=? WHERE id=? AND ${unfinishedRun}`,
+        waiting ? "awaiting_approval" : "running",
+        claim,
+      );
+
+      this.changed();
+    } catch (error) {
+      logError("Could not record the Viber schedule approval state", error);
     }
   };
 

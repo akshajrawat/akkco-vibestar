@@ -8,8 +8,15 @@ import type { Engine } from "../execution/engine";
 import type { AgentRunner } from "../execution/agents/agent-runner";
 import type { EngineScheduling } from "../execution/engine/scheduling";
 import { ConversationOutputSchema } from "../execution/contracts";
+import type { PermissionMode } from "../execution/permissions/contracts";
+import {
+  claudePermissionTool,
+  commandAuthorizer,
+  PermissionRunContext,
+} from "../execution/permissions/tool";
 import { openNativeTools, type NativeTool } from "../tools/transport";
 import { shellTool } from "../tools/shell";
+import { RunSecrets } from "../tools/secrets/service";
 import { skillTool, systemInstructions } from "../tools/skills/registry";
 import { schedulingTools } from "../tools/scheduling/tools";
 import { assertScheduleEvidence, scheduleEvidenceTools } from "../tools/scheduling/evidence";
@@ -42,6 +49,8 @@ export class TeamExecution {
       | "computers"
       | "viberSessions"
       | "schedules"
+      | "permissions"
+      | "secrets"
     >,
     private readonly runner: AgentRunner,
     private readonly scheduling: Pick<
@@ -60,7 +69,13 @@ export class TeamExecution {
       throw new AdeError("busy", "Wait for the team membership update to finish.");
     }
 
-    this.dispatchAll(input.team_id, input.request_id, this.store.submit(input));
+    this.dispatchAll(
+      input.team_id,
+      input.request_id,
+      this.store.submit(input),
+      input.permission_mode,
+    );
+
     this.engine.changed(input.team_id);
     return this.detail(input.team_id);
   };
@@ -68,17 +83,23 @@ export class TeamExecution {
   detail = (teamId: string, limit?: number) => {
     const detail = this.store.detail(teamId, limit);
     const actions = this.engine.viberSessions.userActions.listTeam(teamId);
-    return actions.length ? { ...detail, user_actions: actions } : detail;
+    const secrets = this.engine.secrets.list({ teamId });
+    return {
+      ...detail,
+      ...(actions.length ? { user_actions: actions } : {}),
+      ...(secrets.length ? { secret_requests: secrets } : {}),
+    };
   };
 
   private dispatchAll = (
     teamId: string,
     sourceId: string,
     replies: ReturnType<TeamStore["submit"]>,
+    permissionModeOverride?: PermissionMode,
   ) => {
     for (const reply of replies) {
       try {
-        this.dispatch(teamId, sourceId, reply);
+        this.dispatch(teamId, sourceId, reply, permissionModeOverride);
       } catch (reason) {
         this.store.finish(
           teamId,
@@ -146,6 +167,7 @@ export class TeamExecution {
     teamId: string,
     sourceId: string,
     reply: { id: string; profileId: string; name: string },
+    permissionModeOverride?: PermissionMode,
   ) => {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, this.shutdown]);
@@ -177,7 +199,15 @@ export class TeamExecution {
           this.store.start(teamId, reply.id);
           this.engine.changed(teamId);
           try {
-            await this.execute(teamId, sourceId, reply.id, reply.profileId, runSignal, useComputer);
+            await this.execute(
+              teamId,
+              sourceId,
+              reply.id,
+              reply.profileId,
+              runSignal,
+              useComputer,
+              permissionModeOverride,
+            );
           } catch (reason) {
             this.store.finish(
               teamId,
@@ -217,13 +247,23 @@ export class TeamExecution {
     profileId: string,
     signal: AbortSignal,
     useComputer = false,
+    permissionModeOverride?: PermissionMode,
   ) => {
     const saved = this.store.profile(profileId);
+
+    const permissionMode =
+      permissionModeOverride ??
+      this.store.memberModel(teamId, profileId).selection.permission_mode ??
+      this.store.profile(profileId).permission_mode;
 
     // Threads and runs follow the member's team model, not only its default.
     const profile = {
       ...saved,
-      execution: { ...saved.execution, ...this.store.memberModel(teamId, profileId).selection },
+      execution: {
+        ...saved.execution,
+        ...this.store.memberModel(teamId, profileId).selection,
+        permission_mode: permissionMode,
+      },
     };
 
     const execution = { ...profile.execution, output: "conversation" as const };
@@ -290,7 +330,7 @@ export class TeamExecution {
 
       const tools: NativeTool[] = [
         skillTool,
-        this.store.historyTool(teamId, receivedThrough),
+        this.store.contextTool(teamId, receivedThrough),
         {
           name: "list_vibers",
           description: "List other members of this team and their exact mention handles.",
@@ -328,21 +368,28 @@ export class TeamExecution {
         tools.push(browser.tool, userActions.browserAction({ teamId }, browser));
       }
 
+      const permissionContext = new PermissionRunContext();
+      const authorizeCommand = commandAuthorizer(this.engine.permissions, permissionContext);
+      const secrets = new RunSecrets();
+
       if (execution.provider === "claude") {
         tools.push(
+          claudePermissionTool(this.engine.permissions, permissionContext),
+          this.engine.secrets.tool({ teamId }, secrets),
           shellTool({
             root: this.engine.root,
             db: this.engine.db,
             git: this.engine.git,
-            cwd: await this.engine.git.assertOwnedTask(workspace),
             assignment: () => this.store.workspace(teamId, profileId),
             readOnly: execution.access === "read-only",
             sharedComputer,
+            authorize: authorizeCommand,
             beforeSpawn: () => {
               if (sharedComputer && !this.engine.db.settings().allow_viber_communication) {
                 throw new AdeError("computer_permission", "Shared Computer access was revoked.");
               }
             },
+            secrets: secrets.env,
           }),
         );
       }
@@ -363,7 +410,7 @@ export class TeamExecution {
               : undefined,
           turnInstructions: [
             systemInstructions,
-            "Use read_conversation_history for earlier messages in this team. Use trigger to save requested reminders and recurring work in this team.",
+            "Use get_context for earlier messages in this team. Use trigger to save requested reminders and recurring work in this team.",
             browser
               ? "Use computer_browser for web lookups in Shared Computer."
               : "Shared Computer browser access is unavailable for this turn. Answer without Shared Computer when possible. If the task requires it, tell the user and ask them to reconnect it.",
@@ -371,6 +418,8 @@ export class TeamExecution {
           conversation: { threadId: thread?.thread_id },
           sharedComputer,
           nativeTools,
+          permissionContext,
+          permissionMode,
           teamConversation: {
             id: teamId,
             workspace,
@@ -408,6 +457,7 @@ export class TeamExecution {
         try {
           await nativeTools.close();
         } finally {
+          secrets.clear();
           await browser?.finish();
         }
       }

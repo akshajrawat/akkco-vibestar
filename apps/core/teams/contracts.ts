@@ -1,7 +1,9 @@
 import { z } from "zod";
 
+import { PermissionModeSchema } from "../execution/permissions/contracts";
 import { ConversationSelectionSchema } from "../vibers/contracts";
 import type { UserAction } from "../computers/contracts";
+import type { SecretRequest } from "../tools/secrets/contracts";
 
 const identity = z.string().uuid();
 
@@ -61,6 +63,7 @@ export const TeamSendSchema = TeamScopeSchema.extend({
     .refine((value) => Boolean(value.trim()), "Enter a message."),
   reply_to_id: identity.nullable().default(null),
   mentions: z.array(TeamMentionSchema).max(16000).default([]),
+  permission_mode: PermissionModeSchema.optional(),
 }).superRefine(({ content, mentions }, context) => {
   let previousEnd = 0;
   for (const [index, { start, end }] of mentions.entries()) {
@@ -162,6 +165,7 @@ export interface TeamDetail {
   messages: TeamMessage[];
   has_more: boolean;
   user_actions?: UserAction[];
+  secret_requests?: SecretRequest[];
 }
 
 export interface TeamDiagnostics {

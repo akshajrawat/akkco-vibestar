@@ -234,7 +234,7 @@ it("prevents another workspace from claiming an occupied local checkout and allo
     expect(secondPath.startsWith(join(engine.root, "worktrees", repo.id))).toBe(true);
 
     const secondWorkspace = engine.viberSessions.store.workspace(secondSession.id);
-    expect(secondWorkspace.placement).toBe("docker");
+    expect(secondWorkspace.workspace_mode).toBeUndefined();
     expect(secondWorkspace.branch_owned).toBe(true);
 
     // Original owner checkout, branch, dirty file, and ownership remain intact.
@@ -339,7 +339,7 @@ it("creates a local project with no remote and supports local and fallback works
 
     expect(secondPath).not.toBe(created.path);
     expect(secondPath.startsWith(join(engine.root, "worktrees", created.id))).toBe(true);
-    expect(engine.viberSessions.store.workspace(secondSession.id).placement).toBe("docker");
+    expect(engine.viberSessions.store.workspace(secondSession.id).workspace_mode).toBeUndefined();
   } finally {
     await rpc.close();
     await engine.close();
@@ -373,59 +373,6 @@ it("attaches a previously repository-free conversation and persists its checkout
       engine.viberSessions.store.attachRepository(session.id, { ...repo, id: randomUUID() }),
     ).toThrow("connected repository");
   } finally {
-    await engine.close();
-  }
-});
-
-it("copies Docker changes without staging and preserves files when a transfer conflicts", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "vibestar-worktree-transfer-"));
-  directories.push(directory);
-  const engine = await createFixtureEngine(join(directory, "data"));
-  const rpc = new Rpc(engine);
-  const profile_id = builtInProfiles.implementer;
-
-  try {
-    const { repo, checkoutPath } = await createLocalCheckout(engine, directory);
-
-    const session = engine.viberSessions.store.create({
-      request_id: randomUUID(),
-      profile_id,
-      repository_id: repo.id,
-    });
-
-    engine.viberSessions.store.saveWorkspace(session.id, {
-      ...engine.viberSessions.store.workspace(session.id),
-      placement: "docker",
-    });
-
-    const worktree = await engine.viberSessions.prepareWorkspace(session.id, profile_id);
-    await writeFile(join(worktree, "source.txt"), "worktree tracked change\n");
-    await writeFile(join(worktree, "untracked.txt"), "new worktree file\n");
-    const scope = { session_id: session.id, profile_id };
-
-    await expect(
-      rpc.call("viber.workspace.action", { ...scope, action: "toLocal" }),
-    ).resolves.toEqual({ transferred: true });
-
-    expect(await gitChecked(["diff", "--cached", "--name-only"], checkoutPath)).toBe("");
-
-    expect(await readFile(join(checkoutPath, "source.txt"), "utf8")).toBe(
-      "worktree tracked change\n",
-    );
-
-    expect(await readFile(join(checkoutPath, "untracked.txt"), "utf8")).toBe("new worktree file\n");
-
-    await writeFile(join(checkoutPath, "source.txt"), "local changes to preserve\n");
-
-    await expect(
-      rpc.call("viber.workspace.action", { ...scope, action: "toLocal" }),
-    ).rejects.toThrow("Changes conflict");
-
-    expect(await readFile(join(checkoutPath, "source.txt"), "utf8")).toBe(
-      "local changes to preserve\n",
-    );
-  } finally {
-    await rpc.close();
     await engine.close();
   }
 });
