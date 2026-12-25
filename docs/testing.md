@@ -4,22 +4,22 @@ Routine tests use disposable data roots, local Git repositories, and inert provi
 
 ## Commands and suite ownership
 
-| Command                    | Scope                                                         |
-| -------------------------- | ------------------------------------------------------------- |
-| `npm run format:check`     | Check formatting across maintained source, config, and docs   |
-| `npm run format`           | Automatically format source code with Prettier                |
-| `npm run lint`             | ESLint, type-only imports and React hook rules                |
-| `npm run typecheck`        | TypeScript typechecking (`tsc --noEmit`)                      |
-| `npm test`                 | Unit and component regressions (`unit` project)               |
-| `npm run test:integration` | Integration tests for Viber sessions, workspaces, and runtime |
-| `npm run test:security`    | Deterministic sandbox, ownership, persistence and Git safety  |
-| `npm run verify`           | Formatting, lint, all test suites, typecheck and build        |
+| Command                    | Scope                                                           |
+| -------------------------- | --------------------------------------------------------------- |
+| `npm run format:check`     | Check formatting across maintained source, config, and docs     |
+| `npm run format`           | Automatically format source code with Prettier                  |
+| `npm run lint`             | ESLint, type-only imports and React hook rules                  |
+| `npm run typecheck`        | TypeScript typechecking (`tsc --noEmit`)                        |
+| `npm test`                 | Unit and component regressions (`unit` project)                 |
+| `npm run test:integration` | Integration tests for Viber sessions, workspaces, and runtime   |
+| `npm run test:security`    | Deterministic permission, ownership, persistence and Git safety |
+| `npm run verify`           | Formatting, lint, all test suites, typecheck and build          |
 
 `vitest.config.ts` declares three named test projects:
 
 - `unit`: Core, provider, scheduling, renderer, and tooling tests under `tests/unit/`.
 - `integration`: Computer, provider, storage, Team, Viber, and workspace tests under `tests/integration/`.
-- `security`: Filesystem isolation, sandbox manifests, redaction, and Git safety tests under `tests/security/`.
+- `security`: Workspace isolation, permission checks, redaction, and Git safety tests under `tests/security/`.
 
 Reusable fixtures live in `tests/helpers/`. Integration tests set up a disposable home for each test. The worker limit is two.
 
@@ -35,8 +35,8 @@ npm run test:security -- tests/security/workspace.test.ts
 
 - Display helpers and UI components: affected unit/UI tests, types, lint and formatting.
 - Viber lifecycle, continuity, and session handling: affected unit and integration tests.
-- Git, ownership, sandbox or storage cleanup: affected security and integration tests.
-- SQLite persistence: migration fixtures, foreign-key consistency, and recovery tests. Preserve the upgrade path for existing data roots.
+- Git, ownership, permissions or storage cleanup: affected security and integration tests.
+- SQLite persistence: schema 0 baseline, foreign-key consistency, and recovery tests.
 
 ## CI Workflows
 

@@ -57,15 +57,6 @@ CREATE TABLE IF NOT EXISTS shared_computer(
 );
 `;
 
-export const permissionAllowlistSchema = `
-CREATE TABLE IF NOT EXISTS permission_allowlist(
-  command TEXT NOT NULL,
-  cwd TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY(command, cwd)
-);
-`;
-
 export const schemaVersion = 0;
 
 /** One editable memory document per Viber. `scanned_through` is the last folded message rowid. */
@@ -260,7 +251,14 @@ ${sharedComputerSchema}
 ${teamSchema}
 ${viberSchedulesSchema}
 ${delegationSchema}
-${permissionAllowlistSchema}
+
+CREATE TABLE permission_allowlist(
+  command TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(command, cwd)
+);
+
 ${historySearchSchema(false)}
 ${historySearchSchema(true)}
 `;

@@ -1,4 +1,4 @@
-import { baselineSchema, permissionAllowlistSchema, schemaVersion } from "./schema";
+import { baselineSchema, schemaVersion } from "./schema";
 import BetterSqlite3 from "better-sqlite3";
 import { randomBytes, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
@@ -68,7 +68,7 @@ export class Database {
           (!initialize &&
             (versions.length !== 1 ||
               versions[0] !== schemaVersion ||
-              !objects.includes("viber_memory_documents")))
+              !objects.includes("permission_allowlist")))
         ) {
           throw new AdeError(
             "migration",
@@ -111,8 +111,6 @@ export class Database {
           this.connection.exec(baselineSchema);
           this.run("INSERT INTO schema_migrations VALUES(?,?)", schemaVersion, now());
         });
-      } else {
-        this.connection.exec(permissionAllowlistSchema);
       }
 
       this.records.initialize();

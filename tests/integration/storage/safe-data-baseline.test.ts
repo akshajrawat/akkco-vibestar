@@ -140,3 +140,19 @@ it.each(["", "-wal", "-shm", "-journal"])(
     );
   },
 );
+
+it("rejects a schema 0 database that predates the current baseline", async () => {
+  const root = await createTempDir();
+  const engine = await Engine.create(root);
+  await engine.close();
+
+  const path = join(root, "state", VIBESTAR_DB_NAME);
+  const sqlite = new BetterSqlite3(path);
+  sqlite.exec("DROP TABLE permission_allowlist");
+  sqlite.close();
+
+  await expect(Engine.create(root)).rejects.toMatchObject({
+    kind: "migration",
+    message: expect.stringContaining("choose a fresh data root"),
+  });
+});

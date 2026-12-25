@@ -9,8 +9,8 @@ flowchart LR
   Main <-->|Validated JSON lines over stdio| Core[Node core in Linux or WSL]
   Core --> DB[(SQLite)]
   Core --> Git[Owned Git workspaces and worktrees]
-  Core --> Sandbox[Execution sandbox]
-  Sandbox --> CLI[Provider CLIs]
+  Core --> Permissions[Permission checks]
+  Permissions --> CLI[Provider CLIs on the host]
   Core --> GH[GitHub CLI]
   Core --> Docker[Shared Computer in Docker]
   Docker -->|Loopback desktop stream| UI
@@ -20,20 +20,20 @@ Electron and the core both run on Linux. On Windows, Electron runs natively and 
 
 ## Repository layout
 
-| Area                                                | Ownership                                                                                                                                                        |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/electron/`                                    | Window lifecycle, preload API, core bridge, and Windows/WSL setup                                                                                                |
-| `apps/desktop/app/`                                 | App composition, navigation, notifications, and tool overlays                                                                                                    |
-| `apps/desktop/features/`                            | Feature-owned UI. Shared chat drafts, output, and composer live in `chat/`. Viber-specific conversation and avatar UI live in `vibers/`.                         |
-| `apps/desktop/components/ui/`, `hooks/`, and `lib/` | Reusable UI controls, hooks, and renderer infrastructure                                                                                                         |
-| `apps/core/rpc/`                                    | Request validation and dispatch. `apps/core/rpc.ts` composes services.                                                                                           |
-| `apps/core/vibers/`, `teams/`, and `delegations/`   | Profiles and direct chat, Team chat, and Viber-to-Viber work. Viber memory and continuity each have their own folder.                                            |
-| `apps/core/execution/`                              | Run coordination, sandboxing, provider adapters, terminals, and output. Antigravity and OpenCode share ACP parsing and output normalization in `providers/acp/`. |
-| `apps/core/scheduling/` and `tools/scheduling/`     | Schedule records, clock calculations, dispatch, and result handling. Native tool inputs and evidence access live with the tool adapter.                          |
-| `apps/core/computers/` and `tools/computer/`        | Docker desktop lifecycle and streaming. Agent browser tools live under `tools/`.                                                                                 |
-| `apps/core/workspace/`, `github/`, and `storage/`   | Workspace ownership, Git operations, repository discovery and catalog, SQLite, migration, and recovery                                                           |
-| `scripts/` and `scripts/lint/`                      | Build and development entry points, smoke checks, and the local ESLint plugin                                                                                    |
-| `tests/`                                            | Unit, integration, and security suites. Unit and integration folders group related coverage by feature.                                                          |
+| Area                                                | Ownership                                                                                                                                                         |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/electron/`                                    | Window lifecycle, preload API, core bridge, and Windows/WSL setup                                                                                                 |
+| `apps/desktop/app/`                                 | App composition, navigation, notifications, and tool overlays                                                                                                     |
+| `apps/desktop/features/`                            | Feature-owned UI. Shared chat drafts, output, and composer live in `chat/`. Viber-specific conversation and avatar UI live in `vibers/`.                          |
+| `apps/desktop/components/ui/`, `hooks/`, and `lib/` | Reusable UI controls, hooks, and renderer infrastructure                                                                                                          |
+| `apps/core/rpc/`                                    | Request validation and dispatch. `apps/core/rpc.ts` composes services.                                                                                            |
+| `apps/core/vibers/`, `teams/`, and `delegations/`   | Profiles and direct chat, Team chat, and Viber-to-Viber work. Viber memory and continuity each have their own folder.                                             |
+| `apps/core/execution/`                              | Run coordination, permissions, provider adapters, terminals, and output. Antigravity and OpenCode share ACP parsing and output normalization in `providers/acp/`. |
+| `apps/core/scheduling/` and `tools/scheduling/`     | Schedule records, clock calculations, dispatch, and result handling. Native tool inputs and evidence access live with the tool adapter.                           |
+| `apps/core/computers/` and `tools/computer/`        | Docker desktop lifecycle and streaming. Agent browser tools live under `tools/`.                                                                                  |
+| `apps/core/workspace/`, `github/`, and `storage/`   | Workspace ownership, Git operations, repository discovery and catalog, SQLite, and recovery                                                                       |
+| `scripts/` and `scripts/lint/`                      | Build and development entry points, smoke checks, and the local ESLint plugin                                                                                     |
+| `tests/`                                            | Unit, integration, and security suites. Unit and integration folders group related coverage by feature.                                                           |
 
 Shared runtime contracts live with their domain. Renderer imports use those contracts and the typed preload API to cross process boundaries.
 

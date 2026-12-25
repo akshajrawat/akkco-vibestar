@@ -16,4 +16,4 @@ An update that comes due while Vibestar is closed runs the next time it opens. F
 
 Open a Viber's memory from the context ring in the title bar, under **Memory**. Edits are saved with a revision check, so an update never overwrites a change you saved while it ran; those messages are picked up on the next update. Documents are limited to 16 KB.
 
-Memory updates send your chat text to the memory model's provider. Facts saved by earlier Vibestar versions were converted into each Viber's document on upgrade, after a backup of the database next to it (`.before-memory-documents`).
+Memory updates send your chat text to the memory model's provider.
