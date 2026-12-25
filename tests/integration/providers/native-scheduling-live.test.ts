@@ -10,6 +10,7 @@ import { Engine } from "../../../apps/core/execution/engine";
 import { CodexProvider } from "../../../apps/core/execution/providers/codex/codex";
 import { AntigravityProvider } from "../../../apps/core/execution/providers/antigravity/antigravity";
 import { viberProfile } from "../../helpers/viber-fixtures";
+import { defined } from "../../helpers/defined";
 
 const execute = promisify(execFile);
 const turnTimeoutSeconds = 180;
@@ -94,18 +95,18 @@ for (const name of ["codex", "antigravity"] as const) {
 
         const supported = detected.models.filter(({ supportedEfforts }) => supportedEfforts.length);
 
-        const chosen =
+        const chosen = defined(
           supported.find(
             ({ id }) => id === (name === "codex" ? "gpt-6.2-sol" : "gemini-4-hydrogen-medium"),
           ) ??
-          supported.find(({ isDefault }) => isDefault) ??
-          supported[0];
-
-        expect(chosen, `${name} reported no model with a supported effort`).toBeDefined();
+            supported.find(({ isDefault }) => isDefault) ??
+            supported[0],
+          `${name} reported no model with a supported effort`,
+        );
 
         const effort = chosen.supportedEfforts.includes("medium")
           ? "medium"
-          : chosen.supportedEfforts[0];
+          : defined(chosen.supportedEfforts[0], `${name} supported effort`);
 
         engine = await Engine.create(root);
 
@@ -199,18 +200,21 @@ for (const name of ["codex", "antigravity"] as const) {
         expect(second.conversation_id).toBe(first.conversation_id);
         expect(engine.schedules.list(profile_id)).toEqual([]);
 
-        const scheduled = engine.schedules.trigger(
-          { profileId: profile_id, sessionId: session.id },
-          {
-            action: "create",
-            name: "Background smoke test",
-            instructions:
-              'Read the built-in scheduling skill with read_skill and verify that its instructions describe reminders. Report the verified result with save_scheduled_result, using outcome "observed", summary "background smoke result", and an empty observations list.',
-            task: "instruction",
-            cadence: "once",
-            at: new Date(Date.now() + 3600_000).toISOString(),
-          },
-        ).schedules[0];
+        const scheduled = defined(
+          engine.schedules.trigger(
+            { profileId: profile_id, sessionId: session.id },
+            {
+              action: "create",
+              name: "Background smoke test",
+              instructions:
+                'Read the built-in scheduling skill with read_skill and verify that its instructions describe reminders. Report the verified result with save_scheduled_result, using outcome "observed", summary "background smoke result", and an empty observations list.',
+              task: "instruction",
+              cadence: "once",
+              at: new Date(Date.now() + 3600_000).toISOString(),
+            },
+          ).schedules[0],
+          "scheduled job",
+        );
 
         engine.schedules.trigger(
           { profileId: profile_id, sessionId: session.id },
@@ -227,17 +231,20 @@ for (const name of ["codex", "antigravity"] as const) {
           })
           .toMatch(/^(completed|retrying|paused|blocked_sign_in)$/);
 
-        const [result] = engine.schedules.list(profile_id);
+        const result = defined(engine.schedules.list(profile_id)[0], "schedule result");
         expect(result.status, result.error ?? undefined).toBe("completed");
         expect(result.last_result).toContain("background smoke result");
 
         if (name === "antigravity") {
-          const [detached] = engine.db.all<{ conversation_id: string }>(
-            "SELECT conversation_id FROM utility_runs WHERE purpose=? AND status='completed'",
-            "Scheduled Viber instruction",
+          const detached = defined(
+            engine.db.all<{ conversation_id: string }>(
+              "SELECT conversation_id FROM utility_runs WHERE purpose=? AND status='completed'",
+              "Scheduled Viber instruction",
+            )[0],
+            "detached run",
           );
 
-          expect(detached?.conversation_id).toMatch(/^[a-f\d-]{36}$/i);
+          expect(detached.conversation_id).toMatch(/^[a-f\d-]{36}$/i);
           expect(detached.conversation_id).not.toBe(first.conversation_id);
 
           const { stdout } = await execute("agy", ["conversations", "list", "--limit", "0"], {

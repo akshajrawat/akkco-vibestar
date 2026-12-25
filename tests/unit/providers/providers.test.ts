@@ -2,26 +2,36 @@ import { it, expect } from "vitest";
 
 import { CodexProvider } from "../../../apps/core/execution/providers/codex/codex";
 import { AntigravityProvider } from "../../../apps/core/execution/providers/antigravity/antigravity";
+import { defined } from "../../helpers/defined";
 
 const codex = new CodexProvider();
 const agy = new AntigravityProvider();
 
 it("normalizes official Codex JSONL and conversation identity", () => {
   expect(
-    codex.normalize({
-      type: "item.started",
-      item: { type: "command_execution", command: "git status" },
-    })[0].kind,
+    defined(
+      codex.normalize({
+        type: "item.started",
+        item: { type: "command_execution", command: "git status" },
+      })[0],
+      "command_execution started event",
+    ).kind,
   ).toBe("command.started");
 
   expect(
-    codex.normalize({
-      type: "item.completed",
-      item: { type: "file_change" },
-    })[0].kind,
+    defined(
+      codex.normalize({
+        type: "item.completed",
+        item: { type: "file_change" },
+      })[0],
+      "file_change completed event",
+    ).kind,
   ).toBe("file.changed");
 
-  expect(codex.normalize({ type: "turn.failed", error: "quota" })[0].kind).toBe("run.failed");
+  expect(
+    defined(codex.normalize({ type: "turn.failed", error: "quota" })[0], "failed event").kind,
+  ).toBe("run.failed");
+
   expect(codex.conversationId({ thread_id: "thread" })).toBe("thread");
 
   expect(
@@ -40,13 +50,18 @@ it("normalizes observed Antigravity event envelopes and nested output", () => {
     }),
   ).toEqual([]);
 
-  expect(agy.normalize({ event: "init", init: { model: "chosen" } })[0].kind).toBe("run.started");
+  expect(
+    defined(agy.normalize({ event: "init", init: { model: "chosen" } })[0], "init event").kind,
+  ).toBe("run.started");
 
   expect(
-    agy.normalize({
-      event: "step_update",
-      step_update: { step_type: "agent_response", text_delta: "plan" },
-    })[0].kind,
+    defined(
+      agy.normalize({
+        event: "step_update",
+        step_update: { step_type: "agent_response", text_delta: "plan" },
+      })[0],
+      "agent_response event",
+    ).kind,
   ).toBe("message");
 
   const final = {
@@ -59,7 +74,7 @@ it("normalizes observed Antigravity event envelopes and nested output", () => {
   };
 
   expect(agy.result(final)).toEqual({ summary: "plan" });
-  expect(agy.normalize(final)[0].kind).toBe("run.completed");
+  expect(defined(agy.normalize(final)[0], "final event").kind).toBe("run.completed");
 
   expect(
     agy.normalize({
@@ -87,10 +102,13 @@ it("normalizes observed Antigravity event envelopes and nested output", () => {
   expect(agy.conversationId(final)).toBe("session");
 
   expect(
-    agy.normalize({
-      event: "result",
-      result: { status: "ERROR", error: "quota" },
-    })[0].kind,
+    defined(
+      agy.normalize({
+        event: "result",
+        result: { status: "ERROR", error: "quota" },
+      })[0],
+      "error result event",
+    ).kind,
   ).toBe("run.failed");
 });
 
@@ -120,15 +138,25 @@ it("does not disable real Antigravity plan mode or bypass permissions", () => {
   expect(args).toContain("read-only");
   expect(args).not.toContain("--dangerously-bypass-approvals-and-sandbox");
 
-  expect(codex.invocation({ ...request, stage: 1, access: "workspace-write" }).args).toContain(
-    "workspace-write",
-  );
+  // One-shot exec never consults the broker, so it writes only in foreground full mode.
+  const fullWrite = {
+    ...request,
+    stage: 1,
+    access: "workspace-write",
+    permissionMode: "full",
+  } as const;
 
+  expect(codex.invocation(fullWrite).args).toContain("workspace-write");
+  expect(codex.invocation(fullWrite).args).toContain("sandbox_workspace_write.network_access=true");
+
+  for (const permissionMode of ["supervised", "edits", "auto"] as const) {
+    const args = codex.invocation({ ...fullWrite, permissionMode }).args;
+    expect(args).toContain("read-only");
+    expect(args).not.toContain("workspace-write");
+  }
+
+  expect(codex.invocation({ ...fullWrite, background: true }).args).toContain("read-only");
   expect(codex.invocation({ ...request, stage: 3 }).args).toContain("read-only");
-
-  expect(codex.invocation({ ...request, stage: 1, access: "workspace-write" }).args).toContain(
-    "sandbox_workspace_write.network_access=true",
-  );
 
   expect(codex.invocation({ ...request, stage: 2 }).args).toContain(
     "sandbox_workspace_write.network_access=false",
@@ -161,22 +189,29 @@ it("sends complete Antigravity prompts as one stdin message and references the m
   const input = "input" in invocation ? (invocation.input ?? "") : "";
   const lines = input.trimEnd().split("\n");
   expect(lines).toHaveLength(1);
-  expect(JSON.parse(lines[0])).toEqual({ event: "user", message: { content: prompt } });
+
+  expect(JSON.parse(defined(lines[0], "first stdin line"))).toEqual({
+    event: "user",
+    message: { content: prompt },
+  });
 });
 
 it("retains exact tool arguments and distinguishes provider aggregates from separately emitted command streams", () => {
-  const command = codex.normalize({
-    type: "item.completed",
-    item: {
-      id: "command",
-      type: "command_execution",
-      command: "npm test",
-      arguments: { cwd: "src" },
-      aggregated_output: "provider aggregate",
-      stderr: "explicit stderr",
-      exit_code: 0,
-    },
-  })[0];
+  const command = defined(
+    codex.normalize({
+      type: "item.completed",
+      item: {
+        id: "command",
+        type: "command_execution",
+        command: "npm test",
+        arguments: { cwd: "src" },
+        aggregated_output: "provider aggregate",
+        stderr: "explicit stderr",
+        exit_code: 0,
+      },
+    })[0],
+    "command event",
+  );
 
   expect(command.data).toMatchObject({
     arguments: { cwd: "src" },

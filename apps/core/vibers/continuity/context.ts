@@ -26,11 +26,11 @@ const readHistory = (items: HistoryItem[], params: ContextInput) => {
   const { item_id, offset, limit, surrounding } = params;
   if (item_id) {
     const index = items.findIndex(({ id }) => id === item_id);
-    if (index < 0) {
+    const item = index >= 0 ? items[index] : undefined;
+    if (!item) {
       return { error: "History item is unavailable in this conversation." };
     }
 
-    const item = items[index];
     return {
       ...item,
       ...chunk(item.content, offset, 4_000),

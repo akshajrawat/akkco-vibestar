@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
 import { AdeError, type CoreEvent } from "../../../apps/core/domain";
-import { sharedCommandUrl, sharedServicesMount } from "../../../apps/core/computers/contracts";
+import { sharedCommandUrl } from "../../../apps/core/computers/contracts";
 import { ClaudeProvider } from "../../../apps/core/execution/providers/claude/claude";
 import { claudeEvents } from "../../../apps/core/execution/providers/claude/claude-worker";
 import type { AgentRunRequest } from "../../../apps/core/execution/providers/contracts";
@@ -19,6 +19,8 @@ import {
 } from "../../../apps/core/vibers/contracts";
 import type { Engine } from "../../../apps/core/execution/engine";
 import { createFixtureEngine, detectFixtureProvider } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
+import { nativeToolHeaders } from "../../helpers/native-tools";
 import { testProfileIds } from "../../helpers/viber-fixtures";
 
 it("uses Vibestar handoff and resumes the same Claude session after switching and stopping", async () => {
@@ -123,11 +125,9 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
         }
 
         const writeScript =
-          "test ! -e /tmp/vibestar-claude && test ! -S /mnt/vibestar-tool/tool.sock" +
           (request.sharedComputer
-            ? ` && curl -fsS --noproxy '*' --unix-socket ${sharedServicesMount} --data-binary 'scrot desktop.png' ${sharedCommandUrl}`
-            : "") +
-          " && cat || exit\nprintf 'edited once\\n' >> claude-stop.txt\nexit 7";
+            ? `curl -fsS --noproxy '*' --unix-socket ${request.sharedComputerPaths?.socket} --data-binary 'scrot desktop.png' ${sharedCommandUrl} && `
+            : "") + "cat || exit\nprintf 'edited once\\n' >> claude-stop.txt\nexit 7";
 
         const rejectResume =
           provider === "claude" && rejectClaudeResume && !!request.conversation?.threadId;
@@ -156,7 +156,7 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
           }
           if (${edit}) {
             const request = require("node:http").request(
-              { socketPath: "/mnt/vibestar-tool/tool.sock", method: "POST", path: "/" },
+              { socketPath: ${JSON.stringify(request.nativeToolSocket)}, method: "POST", path: "/", headers: ${nativeToolHeaders(request.nativeTools)} },
               response => {
                 let text = "";
                 response.on("data", chunk => text += chunk);
@@ -230,6 +230,8 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     }));
 
   let engine: Engine = await openEngine();
+  // The scripted turns run shell edits; approval prompts are covered by the permission tests.
+  engine.db.saveSettings({ ...engine.db.settings(), default_permission_mode: "full" });
   let rpc = new Rpc(engine);
   const desktopCommands: string[] = [];
 
@@ -313,13 +315,17 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     expect(storedDeltas.map(({ data }) => JSON.parse(data).text_delta)).toEqual(liveDeltas);
     expect(JSON.stringify(storedDeltas)).not.toMatch(/k-synthetic|credential123/);
     expect(requests.at(-1)?.prompt).toContain("Initial Codex handoff");
-    const native = (await detail()).session.threads.claude.thread_id;
+    const native = defined((await detail()).session.threads.claude, "claude thread").thread_id;
 
     await completed(await send("Codex work before the unsuccessful switch", codex));
-    const cursor = (await detail()).session.threads.claude.history_rowid;
+    const cursor = defined((await detail()).session.threads.claude, "claude thread").history_rowid;
     await status(await send("fail this turn", claude)).toBe("failed");
     await expect.poll(() => engine.isActive(`viber:${session.id}`)).toBe(false);
-    expect((await detail()).session.threads.claude.history_rowid).toBe(cursor);
+
+    expect(defined((await detail()).session.threads.claude, "claude thread").history_rowid).toBe(
+      cursor,
+    );
+
     await completed(await send("Retry the Claude handoff", claude));
     expect(requests.at(-1)?.prompt).toContain("Codex work before the unsuccessful switch");
     expect(requests.at(-1)?.conversation?.threadId).toBe(native);
@@ -352,7 +358,10 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     expect(requests.at(-1)?.conversation?.threadId).toBe(native);
     expect(requests.at(-1)?.prompt).toContain("New Codex context");
     expect(requests.at(-1)?.prompt).not.toContain("Claude takes over");
-    expect((await detail()).session.threads.claude.thread_id).toBe(native);
+
+    expect(defined((await detail()).session.threads.claude, "claude thread").thread_id).toBe(
+      native,
+    );
 
     const inspect = () => rpc.call("viber.session.inspect", { ...scope, path: "claude-stop.txt" });
     const files = join(root, "shared-computer", "files");
@@ -417,7 +426,10 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     expect(requests.at(-1)?.prompt).not.toContain("apply edit and stop");
     expect(await inspect()).toMatchObject({ text: "edited once\n" });
     expect(requests.at(-1)?.conversation?.threadId).toBe(native);
-    expect((await detail()).session.threads.claude.thread_id).toBe(native);
+
+    expect(defined((await detail()).session.threads.claude, "claude thread").thread_id).toBe(
+      native,
+    );
 
     await status(await send("fail this turn")).toBe("failed");
 
@@ -447,8 +459,8 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     await completed(await send("Use the recovered context"));
     expect(requests.at(-1)?.conversation?.threadId).toBeUndefined();
     expect(requests.at(-1)?.prompt).toContain("Simulate a lost Claude transcript");
-    expect((await detail()).session.threads.claude.thread_id).not.toBe(native);
-    const replacement = (await detail()).session.threads.claude.thread_id;
+    const replacement = defined((await detail()).session.threads.claude, "claude thread").thread_id;
+    expect(replacement).not.toBe(native);
 
     const failedSave = await send("Fail after a lost Claude transcript");
     await status(failedSave).toBe("failed");
@@ -466,7 +478,10 @@ it("uses Vibestar handoff and resumes the same Claude session after switching an
     expect(afterFailedSave.messages.some(({ id }) => id === failedSave)).toBe(true);
     const afterFresh = await detail();
     expect(afterFresh.claude_session_lost).toBeUndefined();
-    expect(afterFresh.session.threads.claude.thread_id).not.toBe(replacement);
+
+    expect(defined(afterFresh.session.threads.claude, "fresh claude thread").thread_id).not.toBe(
+      replacement,
+    );
 
     const held = await send("acknowledge after stop");
 

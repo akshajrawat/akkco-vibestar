@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { AdeError, type NormalizedEvent } from "../../../domain";
 import { claudeProbeInvocation } from "../../runtime/sandbox";
 import { checked, execute } from "../../runtime/process";
+import type { PermissionMode } from "../../permissions/contracts";
 import {
   contextReading,
   contextReset,
@@ -27,16 +28,18 @@ const supportedClaudeVersion = (version: string) => {
     return false;
   }
 
-  const [major, minor, patch] = match.slice(1).map(Number);
-  const [minimumMajor, minimumMinor, minimumPatch] = minimumClaudeVersion.split(".").map(Number);
+  const [major = 0, minor = 0, patch = 0] = match.slice(1).map(Number);
+
+  const [minimumMajor = 0, minimumMinor = 0, minimumPatch = 0] = minimumClaudeVersion
+    .split(".")
+    .map(Number);
+
   return (
     major > minimumMajor ||
     (major === minimumMajor &&
       (minor > minimumMinor || (minor === minimumMinor && patch >= minimumPatch)))
   );
 };
-
-export const claudeConfig = "/tmp/vibestar-claude";
 
 const claudeConfigRoot = (home: string) => join(home, ".config", "akkco-vibestar");
 
@@ -559,13 +562,6 @@ const probeNativeSubscriptionStatus = async (
     deadline: authDeadline,
   });
 
-  if (auth.code !== 0 && /^bwrap:/m.test(auth.stderr)) {
-    return {
-      loggedIn: false,
-      error: "The Claude Code sign-in check sandbox could not start.",
-    };
-  }
-
   let status: Record<string, unknown>;
   try {
     status = object(JSON.parse(auth.stdout));
@@ -620,8 +616,13 @@ export type ClaudeTurn = ClaudeTurnAuth & {
   effort: string;
   resume?: string;
   access: AgentRunRequest["access"];
+  permissionMode?: PermissionMode;
   background?: boolean;
   sharedComputer?: boolean;
+  sharedComputerFiles?: string;
+  vibestarRoot?: string;
+  nativeToolSocket?: string;
+  nativeToolTokenFile?: string;
   nativeTools?: AgentRunRequest["nativeTools"];
   nativeToolNames?: AgentRunRequest["nativeToolNames"];
   schema?: AgentRunRequest["schema"];
@@ -669,12 +670,7 @@ export class ClaudeProvider implements AgentProvider {
       });
 
       if (cli.code !== 0 || !cli.stdout.trim()) {
-        throw new AdeError(
-          "sandbox",
-          /^bwrap:/m.test(cli.stderr)
-            ? "The Claude Code discovery sandbox could not start. Check Bubblewrap and Linux user namespaces."
-            : "Claude Code could not report its version inside the discovery sandbox.",
-        );
+        throw new AdeError("provider_unavailable", "Claude Code could not report its version.");
       }
 
       detection.version = cli.stdout.trim();
@@ -708,7 +704,7 @@ export class ClaudeProvider implements AgentProvider {
             .filter(Boolean)
             .join(" · ") || "Claude Code subscription";
 
-        detection.efforts = detection.models[0].supportedEfforts ?? [];
+        detection.efforts = detection.models[0]?.supportedEfforts ?? [];
         detection.capabilities = ["official-cli", "native-conversations"];
         return detection;
       }
@@ -726,7 +722,7 @@ export class ClaudeProvider implements AgentProvider {
       detection.models = models;
       detection.connected = true;
       detection.accountLabel = "Claude Console API key";
-      detection.efforts = detection.models[0].supportedEfforts ?? [];
+      detection.efforts = detection.models[0]?.supportedEfforts ?? [];
       detection.capabilities = ["official-cli", "native-conversations"];
     } catch (error) {
       signal?.throwIfAborted();
@@ -736,7 +732,7 @@ export class ClaudeProvider implements AgentProvider {
           ? error.message
           : detection.installed
             ? "Claude Code authentication failed."
-            : "The Claude Code discovery sandbox could not start. Check Bubblewrap in the Vibestar Core environment.";
+            : "Claude Code could not be started in the Vibestar Core environment.";
     }
 
     return detection;
@@ -792,8 +788,13 @@ export class ClaudeProvider implements AgentProvider {
             effort: request.config.effort,
             resume: threadId,
             access: request.access,
+            permissionMode: request.permissionMode,
             background: request.background,
             sharedComputer: request.sharedComputer,
+            sharedComputerFiles: request.sharedComputerPaths?.files,
+            vibestarRoot: request.vibestarRoot,
+            nativeToolSocket: request.nativeToolSocket,
+            nativeToolTokenFile: request.nativeToolTokenFile,
             nativeTools: request.nativeTools,
             nativeToolNames: request.nativeToolNames,
             schema: request.conversation ? undefined : request.schema,

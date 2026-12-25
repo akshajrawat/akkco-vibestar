@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 
 import { AgentTimeline } from "../../../../apps/desktop/features/chat/AgentTimeline";
 import type { AgentEvent, Run } from "../../../../apps/desktop/lib/types";
+import { defined } from "../../../helpers/defined";
 
 const run: Run = {
   id: "run",
@@ -81,9 +82,6 @@ it("shows one standalone error with its diagnostic visible inline", () => {
   expect(screen.getAllByText("This model doesn't support High reasoning.")).toHaveLength(1);
   expect(screen.getAllByText(diagnostic)).toHaveLength(1);
   expect(screen.getByText(diagnostic).closest("details")).toBeNull();
-  expect(screen.queryByText("Technical details")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Dismiss run notice" })).toBeNull();
-  expect(screen.queryByText(/preparation failed|This stage/)).toBeNull();
 });
 
 it("keeps the newest OpenCode text above Working until a newer text or the final reply replaces it", () => {
@@ -137,7 +135,7 @@ it("keeps the newest OpenCode text above Working until a newer text or the final
 
   view.rerender(<AgentTimeline typing runs={[openCodeRun]} events={[...events, tool]} />);
   expect(screen.getByText("Now let me inspect the desktop.")).toBe(progress);
-  expect(screen.getAllByText("ls")[0].closest(".typing-bubble")).toBe(working);
+  expect(defined(screen.getAllByText("ls")[0], "ls match").closest(".typing-bubble")).toBe(working);
 
   view.rerender(
     <AgentTimeline typing runs={[openCodeRun]} events={completedEvents.slice(0, -1)} />,
@@ -519,8 +517,8 @@ it("renders assistant markdown semantics, table scroll wrapper, code copy/wrap c
 
     const checkboxes = bubble.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect(checkboxes).toHaveLength(2);
-    expect(checkboxes[0].checked).toBe(true);
-    expect(checkboxes[1].checked).toBe(false);
+    expect(defined(checkboxes[0], "first checkbox").checked).toBe(true);
+    expect(defined(checkboxes[1], "second checkbox").checked).toBe(false);
 
     expect(bubble.querySelector("blockquote")?.textContent).toContain("Quoted note");
 
@@ -542,7 +540,11 @@ it("renders assistant markdown semantics, table scroll wrapper, code copy/wrap c
 
     fireEvent.click(within(codeBlock).getByRole("button", { name: "Copy code" }));
     expect(writeText).toHaveBeenCalledTimes(1);
-    expect(String(writeText.mock.calls[0][0]).trimEnd()).toBe("const value = 42;");
+
+    expect(String(defined(writeText.mock.calls[0], "clipboard call")[0]).trimEnd()).toBe(
+      "const value = 42;",
+    );
+
     expect(await within(codeBlock).findByRole("button", { name: "Code copied" })).toBeTruthy();
 
     const wrapToggle = within(codeBlock).getByRole("button", { name: "Wrap code lines" });

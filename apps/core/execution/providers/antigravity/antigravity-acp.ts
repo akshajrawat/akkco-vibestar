@@ -8,11 +8,25 @@ import {
   type AgentRunRequest,
 } from "../contracts";
 
-import { acpNormalize, isResponse, sharedDirectories, successResult } from "../acp/protocol";
+import { withdrawablePermissions } from "../../permissions/tool";
+import {
+  acpCancelRequestMethod,
+  acpNormalize,
+  answerAcpPermission,
+  isResponse,
+  sharedDirectories,
+  successResult,
+} from "../acp/protocol";
 
 export const antigravitySharedDirectories = (
-  request: Pick<AgentRunRequest, "sharedComputer" | "access">,
+  request: Pick<AgentRunRequest, "sharedComputer" | "sharedComputerPaths" | "access">,
 ) => sharedDirectories(request).flatMap((directory) => ["--add-dir", directory]);
+
+/** Only modes that may write without asking auto-accept edits; the rest plan. */
+export const antigravityMode = (request: Pick<AgentRunRequest, "access" | "permissionMode">) =>
+  request.access === "read-only" || request.permissionMode === "supervised"
+    ? "plan"
+    : "accept-edits";
 
 type AcpPhase =
   | "initialize"
@@ -47,6 +61,7 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
   let phase: AcpPhase = "initialize";
   let threadId = request.conversation?.threadId;
   let cancelled = false;
+  const permissions = withdrawablePermissions();
   let supportsSessionResume = false;
 
   const tools = new Map<unknown, { name: unknown; kind: unknown }>();
@@ -151,35 +166,33 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
         return;
       }
 
+      if (response.method === acpCancelRequestMethod) {
+        permissions.withdraw(object(response.params).requestId);
+        return;
+      }
+
       if (
         response.id != null &&
         response.method === "session/request_permission" &&
         matchesActiveSession(response)
       ) {
+        const requestId = response.id;
         const params = object(response.params);
-        const call = object(params.toolCall);
-        const name = call.name ?? tools.get(call.toolCallId)?.name ?? call.title;
+        const signal = permissions.open(requestId);
 
-        const registered = request.nativeToolNames?.some(
-          (toolName) => name === `mcp_vibestar_${toolName}`,
-        );
-
-        const options = Array.isArray(params.options) ? params.options.map(object) : [];
-
-        const allowed = registered
-          ? options.find(({ kind }) => kind === "allow_once")?.optionId
-          : undefined;
-
-        send({
-          jsonrpc: "2.0",
-          id: response.id,
-          result: {
-            outcome:
-              typeof allowed === "string"
-                ? { outcome: "selected", optionId: allowed }
-                : { outcome: "cancelled" },
+        answerAcpPermission(
+          request,
+          params,
+          tools.get(object(params.toolCall).toolCallId),
+          (outcome) => {
+            if (permissions.settle(requestId) && phase !== "finished" && !cancelled) {
+              send({ jsonrpc: "2.0", id: requestId, result: { outcome } });
+            }
           },
-        });
+          signal,
+          (name) =>
+            request.nativeToolNames?.some((tool) => name === `mcp_vibestar_${tool}`) ?? false,
+        );
 
         return;
       }
@@ -267,11 +280,10 @@ export const antigravityAcpConversation = (request: AgentRunRequest) => {
       if (isSessionReply(response)) {
         threadId = sessionIdentity(response);
 
-        // Native turns use the scoped permission rules mounted by the execution sandbox.
+        // Matches print mode: read-only and supervised turns plan, so edits never skip the broker.
         phase = "setting_mode";
 
-        const modeId =
-          request.nativeTools || request.access === "workspace-write" ? "accept-edits" : "plan";
+        const modeId = antigravityMode(request);
 
         send({
           jsonrpc: "2.0",

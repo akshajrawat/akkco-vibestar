@@ -231,11 +231,18 @@ CREATE INDEX viber_usage ON ai_usage(viber_session_id, started_at);
 
 CREATE TRIGGER viber_message_snapshot_immutable BEFORE UPDATE OF id,session_id,role,content,configuration,created_at ON viber_messages BEGIN SELECT RAISE(ABORT,'Viber message snapshots are immutable'); END;
 
-CREATE TRIGGER viber_repository_immutable BEFORE UPDATE OF repository_id ON viber_sessions BEGIN SELECT RAISE(ABORT,'Viber repository ownership is immutable'); END;
+CREATE TRIGGER viber_repository_immutable BEFORE UPDATE OF repository_id ON viber_sessions
+WHEN OLD.repository_id IS NOT NULL OR NEW.repository_id IS NULL OR
+  json_extract(NEW.workspace,'$.repo_id') IS NOT NEW.repository_id
+BEGIN SELECT RAISE(ABORT,'Viber repository ownership is immutable'); END;
 
 CREATE TRIGGER viber_session_owner_immutable BEFORE UPDATE OF id,profile_id,configuration,created_at ON viber_sessions BEGIN SELECT RAISE(ABORT,'Viber session ownership is immutable'); END;
 
-CREATE TRIGGER viber_workspace_owner_immutable BEFORE UPDATE OF workspace ON viber_sessions WHEN json_extract(OLD.workspace,'$.id') IS NOT json_extract(NEW.workspace,'$.id') OR json_extract(OLD.workspace,'$.repo_id') IS NOT json_extract(NEW.workspace,'$.repo_id') BEGIN SELECT RAISE(ABORT,'Viber workspace ownership is immutable'); END;
+CREATE TRIGGER viber_workspace_owner_immutable BEFORE UPDATE OF workspace ON viber_sessions
+WHEN json_extract(OLD.workspace,'$.id') IS NOT json_extract(NEW.workspace,'$.id') OR
+  json_extract(NEW.workspace,'$.repo_id') IS NOT NEW.repository_id OR
+  (OLD.repository_id IS NOT NULL AND json_extract(OLD.workspace,'$.repo_id') IS NOT json_extract(NEW.workspace,'$.repo_id'))
+BEGIN SELECT RAISE(ABORT,'Viber workspace ownership is immutable'); END;
 
 CREATE INDEX utility_events_run ON utility_events(run_id);
 
@@ -244,6 +251,14 @@ ${sharedComputerSchema}
 ${teamSchema}
 ${viberSchedulesSchema}
 ${delegationSchema}
+
+CREATE TABLE permission_allowlist(
+  command TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(command, cwd)
+);
+
 ${historySearchSchema(false)}
 ${historySearchSchema(true)}
 `;

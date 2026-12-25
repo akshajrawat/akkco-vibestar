@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setComposerValue } from "../../../helpers/composer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -7,6 +8,7 @@ import { ViberChat } from "../../../../apps/desktop/features/vibers/conversation
 import { TitleBarSlot } from "../../../../apps/desktop/components/ui/TitleBarSlot";
 import { getTaskView, updateTaskView } from "../../../../apps/desktop/features/chat/drafts";
 import { mockDialog } from "../../../helpers/dialog";
+import { defined } from "../../../helpers/defined";
 import { viberProfile } from "../../../helpers/viber-fixtures";
 
 vi.mock("../../../../apps/desktop/features/vibers/conversation/ViberSessionChat", () => ({
@@ -129,13 +131,13 @@ it("opens a Viber without execution and uses standalone sessions on explicit sen
 
   expect(rpc).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("button", { name: "Edit Viber" })).toBeNull();
-  expect(screen.queryByRole("combobox", { name: "Attach repository" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Model fixture-model" }));
 
-  fireEvent.change(screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }), {
-    target: { value: "Explain this idea" },
-  });
+  setComposerValue(
+    screen.getByRole("textbox", { name: `Message ${viberProfile.name}` }),
+    "Explain this idea",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Try again");
@@ -154,7 +156,7 @@ it("opens a Viber without execution and uses standalone sessions on explicit sen
   expect(sends).toHaveLength(2);
   expect(sends[0]).toEqual(sends[1]);
 
-  expect(sends[0][1]).toMatchObject({
+  expect(defined(sends[0], "first send call")[1]).toMatchObject({
     session_id: session.id,
     profile_id: viberProfile.id,
     content: "Explain this idea",
@@ -232,7 +234,7 @@ it("keeps a saved request ID for an unlinked draft and retains text attachments"
   });
 });
 
-it("omits the Computer toggle from the composer and applies Viber Workspace sharing permissions", async () => {
+it("applies Viber Workspace sharing permissions to sends", async () => {
   const sessionId = crypto.randomUUID();
 
   rpc.mockImplementation(async (method: string) =>
@@ -254,9 +256,8 @@ it("omits the Computer toggle from the composer and applies Viber Workspace shar
     />,
   );
 
-  expect(screen.queryByRole("button", { name: /Computer/i })).toBeNull();
   const input = await screen.findByRole("textbox", { name: `Message ${viberProfile.name}` });
-  fireEvent.change(input, { target: { value: "Share via computer" } });
+  setComposerValue(input, "Share via computer");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   expect(screen.getByRole("dialog", { name: "Shared workspace permission" })).toBeTruthy();
 
@@ -289,9 +290,10 @@ it("omits the Computer toggle from the composer and applies Viber Workspace shar
     />,
   );
 
-  fireEvent.change(await screen.findByRole("textbox", { name: `Message ${autoProfile.name}` }), {
-    target: { value: "Auto share" },
-  });
+  setComposerValue(
+    await screen.findByRole("textbox", { name: `Message ${autoProfile.name}` }),
+    "Auto share",
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   expect(screen.queryByRole("dialog", { name: "Shared workspace permission" })).toBeNull();
@@ -327,7 +329,7 @@ it("shows an empty context ring and explains a disabled provider only after a se
   expect(screen.queryByText(/Codex is disabled/)).toBeNull();
   expect(screen.queryByText("The response couldn't finish.")).toBeNull();
 
-  fireEvent.change(draft, { target: { value: "Hello" } });
+  setComposerValue(draft, "Hello");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
   expect((await screen.findByRole("status")).textContent).toMatch(/Codex is disabled/);
@@ -390,7 +392,7 @@ it("selects a connected repository on the first turn while leaving the default m
   fireEvent.click(screen.getByRole("option", { name: "acme/web-app" }));
   expect(workspace.textContent).toBe("acme/web-app");
 
-  fireEvent.change(message, { target: { value: "Inspect repo" } });
+  setComposerValue(message, "Inspect repo");
 
   view.rerender(
     <ViberChat
@@ -441,7 +443,7 @@ it("selects a connected repository on the first turn while leaving the default m
     "Private workspace",
   );
 
-  fireEvent.change(defaultMessage, { target: { value: "Managed turn" } });
+  setComposerValue(defaultMessage, "Managed turn");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Existing conversation view");
 
@@ -484,7 +486,7 @@ it("restores the selected workspace with a retained new-chat draft after the Vib
   const message = await screen.findByRole("textbox", { name: `Message ${profile.name}` });
   fireEvent.click(screen.getByRole("combobox", { name: "Chat workspace" }));
   fireEvent.click(screen.getByRole("option", { name: "acme/api" }));
-  fireEvent.change(message, { target: { value: "Draft for the API repo" } });
+  setComposerValue(message, "Draft for the API repo");
 
   view.rerender(
     <ViberChat key={other.id} profile={other} repositories={[repository]} revision={0} />,
@@ -562,7 +564,7 @@ it("keeps a repository chosen for the next message while the first message was s
   const message = await screen.findByRole("textbox", { name: `Message ${profile.name}` });
   fireEvent.click(screen.getByRole("combobox", { name: "Chat workspace" }));
   fireEvent.click(screen.getByRole("option", { name: "acme/api" }));
-  fireEvent.change(message, { target: { value: "First message" } });
+  setComposerValue(message, "First message");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(finishSend).toBeTypeOf("function"));
 
@@ -571,4 +573,51 @@ it("keeps a repository chosen for the next message while the first message was s
   await act(async () => finishSend());
 
   expect(getTaskView(draftId).draftRepositoryId).toBe(web.id);
+});
+
+it("includes chosen permission_mode in viber.session.create and viber.session.send selection", async () => {
+  const session = {
+    id: crypto.randomUUID(),
+    profile_id: viberProfile.id,
+    title: "Permission test",
+    selection: { ...viberProfile.execution, permission_mode: "supervised" },
+  };
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.session.list") {
+      return [];
+    }
+
+    if (method === "viber.session.create") {
+      return session;
+    }
+
+    return {};
+  });
+
+  Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
+  render(<ViberChat profile={viberProfile} revision={0} />);
+
+  const field = await screen.findByRole("textbox", { name: `Message ${viberProfile.name}` });
+  fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /Supervised/ }));
+
+  setComposerValue(field, "Check permissions");
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith(
+      "viber.session.create",
+      expect.objectContaining({
+        selection: expect.objectContaining({ permission_mode: "supervised" }),
+      }),
+    ),
+  );
+
+  expect(rpc).toHaveBeenCalledWith(
+    "viber.session.send",
+    expect.objectContaining({
+      selection: expect.objectContaining({ permission_mode: "supervised" }),
+    }),
+  );
 });

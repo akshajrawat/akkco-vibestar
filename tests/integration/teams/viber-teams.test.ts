@@ -19,6 +19,8 @@ import { Rpc } from "../../../apps/core/rpc";
 import type { TeamDiagnostics } from "../../../apps/core/teams/contracts";
 import { testProfileIds } from "../../helpers/viber-fixtures";
 import { createFixtureEngine } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
+import { nativeToolHeaders } from "../../helpers/native-tools";
 import { TeamTestProvider } from "../../helpers/team-provider";
 import {
   mention,
@@ -42,7 +44,10 @@ const planner = testProfileIds.planner;
 const selection = { provider: "codex" as const, model: "next-model", effort: "high" as const };
 
 const seedTeamTranscript = async (teamId: string, profileId: string) => {
-  const participant = engine.teams.store.participants(teamId, profileId)[0];
+  const participant = defined(
+    engine.teams.store.participants(teamId, profileId)[0],
+    "team participant",
+  );
 
   const directory = join(
     engine.root,
@@ -193,7 +198,7 @@ it("stores ordinary team messages without dispatching any teammate", async () =>
   expect(responses(detail)).toEqual([]);
   expect(provider.requests).toEqual([]);
 
-  const user = userMessages(detail)[0];
+  const user = defined(userMessages(detail)[0], "user message");
 
   expect(user).toMatchObject({
     id: requestId,
@@ -220,7 +225,7 @@ it("stores whole-message redaction and drops mention offsets when redaction chan
     mentions: [mention(content, "Implementer", implementer)],
   });
 
-  const user = userMessages(detail)[0];
+  const user = defined(userMessages(detail)[0], "user message");
 
   expect(user.content).toBe("@Implementer [REDACTED]");
   expect(user.mentions).toEqual([]);
@@ -241,7 +246,7 @@ it("dispatches one run per distinct structured mention, replies per agent and de
   ];
 
   const pending = await sendTeamMessage(rpc, team.id, { content, mentions });
-  const user = userMessages(pending)[0];
+  const user = defined(userMessages(pending)[0], "user message");
   expect(user.mentions).toEqual(mentions);
 
   const settled = await waitForResponses(rpc, team.id, 2);
@@ -396,17 +401,17 @@ it("returns running message activity and streamed events before completion", asy
     responses(detail).some((message) => message.status === "running" && message.activity !== null),
   );
 
-  expect(responses(running)[0].activity).toMatch(/typing|working/);
+  const assistant = defined(responses(running)[0], "running assistant message");
+  expect(assistant.activity).toMatch(/typing|working/);
 
   const diagnostics = (await rpc.call("viber.team.diagnostics", {
     team_id: team.id,
-    message_id: responses(running)[0].id,
+    message_id: assistant.id,
   })) as TeamDiagnostics;
 
   expect(diagnostics.run?.status).toBe("running");
   expect(diagnostics.events.length).toBeGreaterThan(0);
 
-  const assistant = responses(running)[0];
   await rpc.call("viber.team.cancel", { team_id: team.id, message_id: assistant.id });
 
   const cancelled = await waitForTeam(
@@ -437,8 +442,8 @@ it("accepts a new Team prompt after Stop without undoing partial workspace chang
     responses(detail).some((message) => message.activity !== null),
   );
 
-  const interrupted = responses(running)[0];
-  const partial = join(provider.requests[0].cwd, "partial.txt");
+  const interrupted = defined(responses(running)[0], "interrupted response");
+  const partial = join(defined(provider.requests[0], "first provider request").cwd, "partial.txt");
   await writeFile(partial, "Unfinished change");
   await rpc.call("viber.team.cancel", { team_id: team.id, message_id: interrupted.id });
 
@@ -506,10 +511,11 @@ it("retries with full team context after a provider rejects a team turn", async 
   const failed = await waitForTeam(
     rpc,
     team.id,
-    (detail) => responses(detail).length === 1 && responses(detail)[0].status === "failed",
+    (detail) => responses(detail).length === 1 && responses(detail)[0]?.status === "failed",
   );
 
-  expect(responses(failed)[0].error).toMatch(/rejected/i);
+  const failedReply = defined(responses(failed)[0], "failed reply");
+  expect(failedReply.error).toMatch(/rejected/i);
   expect(provider.requests.at(-1)?.conversation?.threadId).toBeUndefined();
 
   provider.mode = "success";
@@ -518,7 +524,7 @@ it("retries with full team context after a provider rejects a team turn", async 
   await sendTeamMessage(rpc, team.id, {
     content: recoveryContent,
     mentions: [mention(recoveryContent, "Implementer", implementer)],
-    reply_to_id: responses(failed)[0].id,
+    reply_to_id: failedReply.id,
   });
 
   await waitForResponses(rpc, team.id, 2);
@@ -545,10 +551,10 @@ it("names the provider and model that hit a usage limit and lets the next turn s
   const failed = await waitForTeam(
     rpc,
     team.id,
-    (detail) => responses(detail).length === 1 && responses(detail)[0].status === "failed",
+    (detail) => responses(detail).length === 1 && responses(detail)[0]?.status === "failed",
   );
 
-  const error = responses(failed)[0].error ?? "";
+  const error = defined(responses(failed)[0], "failed reply").error ?? "";
 
   expect(error.split("\n")[0]).toBe(
     "AdeError: " +
@@ -724,6 +730,7 @@ it("lets team members resume a repository lookup after sign-in", async () => {
         const call = (name, args) => new Promise((resolve, reject) => {
           const request = http.request({
             socketPath: ${JSON.stringify(request.nativeTools?.args[1])}, method: "POST",
+            headers: ${nativeToolHeaders(request.nativeTools)},
           }, (response) => {
             let body = "";
             response.on("data", (chunk) => { body += chunk; });
@@ -770,7 +777,7 @@ it("lets team members resume a repository lookup after sign-in", async () => {
   });
 
   const waiting = await waitForTeam(rpc, team.id, (detail) => Boolean(detail.user_actions?.length));
-  const [signIn] = waiting.user_actions!;
+  const signIn = defined(waiting.user_actions?.[0], "sign-in user action");
   const signInReply = responses(waiting).at(-1)!;
   expect(signIn.hostname).toBe("github.com");
   expect(signInReply.status).toBe("running");
@@ -958,6 +965,7 @@ it("starts both mentioned Team Vibers concurrently when Shared Computer is ready
         const call = (name, args) => new Promise((resolve, reject) => {
           const request = http.request({
             socketPath: ${JSON.stringify(request.nativeTools?.args[1])}, method: "POST",
+            headers: ${nativeToolHeaders(request.nativeTools)},
           }, (response) => {
             let body = "";
             response.on("data", (chunk) => { body += chunk; });
@@ -1007,7 +1015,7 @@ it("starts both mentioned Team Vibers concurrently when Shared Computer is ready
   expect(responses(firstWait).map((message) => message.status)).toEqual(["running", "running"]);
   expect(firstWait.user_actions).toHaveLength(1);
 
-  const firstAction = firstWait.user_actions![0];
+  const firstAction = defined(firstWait.user_actions?.[0], "first user action");
 
   await rpc.call("viber.team.userAction.takeControl", {
     team_id: team.id,
@@ -1021,10 +1029,10 @@ it("starts both mentioned Team Vibers concurrently when Shared Computer is ready
   });
 
   const secondWait = await waitForTeam(rpc, team.id, (detail) =>
-    Boolean(detail.user_actions?.length && detail.user_actions[0].id !== firstAction.id),
+    Boolean(detail.user_actions?.length && detail.user_actions[0]?.id !== firstAction.id),
   );
 
-  const secondAction = secondWait.user_actions![0];
+  const secondAction = defined(secondWait.user_actions?.[0], "second user action");
 
   expect([firstAction.hostname, secondAction.hostname].sort()).toEqual([
     "github.com",
@@ -1127,7 +1135,7 @@ it.each(["permission revoked", "computer stopped", "computer still ready"] as co
 
     await rpc.call("viber.team.cancel", {
       team_id: team.id,
-      message_id: responses(running)[0].id,
+      message_id: defined(responses(running)[0], "running response").id,
     });
 
     const done = await waitForResponses(rpc, team.id, 2);
@@ -1218,7 +1226,7 @@ it("changes membership only through save and preserves historical messages", asy
   });
 
   const settled = await waitForResponses(rpc, team.id, 1);
-  const reply = responses(settled)[0];
+  const reply = defined(responses(settled)[0], "team reply");
 
   const updated = await saveTeam(rpc, {
     id: team.id,
@@ -1280,7 +1288,7 @@ it("refuses membership removal, deletion and duplicate sends while a reply is ac
 
   await rpc.call("viber.team.cancel", {
     team_id: team.id,
-    message_id: responses(running)[0].id,
+    message_id: defined(responses(running)[0], "running response").id,
   });
 
   const saved = await saveTeam(rpc, {
@@ -1306,13 +1314,16 @@ it("publishes a completed provider reply during recovery exactly once", async ()
   });
 
   const first = await waitForResponses(rpc, team.id, 1);
-  const reply = responses(first)[0];
-  const user = userMessages(first)[0];
+  const reply = defined(responses(first)[0], "team reply");
+  const user = defined(userMessages(first)[0], "team user message");
 
-  const userOrder = engine.db.all<{ published_order: number }>(
-    "SELECT published_order FROM viber_team_messages WHERE id=?",
-    user.id,
-  )[0].published_order;
+  const userOrder = defined(
+    engine.db.all<{ published_order: number }>(
+      "SELECT published_order FROM viber_team_messages WHERE id=?",
+      user.id,
+    )[0],
+    "published order",
+  ).published_order;
 
   engine.db.run(
     `UPDATE viber_team_messages SET status='running',content='',published_order=NULL
@@ -1378,7 +1389,7 @@ it("records the assignments of a recovered Chief of Staff reply without starting
 
   provider.replies.push("Nothing to assign.");
   await sendTeamMessage(rpc, team.id, { content: "Ship the release" });
-  const reply = responses(await waitForResponses(rpc, team.id, 1))[0];
+  const reply = defined(responses(await waitForResponses(rpc, team.id, 1))[0], "chief reply");
 
   engine.db.run(
     "UPDATE viber_team_messages SET status='running',content='',published_order=NULL WHERE id=?",
@@ -1410,7 +1421,8 @@ it("records the assignments of a recovered Chief of Staff reply without starting
   };
 
   const recovered = await restart();
-  const [chief, ...assigned] = responses(recovered);
+  const [chiefSlice, ...assigned] = responses(recovered);
+  const chief = defined(chiefSlice, "recovered chief reply");
 
   expect(chief).toMatchObject({ id: reply.id, status: "completed" });
   expect(chief.mentions.map(({ profile_id }) => profile_id)).toEqual([reviewer, reviewer]);
@@ -1523,7 +1535,7 @@ it("starts a member's next turn after a failed write turn without asking for con
   await waitForTeam(
     rpc,
     team.id,
-    (detail) => responses(detail).length === 1 && responses(detail)[0].status === "failed",
+    (detail) => responses(detail).length === 1 && responses(detail)[0]?.status === "failed",
   );
 
   provider.mode = "success";
@@ -1578,7 +1590,8 @@ it("wakes the Chief of Staff for an unaddressed message and dispatches its assig
   expect(responses(sent).map(({ profile_id }) => profile_id)).toEqual([planner]);
 
   const settled = await waitForResponses(rpc, team.id, 2);
-  const [chief, assigned] = responses(settled);
+  const [chiefSlice, assigned] = responses(settled);
+  const chief = defined(chiefSlice, "chief reply");
   expect(chief.mentions).toEqual([{ profile_id: reviewer, start: 7, end: 16 }]);
 
   expect(assigned).toMatchObject({
@@ -1589,11 +1602,13 @@ it("wakes the Chief of Staff for an unaddressed message and dispatches its assig
   });
 
   expect(provider.requests).toHaveLength(2);
-  expect(provider.requests[0].prompt).toContain("ROSTER_SENTINEL reviews");
-  expect(provider.requests[0].prompt).not.toContain("Do not dispatch other Vibers");
-  expect(provider.requests[1].prompt).toContain("Chief of Staff:\nOn it.\n@Reviewer check");
-  expect(provider.requests[1].prompt).toContain("Ship the release");
-  expect(provider.requests[1].prompt).toContain("Do not dispatch other Vibers");
+  const firstRequest = defined(provider.requests[0], "first provider request");
+  const secondRequest = defined(provider.requests[1], "second provider request");
+  expect(firstRequest.prompt).toContain("ROSTER_SENTINEL reviews");
+  expect(firstRequest.prompt).not.toContain("Do not dispatch other Vibers");
+  expect(secondRequest.prompt).toContain("Chief of Staff:\nOn it.\n@Reviewer check");
+  expect(secondRequest.prompt).toContain("Ship the release");
+  expect(secondRequest.prompt).toContain("Do not dispatch other Vibers");
 });
 
 it("leaves the Chief of Staff asleep when another member is mentioned and drops a retired chief", async () => {
@@ -1621,4 +1636,72 @@ it("leaves the Chief of Staff asleep when another member is mentioned and drops 
 
   const detail = await sendTeamMessage(rpc, team.id, { content: "Anyone there?" });
   expect(responses(detail)).toHaveLength(1);
+});
+
+it("rejects permission_mode changes in viber.team.model while that member is replying", async () => {
+  const team = await saveTeam(rpc, { participant_ids: [implementer, reviewer] });
+
+  await rpc.call("viber.team.model", {
+    team_id: team.id,
+    profile_id: implementer,
+    selection: { ...selection, permission_mode: "edits" },
+  });
+
+  provider.mode = "wait";
+  const content = "@Implementer hold on";
+
+  await sendTeamMessage(rpc, team.id, {
+    content,
+    mentions: [mention(content, "Implementer", implementer)],
+  });
+
+  await expect
+    .poll(async () => {
+      const detail = await teamDetail(rpc, team.id);
+      return responses(detail).find((message) => message.profile_id === implementer)?.status;
+    })
+    .toBe("running");
+
+  await expect(
+    rpc.call("viber.team.model", {
+      team_id: team.id,
+      profile_id: implementer,
+      selection: { ...selection, permission_mode: "full" },
+    }),
+  ).rejects.toMatchObject({ kind: "busy" });
+
+  // Changing another idle member's mode, or keeping the running member's mode unchanged, is allowed.
+  await expect(
+    rpc.call("viber.team.model", {
+      team_id: team.id,
+      profile_id: reviewer,
+      selection: { ...selection, permission_mode: "full" },
+    }),
+  ).resolves.toBeDefined();
+
+  await expect(
+    rpc.call("viber.team.model", {
+      team_id: team.id,
+      profile_id: implementer,
+      selection: { ...selection, effort: "low", permission_mode: "edits" },
+    }),
+  ).resolves.toBeDefined();
+
+  const detail = await teamDetail(rpc, team.id);
+
+  const running = defined(
+    responses(detail).find((message) => message.profile_id === implementer),
+    "running message",
+  );
+
+  await rpc.call("viber.team.cancel", { team_id: team.id, message_id: running.id });
+  await waitForResponses(rpc, team.id, 1);
+
+  await expect(
+    rpc.call("viber.team.model", {
+      team_id: team.id,
+      profile_id: implementer,
+      selection: { ...selection, permission_mode: "full" },
+    }),
+  ).resolves.toBeDefined();
 });

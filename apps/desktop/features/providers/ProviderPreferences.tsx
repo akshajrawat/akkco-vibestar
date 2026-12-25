@@ -202,7 +202,7 @@ export const ProviderPreferences = ({
                 type="button"
                 className="provider-choice-select"
                 aria-label={name}
-                aria-pressed={id === active.provider}
+                aria-pressed={id === active?.provider}
                 onClick={() => select(id)}
               >
                 <ProviderIcon provider={id} size={19} />
@@ -233,27 +233,29 @@ export const ProviderPreferences = ({
           );
         })}
       </aside>
-      <ModelPreferences
-        key={active.provider}
-        provider={active}
-        disabled={disabledModels}
-        connect={
-          (active.installed || active.provider === "claude") &&
-          !disabledProviders.includes(active.provider) &&
-          !connecting
-            ? () => connect(active.provider)
-            : undefined
-        }
-        change={
-          canEdit
-            ? (disabled_models) =>
-                change({
-                  disabled_models,
-                  disabled_providers: disabledProviders,
-                })
-            : undefined
-        }
-      />
+      {active && (
+        <ModelPreferences
+          key={active.provider}
+          provider={active}
+          disabled={disabledModels}
+          connect={
+            (active.installed || active.provider === "claude") &&
+            !disabledProviders.includes(active.provider) &&
+            !connecting
+              ? () => connect(active.provider)
+              : undefined
+          }
+          change={
+            canEdit
+              ? (disabled_models) =>
+                  change({
+                    disabled_models,
+                    disabled_providers: disabledProviders,
+                  })
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 };

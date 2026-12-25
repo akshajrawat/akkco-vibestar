@@ -166,7 +166,7 @@
 }
 
 .repository-toolbar .library-search {
-  @apply flex items-center gap-3 flex-[1_1_220px] min-w-0 max-w-none m-0 px-4 py-2.5 min-h-11 text-ink-muted bg-transparent [border:0] rounded-control [transition:background_var(--motion-fast)];
+  @apply flex items-center gap-3 flex-[1_1_220px] min-w-0 max-w-none m-0 px-4 py-2.5 min-h-11 text-ink-muted bg-surface-input [border:0] rounded-control;
 }
 
 .repository-toolbar .library-search:hover {
@@ -181,13 +181,16 @@
   @apply shrink-0;
 }
 
-.repository-library .repository-section-title {
-  @apply m-[28px_0_18px_20px];
+.repository-library .repository-section {
+  @apply mt-5 border-t border-border-default;
 }
 
-.repository-library #active-repositories-title,
-.repository-library #github-repositories-title {
-  @apply text-[20px] font-semibold normal-case tracking-[normal];
+.repository-library .repository-section-title {
+  @apply my-4 flex items-center gap-2.5 text-[20px] font-semibold text-ink-secondary;
+}
+
+.repository-library .repository-section-title small {
+  @apply text-xs;
 }
 
 .repository-list-card {
@@ -247,7 +250,6 @@
   @apply cursor-not-allowed;
 }
 
-.repository-section-header .repository-section-title,
 .settings-section-header h2 {
   @apply m-0;
 }

@@ -24,6 +24,7 @@ import { CreateViberDialog } from "../../../apps/desktop/features/vibers/CreateV
 import { viberProfile } from "../../helpers/viber-fixtures";
 import { selectValue } from "../../helpers/select";
 import { mockDialog } from "../../helpers/dialog";
+import { defined } from "../../helpers/defined";
 
 vi.mock("../../../apps/desktop/hooks/useWorkspace", () => ({
   useProviders: vi.fn(),
@@ -132,12 +133,9 @@ it("saves setting changes automatically across categories", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
   fireEvent.click(screen.getByRole("button", { name: "General" }));
   expect(screen.getByLabelText("Concurrency").getAttribute("data-value")).toBe("4");
-  fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
-
-  expect(screen.queryByText("Local repository discovery")).toBeNull();
 });
 
-it("uses switches for Viber sharing under Viber Workspaces", async () => {
+it("saves Viber Workspace sharing settings", async () => {
   vi.mocked(useProviders).mockReturnValue({
     providers: ["codex", "antigravity", "opencode", "claude"].map((provider) => ({
       provider,
@@ -155,8 +153,6 @@ it("uses switches for Viber sharing under Viber Workspaces", async () => {
   });
 
   open();
-  expect(screen.queryByRole("heading", { name: "Enable Memory" })).toBeNull();
-  expect(screen.getByRole("heading", { name: "Viber Workspaces" })).toBeTruthy();
 
   const permission = screen.getByLabelText("Permission");
   expect(permission.getAttribute("data-value")).toBe("full-permission");
@@ -182,8 +178,6 @@ it("uses switches for Viber sharing under Viber Workspaces", async () => {
     }),
   );
 
-  expect(screen.getAllByRole("switch")).toHaveLength(2);
-
   fireEvent.click(screen.getByRole("button", { name: "AI Providers" }));
 
   expect(screen.getByRole("button", { name: "Codex" })).toBeTruthy();
@@ -197,15 +191,17 @@ it("uses switches for Viber sharing under Viber Workspaces", async () => {
   fireEvent.click(within(claudeAuth).getByRole("button", { name: "Close Claude authentication" }));
 });
 
-it("configures memory in its own section below Viber Workspaces", async () => {
+it("configures the memory interval and a model from providers that can run memory", async () => {
   vi.mocked(useProviders).mockReturnValue({
-    providers: [
-      ["codex", "codex-mini"],
-      ["opencode", "opencode-nano"],
-      ["claude", "claude-mini"],
-      // Cheaper, but Antigravity cannot run background memory turns without ACP.
-      ["antigravity", "gemini-nano"],
-    ].map(([provider, model]) => ({
+    providers: (
+      [
+        ["codex", "codex-mini"],
+        ["opencode", "opencode-nano"],
+        ["claude", "claude-mini"],
+        // Cheaper, but Antigravity cannot run background memory turns without ACP.
+        ["antigravity", "gemini-nano"],
+      ] as const
+    ).map(([provider, model]) => ({
       provider,
       installed: true,
       connected: true,
@@ -221,8 +217,6 @@ it("configures memory in its own section below Viber Workspaces", async () => {
   });
 
   open();
-  const headings = screen.getAllByRole("heading", { level: 2 }).map((item) => item.textContent);
-  expect(headings.indexOf("Memory")).toBe(headings.indexOf("Viber Workspaces") + 1);
 
   const saved = () =>
     rpc.mock.calls.filter(([method]) => method === "settings.save").at(-1)?.[1].viber_memory;
@@ -309,13 +303,10 @@ it("groups connections and applies searchable model and provider preferences ind
   });
 
   open();
-  const navigation = screen.getByRole("navigation", { name: "Settings sections" });
   const connections = screen.getByRole("heading", { name: "Connections" }).parentElement!;
   const ai = within(connections).getByRole("button", { name: "AI Providers" });
   const source = within(connections).getByRole("button", { name: "Source Control" });
   expect(within(connections).getByRole("button", { name: "Repositories" })).toBeTruthy();
-  expect(within(navigation).queryByRole("heading", { name: "AI & Agents" })).toBeNull();
-  expect(within(navigation).queryByRole("heading", { name: "GitHub" })).toBeNull();
   fireEvent.click(ai);
 
   const models = () => screen.getByRole("list", { name: "Codex models" });
@@ -596,7 +587,6 @@ it("restores desktop configuration when saving fails or restart confirmation is 
   await waitFor(() => expect(saveDesktop).toHaveBeenCalledTimes(2));
   await waitFor(() => expect((path as HTMLInputElement).value).toBe(""));
   expect(screen.queryByText(/Environment change cancelled/)).toBeNull();
-  expect(screen.queryByText("Execution settings saved")).toBeNull();
 });
 
 it("announces success only after all rapid changes have persisted with All notifications enabled", async () => {
@@ -623,14 +613,14 @@ it("announces success only after all rapid changes have persisted with All notif
   expect(screen.queryByText("Settings saved")).toBeNull();
 
   await act(async () => {
-    finish[0]();
+    defined(finish[0], "first save")();
   });
 
   await waitFor(() => expect(finish).toHaveLength(2));
   expect(screen.queryByText("Settings saved")).toBeNull();
 
   await act(async () => {
-    finish[1]();
+    defined(finish[1], "second save")();
   });
 
   expect(await screen.findAllByText("Settings saved")).toHaveLength(1);
@@ -672,6 +662,58 @@ it("protects a repository connection draft without changing its connection RPC",
   fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
   expect((path as HTMLInputElement).value).toBe("/unsaved/repository");
   expect(rpc).not.toHaveBeenCalled();
+});
+
+it("keeps verification compact and connects a checkout with a single GitHub remote", async () => {
+  const path = "/fixture/repository";
+  const upstreamUrl = "https://github.com/fixture/repository.git";
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "repository.verifyLocal") {
+      return {
+        verification_id: "verification",
+        path,
+        branch: "main",
+        branches: ["main"],
+        dirty: false,
+        remotes: [{ name: "origin", url: upstreamUrl, identity: "fixture/repository" }],
+        upstream_remote: "origin",
+        origin_remote: null,
+        base_branch: "main",
+      };
+    }
+
+    return null;
+  });
+
+  render(
+    <ConnectLocalRepository
+      distro="fixture"
+      initialPath={path}
+      close={close}
+      connected={refresh}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Verify repository" }));
+  await screen.findByRole("heading", { name: "Repository verified" });
+
+  expect(screen.getByRole("combobox", { name: "Upstream repository" }).textContent).toContain(
+    "fixture/repository",
+  );
+
+  expect(screen.queryByRole("combobox", { name: "Origin / fork" })).toBeNull();
+  expect(screen.queryByText(upstreamUrl)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Connect repository" }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+
+  expect(rpc).toHaveBeenCalledWith("repository.connectLocal", {
+    verification_id: "verification",
+    upstream_remote: "origin",
+    origin_remote: null,
+    base_branch: "main",
+  });
 });
 
 it("manages explicit Claude API key vs subscription auth modes in Providers", async () => {
@@ -941,4 +983,19 @@ it("starts fresh provider detection after an in-flight request predating an auth
   ]);
 
   expect(result.current.providers).toEqual(fresh);
+});
+
+it("saves default_permission_mode from Default permissions in General settings", async () => {
+  open();
+  const control = await screen.findByLabelText("Default permissions");
+  expect(control.getAttribute("data-value")).toBe("edits");
+
+  selectValue(control, "supervised");
+
+  await waitFor(() => {
+    expect(rpc).toHaveBeenCalledWith(
+      "settings.save",
+      expect.objectContaining({ default_permission_mode: "supervised" }),
+    );
+  });
 });

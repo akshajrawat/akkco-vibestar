@@ -4,18 +4,17 @@
 
 Use Node.js 22.12+ and npm 10+. The execution core runs on Linux, including WSL2;
 Windows hosts the Electron GUI while Git, SQLite and providers remain in WSL.
-Install Git, official `gh`, Bubblewrap, Python 3 and a C/C++ build toolchain.
+Install Git, official `gh`, Python 3 and a C/C++ build toolchain.
 Electron also needs the graphical/system libraries appropriate to your distribution.
 
 On Ubuntu, the core build prerequisites can be installed with:
 
 ```bash
-sudo apt install git gh bubblewrap build-essential python3 unzip
+sudo apt install git gh build-essential python3 unzip
 ```
 
 Electron library package names differ between Ubuntu releases; use your distribution's
-GTK/NSS/GBM/audio runtime packages. Confirm that `bwrap` can create an unprivileged
-namespace. Do not disable the application sandbox to work around missing host support.
+GTK/NSS/GBM/audio runtime packages.
 
 Install official provider CLIs separately and authenticate through their supported
 login flows. Discoverable models/efforts come from those CLIs, not hardcoded tier claims.
@@ -28,37 +27,6 @@ substitutes another model. OpenCode V2 keeps credentials and conversation histor
 one provider store, so detached instruction schedules are intentionally unavailable for
 OpenCode until that store can be isolated. Use Codex, Claude Code, or Antigravity for scheduled
 instructions.
-
-OpenCode sandboxes and the security tests that `npm run verify` and the pre-push hook run
-need Bubblewrap 0.11.0 or newer for temporary overlays. The Ubuntu
-22.04 (0.6.1) and 24.04 (0.9.0) packages are too old; Ubuntu 26.04 packages 0.11.1. On
-older releases, build the same pinned release that CI uses and put it first on `PATH`:
-
-```bash
-sudo apt install libcap-dev meson ninja-build pkg-config
-curl -fLO https://github.com/containers/bubblewrap/releases/download/v0.11.1/bubblewrap-0.11.1.tar.xz
-echo 'c1b7455a1283b1295879a46d5f001dfd088c0bb0f238abb5e128b3583a246f71  bubblewrap-0.11.1.tar.xz' | sha256sum --check
-tar -xf bubblewrap-0.11.1.tar.xz
-meson setup build bubblewrap-0.11.1 -Dtests=false -Dman=disabled
-meson compile -C build
-install -D build/bwrap "$HOME/.local/bin/bwrap"
-```
-
-Confirm that the `bwrap` on `PATH` accepts both overlay options and can create a sandbox
-with an overlay of your home, where OpenCode keeps its state:
-
-```bash
-bwrap --version &&
-  bwrap --help | grep -F -- '--overlay-src' &&
-  bwrap --help | grep -F -- '--tmp-overlay' &&
-  bwrap --unshare-pid --ro-bind / / --overlay-src "$HOME" --tmp-overlay /mnt true
-```
-
-On Ubuntu 23.10 and later, AppArmor restricts unprivileged user namespaces by default, and
-the packaged Bubblewrap profile applies only to `/usr/bin/bwrap`. A self-built binary in
-`~/.local/bin` then fails the last command with `setting up uid map: Permission denied`.
-Add an AppArmor profile that grants `userns` to the installed path, or install the binary
-at a path an existing profile covers. WSL2 does not apply this restriction by default.
 
 The live smoke is opt-in and sends real prompts. Run it against a dedicated OpenCode home
 so its test conversations stay out of your normal OpenCode store. Sign in there once,
@@ -109,8 +77,10 @@ VIBESTAR_HOME=/tmp/vibestar-development npm run dev
 
 Do not delete or repurpose your normal data root. The default is
 `~/.akkco-vibestar`, with SQLite under `state`, owned repositories/worktrees,
-redacted logs, artifacts, cache and runtime/helper state. Legacy root migration
-is an explicit application choice and preserves backups and ownership checkpoints.
+redacted logs, artifacts, cache and runtime/helper state.
+
+The database stays on schema 0 during development, without migrations. When the baseline
+schema changes, close Vibestar and move `state/vibestar-v1.sqlite*` aside to start fresh.
 
 ## Windows and WSL
 
@@ -123,7 +93,7 @@ diagnostics; it retains the documented compositor/frameless-window limitations.
 
 For an installed native Windows host:
 
-1. Make Node, Git, `gh`, Bubblewrap and providers available in the selected WSL distro.
+1. Make Node, Git, `gh` and providers available in the selected WSL distro.
 2. Verify noninteractive Node startup from Windows, for example
    `wsl.exe --distribution Ubuntu --exec node --version`.
 3. In Settings select the distro and an optional absolute Linux data directory.

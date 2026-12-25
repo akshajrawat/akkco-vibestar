@@ -5,6 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import type { AgentProfile } from "../../../../apps/core/vibers/contracts";
 import { TeamAvatar } from "../../../../apps/desktop/features/teams/TeamAvatar";
 import { testProfileIds, viberProfile } from "../../../helpers/viber-fixtures";
+import { defined } from "../../../helpers/defined";
 
 afterEach(cleanup);
 
@@ -85,7 +86,7 @@ it("ignores participants that no longer resolve to a profile", () => {
         name: "Team",
         logo: null,
         participants: [
-          { profile_id: profiles[0].id, name: "Implementer" },
+          { profile_id: defined(profiles[0], "first profile").id, name: "Implementer" },
           { profile_id: "missing-profile", name: "Retired" },
         ],
       }}

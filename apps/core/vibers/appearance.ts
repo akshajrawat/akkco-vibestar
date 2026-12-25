@@ -81,7 +81,14 @@ const { shape: shapeField, mood: moodField } = ViberAppearanceSchema.shape;
 const palettes = Object.values(avatarPalette);
 
 export const randomAppearance = (): ViberAppearance => {
-  const pick = <T>(options: readonly T[]) => options[Math.floor(Math.random() * options.length)];
+  const pick = <T>(options: readonly T[]): T => {
+    const choice = options[Math.floor(Math.random() * options.length)];
+    if (choice === undefined) {
+      throw new Error("Cannot choose from an empty appearance option list.");
+    }
+
+    return choice;
+  };
 
   return {
     ...defaultAppearance(),
@@ -104,10 +111,16 @@ export const resolveAppearance = (
     seed = (seed * 31 + character.charCodeAt(0)) >>> 0;
   }
 
+  const shape = shapeField.options[Math.floor(seed / palettes.length) % shapeField.options.length];
+  const colors = palettes[seed % palettes.length];
+  if (!shape || !colors) {
+    throw new Error("Missing appearance options.");
+  }
+
   return {
     ...defaultAppearance(),
-    shape: shapeField.options[Math.floor(seed / palettes.length) % shapeField.options.length],
-    colors: palettes[seed % palettes.length],
+    shape,
+    colors,
   };
 };
 

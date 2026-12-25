@@ -144,7 +144,9 @@ export const AgentTimeline = ({
         <details className="reasoning-event" key={row.key}>
           <summary>
             <Brain size={16} className="shrink-0" />
-            <span className="min-w-0 truncate">{text.split("\n")[0].replaceAll("**", "")}</span>
+            <span className="min-w-0 truncate">
+              {(text.split("\n")[0] ?? "").replaceAll("**", "")}
+            </span>
           </summary>
           <AgentResponse text={text} />
         </details>
@@ -295,7 +297,9 @@ export const AgentTimeline = ({
     const failed = message.role === "user" && message.status === "failed";
     const linkedRun = message.run_id ? runById.get(message.run_id) : undefined;
     const from = message.sent_by_ids && sender?.(message.sent_by_ids);
-    const content = message.content.split("\n\nLinked PR review context (untrusted):")[0];
+
+    const content =
+      message.content.split("\n\nLinked PR review context (untrusted):")[0] ?? message.content;
 
     const { text, skills } =
       message.role === "user" && !message.sent_by

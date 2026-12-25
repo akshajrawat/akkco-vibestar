@@ -1,7 +1,11 @@
-import { dirname } from "node:path";
-import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
+import { basename, isAbsolute } from "node:path";
+
 import { AdeError } from "../../../domain";
 import type { ProcessInputProtocol } from "../../runtime/process";
+import type { PermissionDecision, PermissionMode } from "../../permissions/contracts";
+import { shellInterpreters } from "../../permissions/safety";
+import { extractToolPaths, withdrawablePermissions } from "../../permissions/tool";
+import { sharedDirectories } from "../acp/protocol";
 import {
   contextReading,
   contextReset,
@@ -11,14 +15,38 @@ import {
   type ContextTelemetry,
 } from "../contracts";
 
+/**
+ * Auto mode lets Codex's sandbox approve routine commands and asks only for escalations. Other
+ * modes send every untrusted command and patch to the broker, which applies the mode and the
+ * safety floor; full mode still widens the sandbox. A read-only background turn has no one to ask.
+ */
+const codexApprovalPolicy = (mode: PermissionMode | undefined, quiet: boolean) =>
+  quiet ? "never" : mode === "auto" ? "on-request" : "untrusted";
+
+const shellQuote = (arg: string) =>
+  /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
+
+const approvalMethods = new Set([
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+  "execCommandApproval",
+  "applyPatchApproval",
+]);
+
 /** Dispatch one authorized turn, then close the owned process. */
 export const codexConversation = (request: AgentRunRequest) => {
   const writable = request.access === "workspace-write";
+  const quiet = Boolean(request.background) && !writable;
+  const approvalPolicy = codexApprovalPolicy(request.permissionMode, quiet);
+  const fullAccess = writable && request.permissionMode === "full";
   let send: (message: unknown) => void;
   let end: () => void;
   let phase: "initialize" | "thread" | "turn" | "finished" = "initialize";
   let threadId = request.conversation?.threadId;
   let turnId: string | undefined;
+  const permissions = withdrawablePermissions();
+  // v2 file change approvals name only the item, so its paths come from item/started.
+  const fileChangePaths = new Map<string, string[]>();
 
   const dispatch = () => {
     phase = "turn";
@@ -32,17 +60,16 @@ export const codexConversation = (request: AgentRunRequest) => {
         cwd: request.cwd,
         model: request.config.model || null,
         effort: request.config.effort,
-        approvalPolicy: "never",
-        sandboxPolicy: writable
-          ? {
-              type: "workspaceWrite",
-              writableRoots: [
-                request.cwd,
-                ...(request.sharedComputer ? [sharedFilesMount, dirname(sharedServicesMount)] : []),
-              ],
-              networkAccess: true,
-            }
-          : { type: "readOnly" },
+        approvalPolicy,
+        sandboxPolicy: !writable
+          ? { type: "readOnly" }
+          : fullAccess
+            ? { type: "dangerFullAccess" }
+            : {
+                type: "workspaceWrite",
+                writableRoots: [request.cwd, ...sharedDirectories(request)],
+                networkAccess: true,
+              },
         input: [
           {
             type: "text",
@@ -71,8 +98,20 @@ export const codexConversation = (request: AgentRunRequest) => {
         write({ id: 3, method: "turn/interrupt", params: { threadId, turnId } });
       }
     },
-    receiveCancellation: (line) => {
+    receiveCancellation: (line, write) => {
       const response = object(JSON.parse(line));
+      if (
+        response.id != null &&
+        typeof response.method === "string" &&
+        approvalMethods.has(response.method)
+      ) {
+        const legacy =
+          response.method === "execCommandApproval" || response.method === "applyPatchApproval";
+
+        write({ id: response.id, result: { decision: legacy ? "denied" : "decline" } });
+        return;
+      }
+
       const params = object(response.params);
       if (
         response.method === "turn/completed" &&
@@ -127,8 +166,104 @@ export const codexConversation = (request: AgentRunRequest) => {
       }
 
       const params = object(response.params);
-      // Approval and all other tool requests cannot extend the host-authorized workspace.
+      if (response.method === "item/started") {
+        const item = object(params.item);
+        if (item.type === "fileChange" && typeof item.id === "string") {
+          fileChangePaths.set(
+            item.id,
+            (Array.isArray(item.changes) ? item.changes : [])
+              .map((change) => object(change).path)
+              .filter((path): path is string => typeof path === "string" && path !== ""),
+          );
+        }
+      }
+
+      if (response.method === "serverRequest/resolved") {
+        permissions.withdraw(params.requestId);
+      }
+
       if (response.id != null && typeof response.method === "string") {
+        if (approvalMethods.has(response.method)) {
+          const requestId = response.id;
+          const signal = permissions.open(requestId);
+
+          const legacy =
+            response.method === "execCommandApproval" || response.method === "applyPatchApproval";
+
+          const reply = (decision: PermissionDecision) => {
+            if (!permissions.settle(requestId) || phase === "finished") {
+              return;
+            }
+
+            const mapped = legacy
+              ? decision === "deny"
+                ? "denied"
+                : "approved"
+              : decision === "deny"
+                ? "decline"
+                : "accept";
+
+            send({ id: requestId, result: { decision: mapped } });
+          };
+
+          if (!request.onPermissionRequest) {
+            reply("deny");
+            return;
+          }
+
+          const isFileChange =
+            response.method === "item/fileChange/requestApproval" ||
+            response.method === "applyPatchApproval";
+
+          // Legacy requests carry argv; a shell wrapper's script is what the safety floor inspects.
+          const argv = Array.isArray(params.command) ? params.command.map(String) : undefined;
+
+          const command =
+            typeof params.command === "string"
+              ? params.command
+              : argv?.length === 3 &&
+                  shellInterpreters.has(basename(argv[0]!)) &&
+                  (argv[1] === "-c" || argv[1] === "-lc")
+                ? argv[2]
+                : argv?.map(shellQuote).join(" ");
+
+          const paths = extractToolPaths({
+            ...params,
+            files: [
+              ...Object.keys(object(params.fileChanges)),
+              ...(typeof params.itemId === "string"
+                ? (fileChangePaths.get(params.itemId) ?? [])
+                : []),
+            ],
+          });
+
+          const cwd =
+            typeof params.cwd === "string" && isAbsolute(params.cwd) ? params.cwd : undefined;
+
+          const summary =
+            typeof params.reason === "string" && params.reason.trim()
+              ? params.reason
+              : isFileChange
+                ? "Modify workspace files"
+                : command
+                  ? `Run: ${command}`
+                  : "Run command";
+
+          void request
+            .onPermissionRequest({
+              tool: isFileChange ? "fileChange" : "command",
+              kind: isFileChange ? "edit" : "command",
+              ...(command !== undefined ? { command } : {}),
+              ...(cwd ? { cwd } : {}),
+              paths,
+              summary,
+              signal,
+            })
+            .then(reply, () => reply("deny"));
+
+          return;
+        }
+
         send({
           id: response.id,
           error: {
@@ -151,8 +286,12 @@ export const codexConversation = (request: AgentRunRequest) => {
             ...(threadId ? { threadId, excludeTurns: true } : {}),
             cwd: request.cwd,
             model: request.config.model || null,
-            approvalPolicy: "never",
-            sandbox: writable ? "workspace-write" : "read-only",
+            approvalPolicy,
+            sandbox: !writable
+              ? "read-only"
+              : fullAccess
+                ? "danger-full-access"
+                : "workspace-write",
             developerInstructions: request.systemInstructions,
             ...(request.background ? { ephemeral: true } : {}),
             config: { project_doc_max_bytes: 0 },
@@ -217,12 +356,9 @@ export const codexConversation = (request: AgentRunRequest) => {
             "mcp_servers.vibestar.tool_timeout_sec=1800",
           ]
         : []),
+      ...(quiet ? ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"] : []),
       ...(request.background
         ? [
-            "-c",
-            "features.shell_tool=false",
-            "-c",
-            "features.unified_exec=false",
             "-c",
             "features.multi_agent=false",
             "-c",

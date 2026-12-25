@@ -135,7 +135,11 @@ export const AvatarBuilder = ({
               }
 
               event.preventDefault();
-              setActive(tabs[next].key);
+              const nextTab = tabs[next];
+              if (nextTab) {
+                setActive(nextTab.key);
+              }
+
               tabRefs.current[next]?.focus();
             }}
           >

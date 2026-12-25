@@ -111,7 +111,7 @@ export class Computers {
   constructor(
     private readonly engine: Pick<
       Engine,
-      "root" | "db" | "publish" | "assertAvailable" | "trackActivity" | "startWaiting"
+      "root" | "db" | "git" | "publish" | "assertAvailable" | "trackActivity" | "startWaiting"
     >,
   ) {
     this.docker = new ComputerDocker(engine.root);
@@ -249,7 +249,7 @@ export class Computers {
     );
   };
 
-  private isReady = async (container: ContainerInspection | null, revision: number) => {
+  private isReady = async (container: ContainerInspection | null | undefined, revision: number) => {
     const verified = this.verified;
 
     const identity = container?.State.Running
@@ -376,6 +376,41 @@ export class Computers {
     };
   };
 
+  private imageBuild?: Promise<void>;
+
+  private ensureImage = (socket: string, progress?: (message: string) => void) => {
+    this.imageBuild ??= this.prepareImage(socket, progress).finally(() => {
+      this.imageBuild = undefined;
+    });
+
+    return this.imageBuild;
+  };
+
+  private prepareImage = async (socket: string, progress?: (message: string) => void) => {
+    const image = await this.docker.inspect<{
+      Config: { Labels: Record<string, string> | null };
+    }>(socket, "image", this.image);
+
+    if (image?.Config.Labels?.["dev.vibestar.desktop"] !== desktopVersion) {
+      progress?.("Building the desktop image for this computer…");
+      let lastUpdate = -1;
+
+      await this.docker.command(socket, ["build", "--tag", this.image, "-"], {
+        input: computerImage(process.getuid!(), process.getgid!()),
+        signal: this.shutdown.signal,
+        timeoutMs: 900000,
+        onLine: (_stream, line) => {
+          // BuildKit can report steps out of order. Only publish forward changes.
+          const update = imageBuildUpdates.findIndex((entry) => entry.line.test(line));
+          if (update > lastUpdate) {
+            lastUpdate = update;
+            progress?.(imageBuildUpdates[update]?.message ?? "");
+          }
+        },
+      });
+    }
+  };
+
   private ensure = async (socket: string) => {
     this.reportStartup("Checking for a reusable desktop image…", "image");
     const source = await this.checkedFiles(true);
@@ -393,28 +428,7 @@ export class Computers {
     const legacy = Boolean(container && container.Config.Image !== this.image);
 
     if (needsReplacement) {
-      const image = await this.docker.inspect<{
-        Config: { Labels: Record<string, string> | null };
-      }>(socket, "image", this.image);
-
-      if (image?.Config.Labels?.["dev.vibestar.desktop"] !== desktopVersion) {
-        this.reportStartup("Building the desktop image for this computer…");
-        let lastUpdate = -1;
-
-        await this.docker.command(socket, ["build", "--tag", this.image, "-"], {
-          input: computerImage(process.getuid!(), process.getgid!()),
-          signal,
-          timeoutMs: 900000,
-          onLine: (_stream, line) => {
-            // BuildKit can report steps out of order. Only publish forward changes.
-            const update = imageBuildUpdates.findIndex((entry) => entry.line.test(line));
-            if (update > lastUpdate) {
-              lastUpdate = update;
-              this.reportStartup(imageBuildUpdates[update].message);
-            }
-          },
-        });
-      }
+      await this.ensureImage(socket, this.reportStartup);
     }
 
     this.reportStartup("Starting the Shared Computer desktop…", "desktop");
@@ -634,7 +648,7 @@ export class Computers {
       ),
     ]);
 
-    const [tags, dangling] = results.map((result) =>
+    const [tags = [], dangling = []] = results.map((result) =>
       result.status === "fulfilled" ? result.value.split("\n") : [],
     );
 
@@ -649,7 +663,7 @@ export class Computers {
     }
   };
 
-  private stop = async (socket: string, container: ContainerInspection | null) => {
+  private stop = async (socket: string, container?: ContainerInspection | null) => {
     if (container?.State.Running) {
       await this.docker.command(socket, ["stop", "--time", "10", container.Id], {
         timeoutMs: 16000,

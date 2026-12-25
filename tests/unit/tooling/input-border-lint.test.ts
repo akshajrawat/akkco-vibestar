@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { Linter } from "eslint";
 import vibestar from "../../../scripts/lint/index.mjs";
+import { defined } from "../../helpers/defined";
 
 describe("input border lint checks", () => {
   const linter = new Linter({ configType: "flat" });
@@ -101,8 +102,9 @@ describe("input border lint checks", () => {
     for (const snippet of invalidSnippets) {
       const messages = lint(snippet);
       expect(messages, `Expected snippet to trigger an error: ${snippet}`).toHaveLength(1);
-      expect(messages[0].ruleId).toBe("vibestar/no-input-border-without-hover");
-      expect(messages[0].message).toContain("Input box uses border without a hover state");
+      const message = defined(messages[0], "lint message");
+      expect(message.ruleId).toBe("vibestar/no-input-border-without-hover");
+      expect(message.message).toContain("Input box uses border without a hover state");
     }
   });
 
@@ -186,8 +188,9 @@ describe("input border lint checks", () => {
 
     const focusMessages = lintCss(invalidFocusOutline);
     expect(focusMessages).toHaveLength(1);
-    expect(focusMessages[0].ruleId).toBe("vibestar/no-input-border-on-click");
-    expect(focusMessages[0].message).toContain("active or focused state");
+    const focusMessage = defined(focusMessages[0], "focus lint message");
+    expect(focusMessage.ruleId).toBe("vibestar/no-input-border-on-click");
+    expect(focusMessage.message).toContain("active or focused state");
 
     const activeMessages = lintCss(`
       @media (width >= 300px) {
@@ -210,6 +213,9 @@ describe("input border lint checks", () => {
 
     const hoverMessages = lintCss(invalidMissingHover);
     expect(hoverMessages).toHaveLength(1);
-    expect(hoverMessages[0].ruleId).toBe("vibestar/no-input-border-without-hover");
+
+    expect(defined(hoverMessages[0], "hover lint message").ruleId).toBe(
+      "vibestar/no-input-border-without-hover",
+    );
   });
 });

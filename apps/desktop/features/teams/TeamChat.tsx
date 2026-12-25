@@ -28,9 +28,17 @@ import { Composer, composerContent, composerMentions } from "../chat/Composer";
 import { RunError } from "../chat/RunError";
 import { ComputerPanel } from "../computer/ComputerPanel";
 import { ComputerSignIn } from "../computer/ComputerSignIn";
+import { PermissionCard } from "../permissions/PermissionCard";
+import { SecretCard } from "../secrets/SecretCard";
+import { PermissionModePicker } from "../permissions/PermissionModePicker";
+import { usePermissionRequests } from "../permissions/usePermissionRequests";
+import {
+  defaultPermissionMode,
+  type PermissionMode,
+} from "../../../core/execution/permissions/contracts";
 import { ViberProfileAvatar } from "../vibers/appearance/ViberAvatar";
 import { TeamMembersPanel } from "./TeamMembersPanel";
-import type { ProviderPreferences } from "../../../core/domain";
+import type { Settings } from "../../../core/domain";
 import { TeamWelcome } from "./TeamWelcome";
 import { useTeamDetail } from "./useTeams";
 import {
@@ -72,7 +80,7 @@ export const TeamChat = ({
   computerStatus,
   computerReset,
   closeComputerPanel,
-  providerPreferences,
+  settings,
 }: {
   team: TeamSummary;
   profiles: AgentProfile[];
@@ -84,7 +92,7 @@ export const TeamChat = ({
   computerStatus?: ComputerStatus;
   computerReset?: () => Promise<void>;
   closeComputerPanel?: () => void;
-  providerPreferences?: ProviderPreferences;
+  settings?: Settings;
 }) => {
   const id = `team:${team.id}`;
   const [messageLimit, setMessageLimit] = useState(teamMessagePageSize);
@@ -92,6 +100,7 @@ export const TeamChat = ({
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [selectedPermissionMode, setSelectedPermissionMode] = useState<PermissionMode>();
   const [replyTo, setReplyTo] = useState<TeamMessage>();
   const [copied, setCopied] = useState<string>();
   const [highlighted, setHighlighted] = useState<string>();
@@ -102,6 +111,23 @@ export const TeamChat = ({
   const cancelling = useRef(false);
 
   const teamSummary = detail?.team ?? team;
+
+  const permissionMode =
+    selectedPermissionMode ?? settings?.default_permission_mode ?? defaultPermissionMode;
+
+  const {
+    requests: permissionRequests,
+    error: permissionError,
+    respond: respondPermission,
+  } = usePermissionRequests({
+    listMethod: "viber.team.permission.list",
+    respondMethod: "viber.team.permission.respond",
+    scope: { team_id: team.id },
+    scopeId: team.id,
+    enabled: Boolean(detail),
+    revision,
+    onResponded: () => void refresh(),
+  });
 
   const activity = teamActivityStatus(detail);
 
@@ -237,6 +263,7 @@ export const TeamChat = ({
       content,
       reply_to_id: replyId,
       mentions,
+      ...(selectedPermissionMode ? { permission_mode: selectedPermissionMode } : {}),
     });
 
     const previous = current.messageRequest;
@@ -263,6 +290,7 @@ export const TeamChat = ({
         content,
         reply_to_id: replyId,
         mentions,
+        ...(selectedPermissionMode ? { permission_mode: selectedPermissionMode } : {}),
       });
 
       const latest = getTaskView(id);
@@ -351,7 +379,7 @@ export const TeamChat = ({
     const profile = profileFor(message.profile_id);
     const reply = message.reply_to_id ? messagesById.get(message.reply_to_id) : undefined;
     const { body, attachments } = splitTeamAttachments(message.content);
-    const marked = markTeamMentions(body, message.mentions);
+    const marked = markTeamMentions(body ?? "", message.mentions);
     const failed = message.status === "failed";
     const active = isActive(message);
 
@@ -550,6 +578,29 @@ export const TeamChat = ({
                   />
                 );
               })}
+              {permissionRequests.map((request) => (
+                <PermissionCard
+                  key={request.id}
+                  request={request}
+                  respond={(decision) => respondPermission(request.id, decision)}
+                />
+              ))}
+              {detail?.secret_requests?.map((request) => (
+                <SecretCard
+                  key={request.id}
+                  request={request}
+                  respond={async (secret) => {
+                    await rpc("viber.team.secret.respond", {
+                      team_id: team.id,
+                      request_id: request.id,
+                      ...(secret === undefined ? {} : { secret }),
+                    });
+
+                    void refresh();
+                  }}
+                />
+              ))}
+              {permissionError && <RunError error={permissionError} />}
               {error && <RunError error={error} />}
               {actionError && <RunError error={actionError} />}
             </>
@@ -591,6 +642,18 @@ export const TeamChat = ({
                 allowSendWithStop
                 busy={sending}
                 disabled={!detail}
+                permissions={
+                  <PermissionModePicker
+                    value={permissionMode}
+                    disabled={!detail || sending || activeMessages.length > 0 || stopping}
+                    disabledReason={
+                      !detail
+                        ? "Loading team…"
+                        : "Permissions can’t be changed while a team turn is in progress."
+                    }
+                    onChange={setSelectedPermissionMode}
+                  />
+                }
                 stop={
                   activeMessages.length > 0 && !stopping
                     ? () => void cancelMessages(activeMessages.map((message) => message.id))
@@ -652,7 +715,7 @@ export const TeamChat = ({
                   team={teamSummary}
                   profiles={profiles}
                   onOpenMember={setOpenMember}
-                  providerPreferences={providerPreferences}
+                  providerPreferences={settings}
                 />
               )}
             </div>

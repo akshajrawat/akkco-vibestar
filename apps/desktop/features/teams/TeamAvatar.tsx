@@ -19,6 +19,7 @@ export const TeamAvatar = ({
     .map((participant) => profiles.find((profile) => profile.id === participant.profile_id))
     .filter((profile): profile is AgentProfile => profile !== undefined);
 
+  const [first] = members;
   const count = members.length;
   const overflow = Math.max(0, count - 3);
 
@@ -31,13 +32,13 @@ export const TeamAvatar = ({
     >
       {team.logo ? (
         <img className="team-avatar-logo" src={team.logo} alt="" />
-      ) : count === 0 ? (
+      ) : !first ? (
         <span className="team-avatar-empty">
           <Users aria-hidden="true" />
         </span>
       ) : count === 1 ? (
         <span className="team-avatar-single">
-          <ViberProfileAvatar profile={members[0]} />
+          <ViberProfileAvatar profile={first} />
         </span>
       ) : count === 2 ? (
         <span className="team-avatar-pair">

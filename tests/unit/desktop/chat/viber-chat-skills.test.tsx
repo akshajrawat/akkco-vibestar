@@ -6,6 +6,7 @@ import { defaultSettings } from "../../../../apps/core/domain";
 import { pendingViberMessage, type ViberMessage } from "../../../../apps/core/vibers/contracts";
 import { ViberChat } from "../../../../apps/desktop/features/vibers/conversation/ViberChat";
 import { ViberSessionChat } from "../../../../apps/desktop/features/vibers/conversation/ViberSessionChat";
+import { composerValue, setComposerValue } from "../../../helpers/composer";
 import { mockDialog } from "../../../helpers/dialog";
 import { viberProfile } from "../../../helpers/viber-fixtures";
 
@@ -90,13 +91,13 @@ it("lazily lists skills on /ex in a new chat, adds a skill chip on Enter, and se
   Object.defineProperty(window, "vibestar", { configurable: true, value: { rpc } });
   render(<ViberChat profile={viberProfile} revision={0} />);
 
-  const field = (await screen.findByRole("textbox", {
+  const field = await screen.findByRole("textbox", {
     name: `Message ${viberProfile.name}`,
-  })) as HTMLTextAreaElement;
+  });
 
   expect(rpc.mock.calls.some(([method]) => method === "viber.skill.list")).toBe(false);
 
-  fireEvent.change(field, { target: { value: "/ex", selectionStart: 3 } });
+  setComposerValue(field, "/ex", 3);
 
   const listbox = await screen.findByRole("listbox", { name: "Skills" });
   expect(rpc).toHaveBeenCalledWith("viber.skill.list", {});
@@ -105,13 +106,11 @@ it("lazily lists skills on /ex in a new chat, adds a skill chip on Enter, and se
 
   fireEvent.keyDown(field, { key: "Enter" });
 
-  expect(field.value).toBe("");
+  expect(composerValue(field)).toBe("");
   expect(screen.getByRole("button", { name: "Remove skill example" })).toBeTruthy();
   expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
 
-  fireEvent.change(field, {
-    target: { value: "please help", selectionStart: 11 },
-  });
+  setComposerValue(field, "please help", 11);
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -166,23 +165,23 @@ it("passes repository_id to viber.skill.list in a new chat when a workspace repo
     />,
   );
 
-  const field = (await screen.findByRole("textbox", {
+  const field = await screen.findByRole("textbox", {
     name: `Message ${profile.name}`,
-  })) as HTMLTextAreaElement;
+  });
 
   fireEvent.click(screen.getByRole("combobox", { name: "Chat workspace" }));
   fireEvent.click(await screen.findByRole("option", { name: "acme/widget" }));
 
   expect(rpc.mock.calls.some(([method]) => method === "viber.skill.list")).toBe(false);
 
-  fireEvent.change(field, { target: { value: "$ex", selectionStart: 3 } });
+  setComposerValue(field, "$ex", 3);
 
   await screen.findByRole("listbox", { name: "Skills" });
   expect(rpc).toHaveBeenCalledWith("viber.skill.list", { repository_id: repoId });
   expect(await screen.findByRole("option", { name: /example/i })).toBeTruthy();
 
   fireEvent.keyDown(field, { key: "Enter" });
-  expect(field.value).toBe("");
+  expect(composerValue(field)).toBe("");
   fireEvent.click(screen.getByRole("button", { name: "Remove skill example" }));
   expect(screen.queryByRole("group", { name: "Selected skills" })).toBeNull();
 
@@ -232,9 +231,9 @@ it("lazily lists skills on $ex in an existing chat with session_id and profile_i
     />,
   );
 
-  const field = (await screen.findByRole("textbox", {
+  const field = await screen.findByRole("textbox", {
     name: `Message ${viberProfile.name}`,
-  })) as HTMLTextAreaElement;
+  });
 
   await waitFor(() => {
     expect(rpc).toHaveBeenCalledWith("viber.session.detail", {
@@ -245,7 +244,7 @@ it("lazily lists skills on $ex in an existing chat with session_id and profile_i
 
   expect(rpc.mock.calls.some(([method]) => method === "viber.skill.list")).toBe(false);
 
-  fireEvent.change(field, { target: { value: "$ex", selectionStart: 3 } });
+  setComposerValue(field, "$ex", 3);
 
   await screen.findByRole("listbox", { name: "Skills" });
 
@@ -257,7 +256,7 @@ it("lazily lists skills on $ex in an existing chat with session_id and profile_i
   expect(await screen.findByRole("option", { name: /example/i })).toBeTruthy();
 
   fireEvent.keyDown(field, { key: "Enter" });
-  expect(field.value).toBe("");
+  expect(composerValue(field)).toBe("");
   expect(screen.getByRole("button", { name: "Remove skill example" })).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -277,7 +276,7 @@ it("lazily lists skills on $ex in an existing chat with session_id and profile_i
   expect(sentSkills.textContent).toBe("example");
   expect(screen.queryByText("/skill:claude:example")).toBeNull();
 
-  fireEvent.change(field, { target: { value: "/clear", selectionStart: 6 } });
+  setComposerValue(field, "/clear", 6);
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
   await waitFor(() => {
@@ -339,11 +338,11 @@ it("keeps /clear working in a new chat even when the provider is disabled", asyn
     />,
   );
 
-  const field = (await screen.findByRole("textbox", {
+  const field = await screen.findByRole("textbox", {
     name: `Message ${viberProfile.name}`,
-  })) as HTMLTextAreaElement;
+  });
 
-  fireEvent.change(field, { target: { value: "/clear", selectionStart: 6 } });
+  setComposerValue(field, "/clear", 6);
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
   await waitFor(() => {

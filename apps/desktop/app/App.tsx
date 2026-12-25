@@ -434,7 +434,7 @@ export const App = () => {
                   computerStatus={computer.status}
                   computerReset={computer.reset}
                   closeComputerPanel={() => setMembersOpen(false)}
-                  providerPreferences={snapshot?.settings}
+                  settings={snapshot?.settings}
                 />
               ) : chatProfile ? (
                 <TitleBarSlot.Provider value={titleBarSlot}>

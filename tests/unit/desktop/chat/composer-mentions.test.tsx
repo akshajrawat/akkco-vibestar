@@ -8,6 +8,11 @@ import {
   type ComposerMentionOption,
 } from "../../../../apps/desktop/features/chat/Composer";
 import { getTaskView } from "../../../../apps/desktop/features/chat/drafts";
+import {
+  composerValue,
+  dispatchComposerEdit as dispatchEdit,
+  setComposerValue,
+} from "../../../helpers/composer";
 import { testProfileIds } from "../../../helpers/viber-fixtures";
 
 beforeEach(() => {
@@ -57,26 +62,26 @@ const renderComposer = () => {
   return {
     id,
     onSend,
-    field: screen.getByRole("textbox", { name: "Message Team" }) as HTMLTextAreaElement,
+    field: screen.getByRole("textbox", { name: "Message Team" }),
   };
 };
 
 it("filters the mention picker and stores the chosen stable profile ID", () => {
   const { id, field } = renderComposer();
 
-  fireEvent.change(field, { target: { value: "@" } });
+  setComposerValue(field, "@");
 
   const list = screen.getByRole("listbox", { name: "Mention a Viber" });
   expect(list.querySelectorAll('[role="option"]')).toHaveLength(3);
 
-  fireEvent.change(field, { target: { value: "@rev" } });
+  dispatchEdit(field, { from: 1, to: 1, insert: "rev" });
 
   expect(screen.getAllByRole("option")).toHaveLength(1);
   expect(screen.getByRole("option", { name: /Reviewer/ })).not.toBeNull();
 
   fireEvent.keyDown(field, { key: "Enter" });
 
-  expect(field.value).toBe("@Reviewer ");
+  expect(composerValue(field)).toBe("@Reviewer ");
   expect(screen.queryByRole("listbox", { name: "Mention a Viber" })).toBeNull();
 
   expect(composerMentions(getTaskView(id))).toEqual([
@@ -87,21 +92,22 @@ it("filters the mention picker and stores the chosen stable profile ID", () => {
 it("supports mouse selection, multiple mentions and drops tokens that were edited away", () => {
   const { id, field } = renderComposer();
 
-  fireEvent.change(field, { target: { value: "@" } });
+  setComposerValue(field, "@");
   fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
-  expect(field.value).toBe("@Reviewer ");
+  expect(composerValue(field)).toBe("@Reviewer ");
 
-  fireEvent.change(field, { target: { value: "@Reviewer and @" } });
+  dispatchEdit(field, { from: 10, to: 10, insert: "and @" });
   fireEvent.click(screen.getByRole("option", { name: /Implementer/ }));
 
-  expect(field.value).toBe("@Reviewer and @Implementer ");
+  expect(composerValue(field)).toBe("@Reviewer and @Implementer ");
 
   expect(composerMentions(getTaskView(id))).toEqual([
     { profile_id: testProfileIds.reviewer, start: 0, end: 9 },
     { profile_id: testProfileIds.implementer, start: 14, end: 26 },
   ]);
 
-  fireEvent.change(field, { target: { value: "@Reviewer and Implementer " } });
+  dispatchEdit(field, { from: 14, to: 15, insert: "" });
+  expect(composerValue(field)).toBe("@Reviewer and Implementer ");
 
   expect(composerMentions(getTaskView(id))).toEqual([
     { profile_id: testProfileIds.reviewer, start: 0, end: 9 },
@@ -111,16 +117,16 @@ it("supports mouse selection, multiple mentions and drops tokens that were edite
 it("keeps mention positions aligned when text is inserted before the token", () => {
   const { id, field } = renderComposer();
 
-  fireEvent.change(field, { target: { value: "@" } });
+  setComposerValue(field, "@");
   fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
 
-  fireEvent.change(field, { target: { value: "Hi @Reviewer " } });
+  dispatchEdit(field, { from: 0, to: 0, insert: "Hi " });
 
   expect(composerMentions(getTaskView(id))).toEqual([
     { profile_id: testProfileIds.reviewer, start: 3, end: 12 },
   ]);
 
-  fireEvent.change(field, { target: { value: "Hi @Reviewer please" } });
+  dispatchEdit(field, { from: 13, to: 13, insert: "please" });
 
   expect(composerMentions(getTaskView(id))).toEqual([
     { profile_id: testProfileIds.reviewer, start: 3, end: 12 },
@@ -130,74 +136,57 @@ it("keeps mention positions aligned when text is inserted before the token", () 
 it("drops a picked mention when its token is deleted even if the same text remains", () => {
   const { id, field } = renderComposer();
 
-  fireEvent.change(field, { target: { value: "@" } });
+  setComposerValue(field, "@");
   fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
-  fireEvent.change(field, { target: { value: "@Reviewer @Reviewer " } });
+  dispatchEdit(field, { from: 10, to: 10, insert: "@Reviewer " });
+
+  expect(composerValue(field)).toBe("@Reviewer @Reviewer ");
 
   expect(composerMentions(getTaskView(id))).toEqual([
     { profile_id: testProfileIds.reviewer, start: 0, end: 9 },
   ]);
 
-  field.setSelectionRange(0, 0);
-  fireEvent.change(field, { target: { value: "@Reviewer " } });
+  dispatchEdit(field, { from: 0, to: 10, insert: "" });
 
+  expect(composerValue(field)).toBe("@Reviewer ");
   expect(composerMentions(getTaskView(id))).toEqual([]);
 });
 
 it("drops a picked mention when text is inserted inside its token", () => {
   const { id, field } = renderComposer();
 
-  fireEvent.change(field, { target: { value: "@" } });
+  setComposerValue(field, "@");
   fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
 
-  field.setSelectionRange(3, 3);
-  fireEvent.change(field, { target: { value: "@RevXiewer " } });
+  dispatchEdit(field, { from: 4, to: 4, insert: "X" });
 
+  expect(composerValue(field)).toBe("@RevXiewer ");
   expect(composerMentions(getTaskView(id))).toEqual([]);
 });
 
-it("uses forward-delete direction when the browser reports a collapsed target range", () => {
+it("drops a mention when forward-deleting its leading @", () => {
   const { id, field } = renderComposer();
 
-  fireEvent.change(field, { target: { value: "x @" } });
+  setComposerValue(field, "x @");
   fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
-  expect(field.value).toBe("x @Reviewer ");
+  expect(composerValue(field)).toBe("x @Reviewer ");
 
-  field.setSelectionRange(2, 2);
+  dispatchEdit(field, { from: 2, to: 3, insert: "" });
 
-  fireEvent(
-    field,
-    new InputEvent("beforeinput", {
-      bubbles: true,
-      cancelable: true,
-      inputType: "deleteContentForward",
-    }),
-  );
-
-  fireEvent.change(field, { target: { value: "x Reviewer " } });
-
+  expect(composerValue(field)).toBe("x Reviewer ");
   expect(composerMentions(getTaskView(id))).toEqual([]);
 });
 
 it("shifts a mention when backspacing immediately before it", () => {
   const { id, field } = renderComposer();
 
-  fireEvent.change(field, { target: { value: "x @" } });
+  setComposerValue(field, "x @");
   fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
-  expect(field.value).toBe("x @Reviewer ");
+  expect(composerValue(field)).toBe("x @Reviewer ");
 
-  field.setSelectionRange(2, 2);
+  dispatchEdit(field, { from: 1, to: 2, insert: "" });
 
-  fireEvent(
-    field,
-    new InputEvent("beforeinput", {
-      bubbles: true,
-      cancelable: true,
-      inputType: "deleteContentBackward",
-    }),
-  );
-
-  fireEvent.change(field, { target: { value: "x@Reviewer " } });
+  expect(composerValue(field)).toBe("x@Reviewer ");
 
   expect(composerMentions(getTaskView(id))).toEqual([
     { profile_id: testProfileIds.reviewer, start: 1, end: 10 },
@@ -207,21 +196,27 @@ it("shifts a mention when backspacing immediately before it", () => {
 it("drops a mention when backspacing inside its token", () => {
   const { id, field } = renderComposer();
 
-  fireEvent.change(field, { target: { value: "@" } });
+  setComposerValue(field, "@");
   fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
 
-  field.setSelectionRange(4, 4);
+  dispatchEdit(field, { from: 2, to: 3, insert: "" });
 
-  fireEvent(
-    field,
-    new InputEvent("beforeinput", {
-      bubbles: true,
-      cancelable: true,
-      inputType: "deleteContentBackward",
-    }),
-  );
-
-  fireEvent.change(field, { target: { value: "@Rviewer " } });
-
+  expect(composerValue(field)).toBe("@Rviewer ");
   expect(composerMentions(getTaskView(id))).toEqual([]);
+});
+
+it("renders live Markdown heading and bold while keeping the raw draft unchanged and sending", () => {
+  const { field, id, onSend } = renderComposer();
+
+  const draft = "# Workspace\n\n**Changes**";
+  setComposerValue(field, draft);
+
+  const heading = field.querySelector(".composer-markdown-heading.heading-1");
+  expect(heading?.textContent).toContain("Workspace");
+  const bold = field.querySelector("strong");
+  expect(bold?.textContent).toBe("Changes");
+  expect(getTaskView(id).draft).toBe(draft);
+
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(onSend).toHaveBeenCalledTimes(1);
 });

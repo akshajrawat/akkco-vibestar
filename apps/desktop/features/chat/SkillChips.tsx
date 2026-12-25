@@ -5,7 +5,11 @@ export const splitSkillReferences = (content: string) => {
   const skills = new Set<string>();
   let text = content;
   while (text.startsWith("/skill:")) {
-    const token = text.split(/\s/, 1)[0];
+    const [token] = text.split(/\s/, 1);
+    if (!token) {
+      break;
+    }
+
     const skill = token.slice("/skill:".length);
     if (!chatSkillId.test(skill)) {
       break;

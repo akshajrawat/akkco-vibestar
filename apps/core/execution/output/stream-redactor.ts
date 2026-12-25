@@ -21,6 +21,38 @@ const fields = [
 
 export const credentialKey = new RegExp(fields.join("|"), "i");
 
+// Values a user provided through a Secret Card, counted so a value registered twice stays masked.
+const providedSecrets = new Map<string, number>();
+
+/** Masks `value` wherever output is redacted until the returned function is called. */
+export const registerSecretValue = (value: string) => {
+  providedSecrets.set(value, (providedSecrets.get(value) ?? 0) + 1);
+  let registered = true;
+  return () => {
+    if (!registered) {
+      return;
+    }
+
+    registered = false;
+    const count = (providedSecrets.get(value) ?? 1) - 1;
+    if (count > 0) {
+      providedSecrets.set(value, count);
+    } else {
+      providedSecrets.delete(value);
+    }
+  };
+};
+
+/** Replaces every registered secret value in `text`, longest first so overlaps are fully masked. */
+export const maskSecretValues = (text: string) => {
+  let masked = text;
+  for (const value of [...providedSecrets.keys()].sort((a, b) => b.length - a.length)) {
+    masked = masked.replaceAll(value, "[REDACTED]");
+  }
+
+  return masked;
+};
+
 const tokens = ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "ya29."];
 const prefixes = [...fields, ...tokens];
 
@@ -410,8 +442,8 @@ export class StreamRedactor {
         }
 
         if (length === 2) {
-          const value =
-            ({ n: "\n", r: "\r", t: "\t" } as Record<string, string>)[escaped[1]] || escaped[1];
+          const code = escaped[1] ?? "";
+          const value = ({ n: "\n", r: "\r", t: "\t" } as Record<string, string>)[code] || code;
 
           this.consume(escaped, value);
           this.lineStart = atLineStart(this.lineStart, value);
@@ -422,7 +454,7 @@ export class StreamRedactor {
 
       const point = text.codePointAt(offset)!;
       if (point >= 0xd800 && point <= 0xdbff && offset + 1 === text.length) {
-        this.input = text[offset];
+        this.input = text[offset] ?? "";
         break;
       }
 

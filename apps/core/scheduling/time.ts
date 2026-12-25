@@ -27,7 +27,18 @@ export const nextScheduleRun = (cadence: Cadence, time: number, timezone: string
       formatter.formatToParts(instant).map(({ type, value }) => [type, Number(value)]),
     );
 
-    return Date.UTC(fields.year, fields.month - 1, fields.day, fields.hour, fields.minute);
+    const { year, month, day, hour, minute } = fields;
+    if (
+      year === undefined ||
+      month === undefined ||
+      day === undefined ||
+      hour === undefined ||
+      minute === undefined
+    ) {
+      throw new Error("Could not format local schedule time.");
+    }
+
+    return Date.UTC(year, month - 1, day, hour, minute);
   };
 
   const dayMs = 24 * 60 * 60000;

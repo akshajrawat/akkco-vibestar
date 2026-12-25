@@ -7,7 +7,16 @@ import {
   withSystemInstructions,
   type AgentRunRequest,
 } from "../contracts";
-import { acpNormalize, isResponse, sharedDirectories, successResult } from "../acp/protocol";
+import { withdrawablePermissions } from "../../permissions/tool";
+import {
+  acpCancelRequestMethod,
+  acpNormalize,
+  answerAcpPermission,
+  isResponse,
+  type AcpPermissionOutcome,
+  sharedDirectories,
+  successResult,
+} from "../acp/protocol";
 
 type OpenCodePhase =
   | "initialize"
@@ -77,16 +86,42 @@ const optionValues = (option: Record<string, unknown> | undefined) =>
     : [];
 
 /**
+ * OpenCode allows shell commands, edits, and web fetches by default, and it loads repository
+ * config and plugins. Vibestar's inline config has the highest precedence, so those actions ask
+ * through ACP and reach the permission broker; project config and its plugins are not loaded.
+ * MCP tools, including Vibestar's own, stay allowed by default, so every request that does arrive
+ * is decided by the broker.
+ */
+export const openCodePermissionEnvironment = (access: AgentRunRequest["access"]) => {
+  const permission = {
+    bash: "ask",
+    edit: access === "read-only" ? "deny" : "ask",
+    webfetch: "ask",
+    external_directory: "ask",
+  };
+
+  return {
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      permission,
+      agent: { build: { permission }, plan: { permission } },
+    }),
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+  };
+};
+
+/**
  * Executes a conversational turn against the official OpenCode ACP stdio server.
  * Uses OpenCode's reported model/effort/mode config options, verifies the exact
  * selected model, scopes MCP tools to the session, and gates permissions.
  */
 export const openCodeAcpConversation = (request: AgentRunRequest) => {
+  const sessionMode = request.access === "read-only" ? "plan" : "build";
   let send: (message: unknown) => void;
   let end: () => void;
   let phase: OpenCodePhase = "initialize";
   let threadId = request.conversation?.threadId;
   let cancelled = false;
+  const permissions = withdrawablePermissions();
   let supportsAdditionalDirectories = false;
   let supportsSessionResume = false;
   let modeValues: string[] = [];
@@ -138,9 +173,6 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
 
   const shouldObserveStdout = (raw: Record<string, unknown>) =>
     raw.method !== "session/update" || (phase === "turn_active" && matchesActiveSession(raw));
-
-  const nativeTool = (name: unknown) =>
-    request.nativeTools && request.nativeToolNames?.some((tool) => name === `vibestar_${tool}`);
 
   const setConfig = (id: number, configId: string, value: string) => {
     send({
@@ -225,31 +257,39 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
         return;
       }
 
+      if (response.method === acpCancelRequestMethod) {
+        permissions.withdraw(object(response.params).requestId);
+        return;
+      }
+
       if (
         (typeof response.id === "number" || typeof response.id === "string") &&
         response.jsonrpc === "2.0" &&
         response.method === "session/request_permission"
       ) {
+        const requestId = response.id;
+        const signal = permissions.open(requestId);
+
+        const reply = (outcome: AcpPermissionOutcome) => {
+          if (permissions.settle(requestId) && phase !== "finished" && !cancelled) {
+            send({ jsonrpc: "2.0", id: requestId, result: { outcome } });
+          }
+        };
+
+        if (phase !== "turn_active" || !threadId || !matchesActiveSession(response)) {
+          reply({ outcome: "cancelled" });
+          return;
+        }
+
         const params = object(response.params);
-        const call = object(params.toolCall);
-        const name = call.name ?? call.title;
-        const options = Array.isArray(params.options) ? params.options.map(object) : [];
 
-        const allowed =
-          phase === "turn_active" && threadId && matchesActiveSession(response) && nativeTool(name)
-            ? options.find(({ kind }) => kind === "allow_once")?.optionId
-            : undefined;
-
-        send({
-          jsonrpc: "2.0",
-          id: response.id,
-          result: {
-            outcome:
-              typeof allowed === "string"
-                ? { outcome: "selected", optionId: allowed }
-                : { outcome: "cancelled" },
-          },
-        });
+        answerAcpPermission(
+          request,
+          params,
+          tools.get(object(params.toolCall).toolCallId),
+          reply,
+          signal,
+        );
 
         return;
       }
@@ -370,14 +410,11 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
             modeValues = modes;
           }
 
-          const desired =
-            request.nativeTools || request.access === "workspace-write" ? "build" : "plan";
-
-          if (!modeValues.includes(desired)) {
-            throw new AdeError("provider_failed", `OpenCode has no '${desired}' session mode.`);
+          if (!modeValues.includes(sessionMode)) {
+            throw new AdeError("provider_failed", `OpenCode has no '${sessionMode}' session mode.`);
           }
 
-          setConfig(5, "mode", desired);
+          setConfig(5, "mode", sessionMode);
           return;
         }
 
@@ -408,24 +445,18 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
           modeValues = modes;
         }
 
-        const desired =
-          request.nativeTools || request.access === "workspace-write" ? "build" : "plan";
-
-        if (!modeValues.includes(desired)) {
-          throw new AdeError("provider_failed", `OpenCode has no '${desired}' session mode.`);
+        if (!modeValues.includes(sessionMode)) {
+          throw new AdeError("provider_failed", `OpenCode has no '${sessionMode}' session mode.`);
         }
 
         phase = "setting_mode";
-        setConfig(5, "mode", desired);
+        setConfig(5, "mode", sessionMode);
         return;
       }
 
       if (response.id === 5 && phase === "setting_mode") {
         const result = requireResult(response, "set_mode");
-        if (
-          selectedValue(result, "mode") !==
-          (request.nativeTools || request.access === "workspace-write" ? "build" : "plan")
-        ) {
+        if (selectedValue(result, "mode") !== sessionMode) {
           throw new AdeError(
             "provider_failed",
             "OpenCode did not apply the requested session mode.",
@@ -451,6 +482,7 @@ export const openCodeAcpConversation = (request: AgentRunRequest) => {
   return {
     program: "opencode",
     args: ["acp", "--log-level", "error"],
+    env: openCodePermissionEnvironment(request.access),
     inputProtocol,
     shouldObserveStdout,
     conversationId: (raw: Record<string, unknown>) =>

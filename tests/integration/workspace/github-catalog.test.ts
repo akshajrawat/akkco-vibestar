@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import type { GitHubCatalogRepository } from "../../../apps/core/github/contracts";
 import { Rpc } from "../../../apps/core/rpc";
 import { createFixtureEngine } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
 
 it("publishes a successful GitHub catalog and only preserves it for the same account on failure", async () => {
   const root = await mkdtemp(join(tmpdir(), "vibestar-github-catalog-"));
@@ -41,7 +42,7 @@ it("publishes a successful GitHub catalog and only preserves it for the same acc
       });
 
       expect(gh).toHaveBeenCalledOnce();
-      expect(gh.mock.calls[0][0].at(-1)).toMatch(/^user\/repos\?/);
+      expect(defined(gh.mock.calls[0], "gh call")[0].at(-1)).toMatch(/^user\/repos\?/);
 
       const snapshot = (await rpc.call("snapshot", {})) as { github: unknown };
       expect(snapshot.github).toMatchObject({ status: { username } });

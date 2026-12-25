@@ -68,7 +68,7 @@ export class Database {
           (!initialize &&
             (versions.length !== 1 ||
               versions[0] !== schemaVersion ||
-              !objects.includes("viber_memory_documents")))
+              !objects.includes("permission_allowlist")))
         ) {
           throw new AdeError(
             "migration",
@@ -163,7 +163,7 @@ export class Database {
 
   saveRepository = (r: Repository) =>
     this.run(
-      "INSERT INTO repositories VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+      "INSERT INTO repositories VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,name=excluded.name,data=excluded.data",
       r.id,
       r.owner,
       r.name,
@@ -239,9 +239,10 @@ export class Database {
          ORDER BY COALESCE(r.ended_at,r.started_at),r.rowid`,
       );
 
-      let nextPublication = this.all<{ next: number }>(
-        "SELECT COALESCE(MAX(published_order),0)+1 AS next FROM viber_team_messages",
-      )[0].next;
+      let nextPublication =
+        this.all<{ next: number }>(
+          "SELECT COALESCE(MAX(published_order),0)+1 AS next FROM viber_team_messages",
+        )[0]?.next ?? 1;
 
       for (const message of completed) {
         let summary: string;

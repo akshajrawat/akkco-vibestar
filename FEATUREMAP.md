@@ -209,6 +209,7 @@ flowchart LR
     Pending -->|Yes| Retry["Retry Reset · confirm cleanup"]
     Settings["General → Viber Workspaces"] --> AllowTalk["Allow Vibers to talk with each other · On by default"]
     Settings --> Permission["Permission · Full permission by default"]
+    Settings --> DefaultModes["Default permissions · Auto-accept edits by default"]
     Settings --> MemorySettings["General → Memory · Enable memory, memory model, update interval"]
     AllowTalk --> Gate{"Sharing enabled?"}
     Gate -- "Off" --> Isolated["Private Viber Workspace Only"]
@@ -251,11 +252,20 @@ flowchart LR
     SettingsOverlay --> Connections["Connections"]
     Connections --> SourceControl["Source Control · GitHub sign-in"]
     Connections --> Repositories["Repositories"]
+    Repositories -->|When populated| LocalRepos["Local repositories · Connected laptop checkouts"]
+    Repositories -->|When populated| ManagedRepos["Managed clones · GitHub checkouts cloned by Vibestar"]
+    Repositories --> AddRepo["Add repository · Keyboard picker"]
+    AddRepo --> NewProject["New project · Optional private GitHub repository"]
+    AddRepo --> LocalFolder["Local folder · Windows and WSL"]
+    LocalFolder --> VerifyCheckout["Verify checkout · Select remotes and base branch"]
+    VerifyCheckout -->|Connect| LocalRepos
+    AddRepo --> GitUrl["Git URL"]
+    AddRepo --> GitHubRepo["GitHub lookup · Clone or fork"]
     Connections --> AIProviders["AI Providers"]
     AIProviders --> ProviderSwitches["Provider sidebar · Connect and switch providers on or off"]
     ProviderSwitches -->|Configure Claude Code| ClaudeAuth["Claude authentication dialog"]
     ProviderSwitches -->|Select provider| ModelSwitches["Models pane · Search and toggle individual models or the whole list"]
-    ProviderSwitches --> Picker["Viber model picker · Enabled models from enabled providers"]
+    ProviderSwitches --> Picker["Viber model picker · Provider tabs and model list · Reasoning effort slider screen with Back"]
     ModelSwitches --> Picker
     Picker --> SelectionCheck{"Saved provider or model disabled?"}
     SelectionCheck -->|No| Send["Send with the saved model"]
@@ -286,6 +296,12 @@ flowchart LR
     Lookup -->|No| RetryLookup["Retry lookup"] --> Lookup
     Lookup -->|No existing conversation| Greeting["New Viber · Greeting, sidebar preview and timestamp"]
     Chat -->|Send| Pending["Message appears immediately · Waits if execution slots are occupied"]
+    Chat --> ComposerPreview["Prompt · Live Markdown formatting"]
+    Chat --> ComputerPanel["Computer panel · Restart and Take control icons · Active control indicator"]
+    ComputerPanel --> WorkspaceSummary["Repository · Local checkout or Git worktree · Branch · PR, CI and issues"]
+    WorkspaceSummary --> SourceActions["Changes · Diff · Source-control actions · Editor"]
+    WorkspaceSummary -->|Git worktree| ReleaseWorktree["Release worktree · Clean worktrees also release after each turn"]
+    WorkspaceSummary --> GitHubWatch["Watch GitHub · Schedule"]
     Chat -->|Turn fails| Failure["Red Failed label or restored draft · Plain inline error"]
 ```
 
@@ -303,7 +319,13 @@ flowchart LR
     Zone["Desktop time zone · WSL core, agent shells and Shared Computer follow it"] --> Schedules
     Schedules -->|Due| Runtime["Local scheduler · Select eligible occurrences"]
     Runtime -->|Reminder| Reminder["Independent delivery · Run history and notification saved together"] --> Chat
-    Runtime -->|Instruction| Run["Isolated provider run with scoped browser tools"]
+    Runtime -->|Instruction| Access{"Schedule access · chosen by the Viber in trigger"}
+    Access -->|Read-only · default| Run["Isolated provider run with scoped browser tools"]
+    Access -->|Workspace write · only if the Viber may write| Write["Run in the chat's workspace with the Viber's permission mode"]
+    Write -->|Unapproved action or safety floor| Approval["Permission card in session or team chat · schedule shows Needs approval"]
+    Approval -->|Allow| Write
+    Approval -->|Deny, pause, timeout or app quit| Closed["Action denied · run fails closed"]
+    Runtime -->|Previous run still running or awaiting approval| Skip["Skip firing"]
     Run --> Verified["Verify the exact saved target"]
     Verified -->|Result or meaningful change| Chat
     Run -->|Sign-in needed| Takeover["Chat sign-in card · opens the site in Shared Computer"]
@@ -368,7 +390,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Providers["AI Providers → Configure Claude Code"] --> Probe["Detect Claude Code version in sandbox"]
+    Providers["AI Providers → Configure Claude Code"] --> Probe["Detect Claude Code version"]
     Probe --> API["Claude API key"]
     Probe --> Subscription["Claude Code subscription · shares the claude CLI login"]
     Subscription --> Picker
@@ -380,7 +402,7 @@ flowchart LR
     Stop -->|Session unavailable| NewMessage["Send a new message · original prompt stays editable"]
     CLI -->|Transcript not saved| Lost["Inline error · send a new message to start a fresh session in the same chat"]
     CLI -->|Fable Console credit error| Credits["Choose another model or open Claude Console Billing"]
-    Probe --> Error["Installation or sandbox diagnostic"]
+    Probe --> Error["Installation diagnostic"]
     Transcript[("Vibestar-owned Claude transcript")] --> Removal["Remove with Viber or Team"]
     Clear["/clear"] --> Session["Start a fresh session"]
 ```
@@ -429,4 +451,39 @@ sequenceDiagram
         Note over Chat,Core: Stop or /clear in the waiting chat ends the wait · the delegated work keeps running
     end
     Note over Core: After restart: queued messages stay queued · posted ones are never sent again · they keep a recorded reply, failure or stop, others interrupted · waits are kept and resume the sender, unless its suspended turn was interrupted and awaits the user's recovery choice
+```
+
+```mermaid
+flowchart TD
+    Picker["Composer · Permissions picker · locked while a turn runs"] --> Mode{"Effective mode, fixed when the turn starts<br/>chat or team send → Viber → Default permissions · unknown value → Supervised"}
+    Mode --> Supervised["Supervised · ask before commands and edits<br/>Claude default · Codex workspace-write + review · Antigravity plan"]
+    Mode --> Edits["Auto-accept edits · ask before other commands<br/>Claude acceptEdits · Codex workspace-write + review"]
+    Mode --> Auto["Auto · provider approves routine actions, asks when unsure<br/>Claude auto · Codex on-request"]
+    Mode --> Full["Full access · no prompts<br/>Claude bypassPermissions · Codex unrestricted sandbox"]
+    Tool["Provider tool call · native payload only, never its title<br/>Claude · Codex · OpenCode · Antigravity · run_shell"] --> Floor{"Safety floor · fixed never-allow list, best effort<br/>sudo, su, doas, pkexec, run0 · recursive rm, chmod, chown of /, ~ or protected paths<br/>mkfs, wipefs, writes to devices · downloads piped into a shell or interpreter<br/>protected paths: credentials, agent config, shell startup files, host sockets, Vibestar data<br/>credential CLIs · docker/podman mounts or --privileged · crontab, systemctl --user enable, at<br/>edits outside the workspace or with unknown files · commands with no structured text<br/>commands it cannot parse or over 16 KiB"}
+    Floor -->|Yes · allow once only| Card
+    Floor -->|No| Allowed{"Mode, then session grants, then exact saved command + folder"}
+    Allowed -->|Allowed| Run["Run in the command's folder"]
+    Allowed -->|Needs approval| Card["Permission card · Waiting for approval"]
+    Card -->|Allow once| Run
+    Card -->|Allow for session · hidden for safety floor or truncated command| Run
+    Card -->|Always allow · hidden for safety floor or truncated command| Run
+    Card -->|Deny, Stop, turn end, app quit or provider withdraws| Denied["Denied"]
+    Background["Read-only scheduled and utility runs · saved mode ignored"] -->|Workspace reads only · never prompts · anything else is denied| Denied
+    Writable["Workspace-write schedules · Viber's saved mode and allowlist"] --> Floor
+    Outside["Outside triggers · GitHub watch investigations"] -->|Clamped to Supervised| Floor
+    Socket["Vibestar tool socket"] -->|Token minted per turn · other turns' or expired tokens rejected| Tools["Vibestar tools"]
+```
+
+```mermaid
+flowchart TD
+    Need["Viber needs an API key, token or password for a command<br/>request_secret · reason + env var name"] --> Name{"Uppercase name, not reserved<br/>PATH, HOME, NODE_OPTIONS, LD_*, GIT_*, VIBESTAR_* …"}
+    Name -->|Rejected| Error["Tool error · no card"]
+    Name -->|Valid| SecretCard["Secret card in the Viber chat, or team chat for Claude members · Waiting for a secret<br/>reason · env var · masked input · Provide · Deny"]
+    SecretCard -->|Provide| Memory["Held in core memory for this turn only · never in chat, history, events or disk"]
+    Memory --> Env["Set as the env var for run_shell and run_workspace_command"]
+    Memory --> Mask["Masked as [REDACTED] in every command and provider output"]
+    Memory --> Model["Viber sees only: provided · env var name"]
+    SecretCard -->|Deny, Stop, turn end or app quit| Denied["Viber sees: denied · card removed"]
+    Env --> End["Turn ends · value dropped · masking released"]
 ```

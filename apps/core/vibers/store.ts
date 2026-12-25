@@ -3,7 +3,7 @@ import { searchHistory } from "./continuity/history-search";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 
-import { AdeError, now, providerIds, type WorkspaceAssignment } from "../domain";
+import { AdeError, now, providerIds, type Repository, type WorkspaceAssignment } from "../domain";
 import type { Database } from "../storage/database";
 import { redact } from "../execution/runtime/process";
 import {
@@ -286,13 +286,16 @@ export class ViberSessionStore {
     });
   };
 
-  /** Keeps the model picked in a chat so a team member following that chat uses it too. */
+  /**
+   * Keeps the model picked in a chat so a team member following that chat uses it too.
+   * Providers fix their permission flags when a turn starts, so no selection changes mid-turn.
+   */
   select = (
     sessionId: string,
     profileId: string,
     selection: z.infer<typeof ConversationSelectionSchema>,
   ) => {
-    this.writableSession(sessionId, profileId);
+    this.writableSession(sessionId, profileId, "changing its model or permission mode");
     this.saveSelection(sessionId, selection);
   };
 
@@ -365,7 +368,7 @@ export class ViberSessionStore {
     if (
       workspace.kind !== "general" ||
       workspace.repo_id !== row.repository_id ||
-      workspace.workspace_mode ||
+      (workspace.workspace_mode && workspace.workspace_mode !== "local") ||
       !workspace.id ||
       workspace.id === sessionId
     ) {
@@ -373,6 +376,42 @@ export class ViberSessionStore {
     }
 
     return workspace;
+  };
+
+  attachRepository = (sessionId: string, repository: Repository) => {
+    const previous = this.workspace(sessionId);
+    if (previous.repo_id === repository.id) {
+      return previous;
+    }
+
+    if (
+      previous.repo_id ||
+      repository.connected === false ||
+      repository.clone_status === "cloning"
+    ) {
+      throw new AdeError(
+        "repository_missing",
+        "This conversation requires a connected repository.",
+      );
+    }
+
+    const workspace = ViberWorkspaceSchema.parse({
+      ...previous,
+      repo_id: repository.id,
+      base_branch: repository.base_branch,
+      workspace_kind: undefined,
+      worktree_path: "",
+      managed_removal_identity: undefined,
+    });
+
+    this.db.run(
+      "UPDATE viber_sessions SET repository_id=?, workspace=? WHERE id=? AND repository_id IS NULL",
+      repository.id,
+      JSON.stringify(workspace),
+      sessionId,
+    );
+
+    return this.workspace(sessionId);
   };
 
   saveWorkspace = (sessionId: string, workspace: ViberWorkspace | WorkspaceAssignment) => {
@@ -547,7 +586,7 @@ export class ViberSessionStore {
     return session;
   };
 
-  writableSession = (sessionId: string, profileId: string) => {
+  writableSession = (sessionId: string, profileId: string, action = "sending another message") => {
     const session = this.activeSession(sessionId, profileId);
     if (
       this.db.all(
@@ -555,10 +594,7 @@ export class ViberSessionStore {
         sessionId,
       ).length
     ) {
-      throw new AdeError(
-        "busy",
-        "Wait for this Viber session to finish before sending another message.",
-      );
+      throw new AdeError("busy", `Wait for this Viber session to finish before ${action}.`);
     }
 
     return session;
@@ -566,7 +602,7 @@ export class ViberSessionStore {
 
   clearContext = (sessionId: string, profileId: string, requestId: string) =>
     this.db.transaction(() => {
-      this.writableSession(sessionId, profileId);
+      this.writableSession(sessionId, profileId, "clearing its context");
       const timestamp = now();
 
       this.db.run(
@@ -1140,6 +1176,10 @@ export class ViberSessionStore {
         sessionId,
       )[0];
 
+      if (!owner) {
+        throw new AdeError("not_found", "Viber session not found.");
+      }
+
       const session = this.session(sessionId, owner.profile_id);
       if (session.threads[provider]?.thread_id === threadId) {
         const threads = { ...session.threads };
@@ -1274,9 +1314,13 @@ export class ViberSessionStore {
         threadId,
       )[0];
 
-      const session = row && this.session(sessionId, row.profile_id);
-      const saved = session?.threads[row.provider];
-      if (!session || saved?.thread_id !== threadId) {
+      if (!row) {
+        return;
+      }
+
+      const session = this.session(sessionId, row.profile_id);
+      const saved = session.threads[row.provider];
+      if (saved?.thread_id !== threadId) {
         return;
       }
 

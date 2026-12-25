@@ -1,19 +1,23 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, realpath } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { request as httpRequest } from "node:http";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 
 import { AdeError } from "../../../domain";
-import { sharedFilesMount } from "../../../computers/contracts";
 import { StreamRedactor } from "../../output/stream-redactor";
-import { inside } from "../../../workspace/paths";
+import type { PermissionMode } from "../../permissions/contracts";
+import { allPathsInsideWorkspace, checkSafetyFloor } from "../../permissions/safety";
+import { classifyToolCall } from "../../permissions/tool";
+import { nativeToolTokenHeader, readNativeToolToken } from "../../../tools/transport";
 import {
   claudeApiKeyInstructions,
-  claudeConfig,
   claudeLoginInstructions,
+  claudeNativePath,
   isValidClaudeApiKey,
   type ClaudeTurn,
 } from "./claude";
@@ -26,24 +30,6 @@ import {
 import { OutputBudget } from "../../output/bounded-output";
 
 const write = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
-
-const existingPath = async (path: string, create: boolean) => {
-  let current = path;
-  while (create) {
-    try {
-      await lstat(current);
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-
-      current = dirname(current);
-    }
-  }
-
-  return realpath(current);
-};
 
 export const findClaudeTranscript = async (configDir: string, sessionId: string) => {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(sessionId)) {
@@ -104,34 +90,141 @@ const usableClaudeTranscript = (configDir: string, sessionId: string) =>
     return undefined;
   });
 
+/**
+ * Maps a Vibestar mode to Claude's native mode. The PreToolUse policy hook still runs the safety
+ * floor before Claude's own approval, so acceptEdits and bypassPermissions never skip it. Without
+ * the Vibestar prompt tool nothing can reach the broker, so Claude never widens its own approvals.
+ * A read-only background turn has no one to ask.
+ */
+export const claudePermissionMode = (
+  mode?: PermissionMode,
+  quiet?: boolean,
+  promptTool = false,
+) => {
+  if (quiet) {
+    return "dontAsk";
+  }
+
+  if (!promptTool) {
+    return "default";
+  }
+
+  switch (mode) {
+    case "edits":
+      return "acceptEdits";
+    case "auto":
+      return "auto";
+    case "full":
+      return "bypassPermissions";
+    default:
+      return "default";
+  }
+};
+
+/** How long Claude waits for the policy hook, which can wait for the user to answer a prompt. */
+const claudeToolPolicyTimeoutSeconds = 1800;
+
+const requestBrokerDecision = (
+  socketPath: string,
+  token: string,
+  toolName: string,
+  toolInput: Record<string, unknown>,
+) =>
+  new Promise<{ behavior: "allow" | "deny"; message?: string }>((resolveDecision) => {
+    const options = {
+      socketPath,
+      method: "POST",
+      path: "/",
+      agent: false,
+      headers: { [nativeToolTokenHeader]: token },
+    };
+
+    const req = httpRequest(options, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+
+      res.on("end", () => {
+        try {
+          const parsed = object(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          if (parsed.behavior === "allow") {
+            resolveDecision({ behavior: "allow" });
+            return;
+          }
+
+          resolveDecision({
+            behavior: "deny",
+            message:
+              typeof parsed.message === "string"
+                ? parsed.message
+                : "Permission denied by safety floor.",
+          });
+        } catch {
+          resolveDecision({ behavior: "deny", message: "Permission broker response was invalid." });
+        }
+      });
+    });
+
+    req.on("error", () => {
+      resolveDecision({ behavior: "deny", message: "Permission broker is unavailable." });
+    });
+
+    req.end(
+      JSON.stringify({
+        name: "permission_prompt",
+        arguments: { tool_name: toolName, input: toolInput },
+      }),
+    );
+  });
+
+/**
+ * Pre-checks a Claude Code tool call. "allow" leaves the decision to Claude's permission mode and
+ * the Vibestar permission prompt tool; "ask" must be confirmed through the broker before it runs.
+ */
 export const claudeToolAllowed = async (
   input: Record<string, unknown>,
   cwd: string,
   scopes: string[],
   tools: string[],
   nativeTools: string[],
-) => {
+  vibestarRoot = "",
+): Promise<{ decision: "allow" | "ask" | "block"; reason?: string }> => {
   const name = input.tool_name;
   if (input.hook_event_name !== "PreToolUse" || typeof name !== "string") {
-    return false;
+    return { decision: "block", reason: "Invalid PreToolUse hook payload." };
   }
 
   if (nativeTools.includes(name)) {
-    return true;
+    return { decision: "allow" };
   }
 
   if (!tools.includes(name)) {
-    return false;
+    return { decision: "block", reason: "The requested tool is not enabled for this turn." };
   }
 
-  const args = object(input.tool_input);
-  const path = name === "Glob" || name === "Grep" ? (args.path ?? cwd) : args.file_path;
-  if (typeof path !== "string" || path.length > 4096) {
-    return false;
+  const classified = classifyToolCall(name, object(input.tool_input));
+
+  const safetyFloor = await checkSafetyFloor({
+    kind: classified.kind,
+    tool: name,
+    command: classified.command,
+    cwd,
+    paths: classified.paths,
+    workspaceRoots: scopes,
+    vibestarRoot,
+  });
+
+  if (safetyFloor) {
+    return { decision: "ask", reason: safetyFloor };
   }
 
-  const target = await existingPath(resolve(cwd, path), name === "Write").catch(() => null);
-  return target !== null && scopes.some((scope) => target === scope || inside(scope, target));
+  if (
+    classified.kind === "read" &&
+    !(await allPathsInsideWorkspace(cwd, classified.paths, scopes))
+  ) {
+    return { decision: "ask", reason: "Reads outside the active workspace require approval." };
+  }
+
+  return { decision: "allow" };
 };
 
 export const runClaudeToolPolicy = async () => {
@@ -145,12 +238,51 @@ export const runClaudeToolPolicy = async () => {
     input += chunk;
   }
 
-  const { cwd, scopes, tools, nativeTools } = JSON.parse(process.argv[3]);
-  if (await claudeToolAllowed(object(JSON.parse(input)), cwd, scopes, tools, nativeTools)) {
+  const { cwd, scopes, tools, nativeTools, vibestarRoot, socket, tokenFile } = JSON.parse(
+    process.argv[3] ?? "",
+  ) as {
+    cwd: string;
+    scopes: string[];
+    tools: string[];
+    nativeTools: string[];
+    vibestarRoot: string;
+    socket?: string;
+    tokenFile?: string;
+  };
+
+  const payload = object(JSON.parse(input));
+  const check = await claudeToolAllowed(payload, cwd, scopes, tools, nativeTools, vibestarRoot);
+  if (check.decision === "allow") {
     process.exitCode = 0;
-  } else {
-    process.stderr.write("The requested tool or path is outside the Viber workspace policy.\n");
+    return;
   }
+
+  if (check.decision === "ask" && socket && tokenFile && typeof payload.tool_name === "string") {
+    const decision = await requestBrokerDecision(
+      socket,
+      await readNativeToolToken(tokenFile),
+      payload.tool_name,
+      object(payload.tool_input),
+    );
+
+    if (decision.behavior === "allow") {
+      process.stdout.write(
+        JSON.stringify({
+          hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" },
+        }),
+      );
+
+      process.exitCode = 0;
+      return;
+    }
+
+    process.stderr.write(`${decision.message || check.reason}\n`);
+    return;
+  }
+
+  process.stderr.write(
+    `${check.reason || "The requested tool or path is outside the Viber workspace policy."}\n`,
+  );
 };
 
 export const claudeArguments = (
@@ -159,10 +291,14 @@ export const claudeArguments = (
   sessionId: string,
   transcript?: string,
 ) => {
-  const tools = turn.background
-    ? []
-    : ["Read", "Glob", "Grep", ...(turn.access === "workspace-write" ? ["Edit", "Write"] : [])];
+  const quiet = turn.background && turn.access === "read-only";
+  const readTools = quiet ? [] : ["Read", "Glob", "Grep"];
 
+  const tools = quiet
+    ? []
+    : [...readTools, "Bash", ...(turn.access === "workspace-write" ? ["Edit", "Write"] : [])];
+
+  // Vibestar tools are mediated by Vibestar itself; shell tools ask the broker before they run.
   const nativeTools = turn.nativeTools
     ? (turn.nativeToolNames ?? []).map((name) => `mcp__vibestar__${name}`)
     : [];
@@ -171,12 +307,26 @@ export const claudeArguments = (
     nativeTools.push("StructuredOutput");
   }
 
-  const shared = turn.sharedComputer && cwd !== sharedFilesMount ? [sharedFilesMount] : [];
-  const policy = { cwd, scopes: [cwd, ...shared], tools, nativeTools };
+  const shared =
+    turn.sharedComputer && turn.sharedComputerFiles && cwd !== turn.sharedComputerFiles
+      ? [turn.sharedComputerFiles]
+      : [];
+
+  const policy = {
+    cwd,
+    scopes: [cwd, ...shared],
+    tools,
+    nativeTools,
+    vibestarRoot: turn.vibestarRoot ?? "",
+    ...(turn.nativeToolSocket ? { socket: turn.nativeToolSocket } : {}),
+    ...(turn.nativeToolTokenFile ? { tokenFile: turn.nativeToolTokenFile } : {}),
+  };
 
   const command = [process.execPath, __filename, "--claude-tool-policy", JSON.stringify(policy)]
     .map((arg) => "'" + arg.replaceAll("'", "'\\''") + "'")
     .join(" ");
+
+  const hasPermissionPromptTool = nativeTools.includes("mcp__vibestar__permission_prompt");
 
   return [
     "--print",
@@ -193,15 +343,35 @@ export const claudeArguments = (
     "",
     "--strict-mcp-config",
     "--permission-mode",
-    "dontAsk",
+    claudePermissionMode(
+      turn.permissionMode,
+      quiet || (turn.background && !hasPermissionPromptTool),
+      hasPermissionPromptTool,
+    ),
+    ...(hasPermissionPromptTool
+      ? ["--permission-prompt-tool", "mcp__vibestar__permission_prompt"]
+      : []),
     "--tools",
     tools.join(","),
     "--settings",
     JSON.stringify({
       disableClaudeAiConnectors: true,
       autoMemoryEnabled: false,
-      permissions: { allow: [...tools, ...nativeTools] },
-      hooks: { PreToolUse: [{ hooks: [{ type: "command", command, onFailure: "block" }] }] },
+      permissions: { allow: [...readTools, ...nativeTools] },
+      hooks: {
+        PreToolUse: [
+          {
+            hooks: [
+              {
+                type: "command",
+                command,
+                timeout: claudeToolPolicyTimeoutSeconds,
+                onFailure: "block",
+              },
+            ],
+          },
+        ],
+      },
     }),
     ...(turn.nativeTools
       ? ["--mcp-config", JSON.stringify({ mcpServers: { vibestar: turn.nativeTools } })]
@@ -486,7 +656,7 @@ const claudeStartupError = (stderr: string, model: string, authMode: ClaudeAuthM
 export const runClaudeWorker = async (
   input: Readable = process.stdin,
   emit: (value: unknown) => void = write,
-  configDir = claudeConfig,
+  configDir = process.env.CLAUDE_CONFIG_DIR || claudeNativePath(homedir()),
 ) => {
   const executable = process.env.VIBESTAR_CLAUDE_EXECUTABLE;
   if (!executable) {
@@ -541,7 +711,7 @@ export const runClaudeWorker = async (
       cwd,
       env: {
         PATH: process.env.PATH,
-        HOME: configDir,
+        HOME: process.env.HOME || homedir(),
         LANG: process.env.LANG,
         TZ: process.env.TZ,
         CLAUDE_CONFIG_DIR: configDir,

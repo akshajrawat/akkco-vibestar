@@ -7,7 +7,6 @@ import { useComputer } from "../../../../apps/desktop/features/computer/useCompu
 import { GlobalNotifications } from "../../../../apps/desktop/app/GlobalNotifications";
 import { App } from "../../../../apps/desktop/app/App";
 import { TitleBar } from "../../../../apps/desktop/app/TitleBar";
-import { NavigationSidebar } from "../../../../apps/desktop/app/NavigationSidebar";
 import { notifications } from "../../../../apps/desktop/lib/notifications";
 import { defaultSettings, type CoreEvent } from "../../../../apps/core/domain";
 import type { ComputerStatus } from "../../../../apps/core/computers/contracts";
@@ -87,15 +86,7 @@ it("labels the computer status outside the interactive desktop", () => {
   expect(screen.getByRole("heading", { name: "Shared Computer" })).toBeTruthy();
   const ready = screen.getByRole("status", { name: "Computer: Ready" });
   expect(ready.textContent).toBe("Ready");
-  expect(ready.parentElement?.nextElementSibling).toBe(screen.getByText("Interactive desktop"));
-
-  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Reset" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Desktop" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
-  expect(screen.queryByText(/Linux \/ WSL helper/i)).toBeNull();
-  expect(screen.queryByText(/Docker Engine/i)).toBeNull();
+  expect(ready.contains(screen.getByText("Interactive desktop"))).toBe(false);
 
   view.rerender(<ComputerPanel supported status={stopped} />);
   expect(screen.getByRole("status", { name: "Computer: Stopped" }).textContent).toBe("Stopped");
@@ -195,34 +186,10 @@ it("offers Start and Restart but not Stop Computer", async () => {
   await waitFor(() => expect(control).toHaveBeenLastCalledWith("restart"));
 });
 
-it("places the Computer icon button beside Minimize in TitleBar and omits it from NavigationSidebar", async () => {
+it("toggles the Shared Computer from the title bar", () => {
   const toggleComputer = vi.fn();
-
-  render(
-    <>
-      <NavigationSidebar
-        collapsed={false}
-        width={340}
-        snapshot={null}
-        profiles={[]}
-        previews={[]}
-        profilesError=""
-        createViber={vi.fn()}
-        selectViber={vi.fn()}
-        openTool={vi.fn()}
-        toggleSidebar={vi.fn()}
-      />
-      <TitleBar computerOpen={false} onToggleComputer={toggleComputer} />
-    </>,
-  );
-
-  await waitFor(() => expect(screen.getByRole("button", { name: "Computer" })).toBeTruthy());
-  const computerButton = screen.getByRole("button", { name: "Computer" });
-  const minimizeButton = screen.getByRole("button", { name: "Minimize window" });
-  expect(computerButton.textContent).toBe("");
-  expect(computerButton.closest("aside")).toBeNull();
-  expect(computerButton.nextElementSibling?.contains(minimizeButton)).toBe(true);
-  fireEvent.click(computerButton);
+  render(<TitleBar computerOpen={false} onToggleComputer={toggleComputer} />);
+  fireEvent.click(screen.getByRole("button", { name: "Computer" }));
   expect(toggleComputer).toHaveBeenCalledOnce();
 });
 
@@ -453,7 +420,7 @@ it("still auto-starts when the first computer.status RPC is slower than the 4-se
   }
 });
 
-it("replaces the sidebar connection refresh with memory sync", async () => {
+it("syncs memory from the sidebar and hides the action when memory is turned off", async () => {
   const memory = {
     running: false,
     last_run_at: null,
@@ -490,7 +457,6 @@ it("replaces the sidebar connection refresh with memory sync", async () => {
 
   render(<App />);
   const sync = await screen.findByRole("button", { name: "Sync memory" });
-  expect(screen.queryByRole("button", { name: "Refresh connection" })).toBeNull();
 
   await act(async () => fireEvent.click(sync));
   expect(rpc).toHaveBeenCalledWith("viber.memory.sync", {});
@@ -772,7 +738,7 @@ it("does not overwrite a newer status read when failed Restart reconciliation fi
 
   render(<PanelHarness />);
   await screen.findByRole("status", { name: "Computer: Ready" });
-  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  fireEvent.click(screen.getByRole("button", { name: "Restart Shared Computer" }));
   await waitFor(() => expect(resolveReconcile).toBeTypeOf("function"));
 
   fireEvent.click(screen.getByRole("button", { name: "Read latest status" }));

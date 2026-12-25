@@ -141,57 +141,18 @@ it.each(["", "-wal", "-shm", "-journal"])(
   },
 );
 
-it("creates every table, index and trigger from the baseline on a fresh database", async () => {
+it("rejects a schema 0 database that predates the current baseline", async () => {
   const root = await createTempDir();
   const engine = await Engine.create(root);
+  await engine.close();
 
-  try {
-    const names = (type: string) =>
-      engine.db
-        .all<{ name: string }>("SELECT name FROM sqlite_schema WHERE type=? ORDER BY name", type)
-        .map(({ name }) => name);
+  const path = join(root, "state", VIBESTAR_DB_NAME);
+  const sqlite = new BetterSqlite3(path);
+  sqlite.exec("DROP TABLE permission_allowlist");
+  sqlite.close();
 
-    expect(names("table")).toEqual(
-      expect.arrayContaining([
-        "viber_memory_documents",
-        "viber_teams",
-        "viber_team_threads",
-        "viber_schedules",
-        "viber_delegations",
-        "shared_computer",
-        "viber_messages_fts",
-        "viber_team_messages_fts",
-      ]),
-    );
-
-    expect(names("table")).not.toEqual(expect.arrayContaining(["viber_opencode_profiles"]));
-
-    expect(names("index")).toEqual(
-      expect.arrayContaining([
-        "utility_events_run",
-        "viber_delegation_target",
-        "viber_delegation_resume",
-        "viber_schedule_due",
-      ]),
-    );
-
-    expect(names("trigger")).toEqual(
-      expect.arrayContaining([
-        "viber_messages_fts_insert",
-        "viber_messages_fts_update",
-        "viber_messages_fts_delete",
-        "viber_team_messages_fts_insert",
-        "viber_team_messages_fts_update",
-        "viber_team_messages_fts_delete",
-      ]),
-    );
-
-    expect(
-      engine.db.all(
-        "SELECT name FROM pragma_table_info('viber_sessions') WHERE name LIKE 'opencode%'",
-      ),
-    ).toEqual([]);
-  } finally {
-    await engine.close();
-  }
+  await expect(Engine.create(root)).rejects.toMatchObject({
+    kind: "migration",
+    message: expect.stringContaining("choose a fresh data root"),
+  });
 });

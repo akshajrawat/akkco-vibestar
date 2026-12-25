@@ -1,15 +1,85 @@
 import { dirname } from "node:path";
-import { sharedFilesMount, sharedServicesMount } from "../../../computers/contracts";
 import type { NormalizedEvent } from "../../../domain";
+import type { PermissionDecision } from "../../permissions/contracts";
+import { classifyToolCall } from "../../permissions/tool";
 import { contextReading, object, type AgentRunRequest, type ContextTelemetry } from "../contracts";
 
-export const sharedDirectories = (request: Pick<AgentRunRequest, "sharedComputer" | "access">) =>
-  request.sharedComputer
+export const sharedDirectories = (
+  request: Pick<AgentRunRequest, "sharedComputer" | "sharedComputerPaths" | "access">,
+) =>
+  request.sharedComputer && request.sharedComputerPaths
     ? [
-        sharedFilesMount,
-        ...(request.access === "workspace-write" ? [dirname(sharedServicesMount)] : []),
+        request.sharedComputerPaths.files,
+        ...(request.access === "workspace-write" && request.sharedComputerPaths.socket
+          ? [dirname(request.sharedComputerPaths.socket)]
+          : []),
       ]
     : [];
+
+/**
+ * Maps a broker decision onto the agent's offered options. Only one-time options are chosen so the
+ * agent never remembers a grant that would skip the broker and its safety floor on later calls.
+ */
+export type AcpPermissionOutcome =
+  { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
+
+const selectAcpPermissionOption = (
+  options: Record<string, unknown>[],
+  decision: PermissionDecision,
+): AcpPermissionOutcome => {
+  const kind = decision === "deny" ? "reject_once" : "allow_once";
+  const optionId = options.find((option) => option.kind === kind)?.optionId;
+  return typeof optionId === "string"
+    ? { outcome: "selected", optionId }
+    : { outcome: "cancelled" };
+};
+
+/** ACP's notification that the agent no longer needs an answer to one of its requests. */
+export const acpCancelRequestMethod = "$/cancel_request";
+
+/**
+ * Answers an ACP session/request_permission request through the broker. Only a tool name from the
+ * agent's native payload can exempt a Vibestar tool (its shell tools ask the broker themselves);
+ * a title is display text, so a call identified only by its title is decided by the broker.
+ */
+export const answerAcpPermission = (
+  request: Pick<AgentRunRequest, "onPermissionRequest">,
+  params: Record<string, unknown>,
+  tracked: { name: unknown; kind: unknown } | undefined,
+  reply: (outcome: AcpPermissionOutcome) => void,
+  signal?: AbortSignal,
+  isVibestarTool?: (name: unknown) => boolean,
+) => {
+  const call = object(params.toolCall);
+  const options = Array.isArray(params.options) ? params.options.map(object) : [];
+  const knownName = call.name ?? tracked?.name;
+  if (isVibestarTool?.(knownName)) {
+    reply(selectAcpPermissionOption(options, "allow_once"));
+    return;
+  }
+
+  const name = knownName ?? call.title;
+  if (!request.onPermissionRequest || typeof name !== "string") {
+    reply({ outcome: "cancelled" });
+    return;
+  }
+
+  const kind = call.kind ?? tracked?.kind;
+  const title = typeof call.title === "string" ? call.title : undefined;
+
+  const classified = classifyToolCall(
+    name,
+    object(call.rawInput),
+    typeof kind === "string" ? kind : undefined,
+    title,
+    call.locations,
+  );
+
+  void request.onPermissionRequest({ tool: name, ...classified, signal }).then(
+    (decision) => reply(selectAcpPermissionOption(options, decision)),
+    () => reply({ outcome: "cancelled" }),
+  );
+};
 
 export const isResponse = (raw: Record<string, unknown>) =>
   raw.jsonrpc === "2.0" && raw.method === undefined;
@@ -85,13 +155,14 @@ export const acpNormalize = (
     if ((type === "tool_call" || type === "tool_call_update") && update.toolCallId != null) {
       const prior = tools.get(update.toolCallId);
 
+      // Only an agent-reported name identifies the tool; its title is display text.
       const classification = {
-        name: update.name ?? prior?.name ?? update.title,
+        name: update.name ?? prior?.name,
         kind: update.kind ?? prior?.kind,
       };
 
       tools.set(update.toolCallId, classification);
-      update = { ...update, ...classification };
+      update = { ...update, ...classification, name: classification.name ?? update.title };
     }
 
     if (type === "tool_call" || type === "tool_call_update") {

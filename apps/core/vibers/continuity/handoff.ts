@@ -65,7 +65,7 @@ export const selectHistory = (items: HistoryItem[], budget = handoffBudget()) =>
     }
 
     const item = items[index];
-    if (item.content.length > remaining) {
+    if (!item || item.content.length > remaining) {
       return;
     }
 
@@ -84,11 +84,16 @@ export const selectHistory = (items: HistoryItem[], budget = handoffBudget()) =>
     index >= 0 && (latestUser < 0 || latestAssistant < 0);
     index--
   ) {
-    if (items[index].role === "user" && latestUser < 0) {
+    const item = items[index];
+    if (!item) {
+      continue;
+    }
+
+    if (item.role === "user" && latestUser < 0) {
       latestUser = index;
     }
 
-    if (items[index].role === "assistant" && latestAssistant < 0) {
+    if (item.role === "assistant" && latestAssistant < 0) {
       latestAssistant = index;
     }
   }

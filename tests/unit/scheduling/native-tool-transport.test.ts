@@ -5,10 +5,18 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { ViberSchedules } from "../../../apps/core/scheduling/scheduler";
 import { schedulingTools } from "../../../apps/core/tools/scheduling/tools";
-import { openNativeTools, type NativeTool } from "../../../apps/core/tools/transport";
+import {
+  nativeToolTokenFile,
+  nativeToolTokenHeader,
+  openNativeTools,
+  readNativeToolToken,
+  type NativeTool,
+} from "../../../apps/core/tools/transport";
 import { ScheduledOutputSchema } from "../../../apps/core/scheduling/output";
+import { defined } from "../../helpers/defined";
 
 const withTools = async (
   tools: NativeTool[],
@@ -28,11 +36,32 @@ const withTools = async (
   }
 };
 
+type Transport = Awaited<ReturnType<typeof openNativeTools>>;
+
+const tokenHeaders = async (transport: Transport) => ({
+  [nativeToolTokenHeader]: await readNativeToolToken(nativeToolTokenFile(transport.directory)),
+});
+
+const post = (socket: string, headers: Record<string, string>, body: string) =>
+  new Promise<number | undefined>((resolve, reject) => {
+    const req = request(
+      { socketPath: socket, method: "POST", path: "/", agent: false, headers },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode));
+      },
+    );
+
+    req.on("error", reject);
+    req.end(body);
+  });
+
 const exchange = async (
   { server, socket }: Awaited<ReturnType<typeof openNativeTools>>,
   calls: { method: string; params?: object }[],
 ) => {
-  const [script, , definitions] = server.args;
+  const script = defined(server.args[0], "bridge script");
+  const definitions = defined(server.args[2], "bridge definitions");
   const bridge = spawn(process.execPath, [script, socket, definitions], { stdio: "pipe" });
   const closed = once(bridge, "close");
   const output: Buffer[] = [];
@@ -64,7 +93,8 @@ const call = (name: string, args: object) => ({
   params: { name, arguments: args },
 });
 
-const toolReply = (reply: { content: { text: string }[] }) => JSON.parse(reply.content[0].text);
+const toolReply = (reply: { content: { text: string }[] }) =>
+  JSON.parse(defined(reply.content[0], "tool reply content").text);
 
 it("advertises and enforces the trigger action fields and combined encoded limit", async () => {
   const trigger = vi.fn(() => ({ schedules: [] }));
@@ -90,7 +120,7 @@ it("advertises and enforces the trigger action fields and combined encoded limit
 
   const observations = create.initial_result.observations;
   const bytes = Buffer.byteLength(JSON.stringify({ name: "trigger", arguments: create }));
-  observations[1].value = "a".repeat(128 * 1024 - bytes);
+  defined(observations[1], "second observation").value = "a".repeat(128 * 1024 - bytes);
 
   await withTools(
     schedulingTools(schedules, scope, () => undefined),
@@ -175,21 +205,124 @@ it("accepts the largest escaped scheduled result and rejects a request over the 
       expect(toolReply(reply)).toEqual({ ok: true, result: { saved: true } });
       expect(save).toHaveBeenCalledWith(result, expect.any(AbortSignal));
 
-      const status = await new Promise<number | undefined>((resolve, reject) => {
-        const req = request(
-          { socketPath: transport.socket, method: "POST", path: "/", agent: false },
-          (res) => {
-            res.resume();
-            res.on("end", () => resolve(res.statusCode));
-          },
-        );
-
-        req.on("error", reject);
-        req.end("{}" + " ".repeat(6 * 1024 * 1024 - 1));
-      });
+      const status = await post(
+        transport.socket,
+        await tokenHeaders(transport),
+        "{}" + " ".repeat(6 * 1024 * 1024 - 1),
+      );
 
       expect(status).toBe(413);
       expect(save).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+it("aborts a tool call when its caller disconnects or the MCP client cancels it", async () => {
+  const started = new Set<string>();
+  const aborted = new Set<string>();
+
+  const waiting: NativeTool = {
+    name: "wait",
+    description: "Waits until the call is abandoned.",
+    input: z.object({ id: z.string() }),
+    run: (input, signal) =>
+      new Promise((resolve) => {
+        const { id } = input as { id: string };
+        started.add(id);
+
+        signal.addEventListener("abort", () => {
+          aborted.add(id);
+          resolve(null);
+        });
+      }),
+  };
+
+  await withTools([waiting], async (transport) => {
+    const direct = request({
+      socketPath: transport.socket,
+      method: "POST",
+      path: "/",
+      headers: await tokenHeaders(transport),
+    });
+
+    direct.on("error", () => {});
+    direct.end(JSON.stringify({ name: "wait", arguments: { id: "socket" } }));
+    await vi.waitFor(() => expect(started).toContain("socket"));
+    direct.destroy();
+    await vi.waitFor(() => expect(aborted).toContain("socket"));
+
+    const script = defined(transport.server.args[0], "bridge script");
+    const definitions = defined(transport.server.args[2], "bridge definitions");
+
+    const bridge = spawn(process.execPath, [script, transport.socket, definitions], {
+      stdio: "pipe",
+    });
+
+    const closed = once(bridge, "close");
+    const output: Buffer[] = [];
+    bridge.stdout.on("data", (chunk: Buffer) => output.push(chunk));
+
+    bridge.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", id: 7, ...call("wait", { id: "bridge" }) }) + "\n",
+    );
+
+    await vi.waitFor(() => expect(started).toContain("bridge"));
+
+    bridge.stdin.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "notifications/cancelled",
+        params: { requestId: 7 },
+      }) + "\n",
+    );
+
+    await vi.waitFor(() => expect(aborted).toContain("bridge"));
+    expect(await closed).toEqual([0, null]);
+    // A cancelled MCP request gets no response.
+    expect(Buffer.concat(output).toString("utf8")).toBe("");
+  });
+});
+
+it("accepts only the current turn's capability token on the tool socket", async () => {
+  const run = vi.fn(() => "done");
+  const check: NativeTool = { name: "check", description: "Check.", input: z.object({}), run };
+  const body = JSON.stringify({ name: "check", arguments: {} });
+
+  await withTools([check], async (turn) => {
+    await withTools([check], async (otherSession) => {
+      const current = await tokenHeaders(turn);
+      const other = await tokenHeaders(otherSession);
+      expect(current[nativeToolTokenHeader]).not.toBe(other[nativeToolTokenHeader]);
+
+      await expect(post(turn.socket, {}, body)).resolves.toBe(401);
+
+      await expect(
+        post(turn.socket, { [nativeToolTokenHeader]: "0".repeat(64) }, body),
+      ).resolves.toBe(401);
+
+      await expect(post(turn.socket, other, body)).resolves.toBe(401);
+      expect(run).not.toHaveBeenCalled();
+      await expect(post(turn.socket, current, body)).resolves.toBe(200);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  const root = await mkdtemp(join(tmpdir(), "vibestar-tool-test-"));
+  const turnEnded = new AbortController();
+  try {
+    await mkdir(join(root, "cache"));
+    const transport = await openNativeTools(root, [check], turnEnded.signal);
+    try {
+      const headers = await tokenHeaders(transport);
+      turnEnded.abort();
+      await expect(post(transport.socket, headers, body)).resolves.toBe(401);
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      await transport.close();
+    }
+
+    await expect(readNativeToolToken(nativeToolTokenFile(transport.directory))).rejects.toThrow();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

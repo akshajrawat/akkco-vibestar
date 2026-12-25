@@ -9,7 +9,7 @@ import { hasNewMessages, transcriptBatch, type TranscriptEntry } from "./transcr
 
 const hour = 3_600_000;
 
-export const memoryIntervalMs: Record<Exclude<MemoryInterval, "manual">, number> = {
+const memoryIntervalMs: Record<Exclude<MemoryInterval, "manual">, number> = {
   "12h": 12 * hour,
   "1d": 24 * hour,
   "2d": 48 * hour,
@@ -21,11 +21,11 @@ export const memoryIntervalMs: Record<Exclude<MemoryInterval, "manual">, number>
 };
 
 /** A run in which every Viber failed retries after this delay instead of a full interval. */
-export const memoryRetryDelay = hour;
+const memoryRetryDelay = hour;
 
 const batchesPerRun = 5;
 
-export const memoryInstructions = [
+const memoryInstructions = [
   "You maintain the long-term memory document of one Viber, an AI assistant the user works with.",
   "Save only durable facts that will materially improve future work, or facts the user explicitly asks you to remember. " +
     "Don't save temporary progress, one-off instructions, guesses, or sensitive details. Write one short fact per bullet. " +
@@ -83,7 +83,7 @@ const StoredStateSchema = z.object({
   last_error: z.string().nullable(),
 });
 
-export interface MemoryCycleHost {
+interface MemoryCycleHost {
   db: Database;
   /** False while storage maintenance runs or the engine shuts down. */
   canRun: () => boolean;

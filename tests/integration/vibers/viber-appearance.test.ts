@@ -8,6 +8,7 @@ import { defaultAppearance } from "../../../apps/core/vibers/appearance";
 import type { AgentProfile } from "../../../apps/core/vibers/contracts";
 import { Rpc } from "../../../apps/core/rpc";
 import { createFixtureEngine } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
 
 it("round-trips appearance and description through profile RPC and database reopen while preserving saved revisions", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vibestar-appearance-"));
@@ -15,7 +16,8 @@ it("round-trips appearance and description through profile RPC and database reop
   let rpc = new Rpc(engine);
   try {
     const fixture = engine.vibers.profile(
-      engine.db.all<{ id: string }>("SELECT id FROM agent_profiles")[0].id,
+      defined(engine.db.all<{ id: string }>("SELECT id FROM agent_profiles")[0], "agent profile")
+        .id,
     );
 
     const original: AgentProfile = {
@@ -49,10 +51,13 @@ it("round-trips appearance and description through profile RPC and database reop
     expect(conversation).toMatchObject({ messages: [expect.anything(), expect.anything()] });
 
     const bytes = () =>
-      engine.db.all<{ data: string }>(
-        "SELECT data FROM agent_profile_revisions WHERE profile_id=? AND revision=1",
-        original.id,
-      )[0].data;
+      defined(
+        engine.db.all<{ data: string }>(
+          "SELECT data FROM agent_profile_revisions WHERE profile_id=? AND revision=1",
+          original.id,
+        )[0],
+        "profile revision",
+      ).data;
 
     const saved = bytes();
     expect(engine.vibers.profile(original.id)).toEqual(original);

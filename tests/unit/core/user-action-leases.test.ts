@@ -4,6 +4,7 @@ import { Database } from "../../../apps/core/storage/database";
 import type { BrowserLease } from "../../../apps/core/tools/computer/browser";
 import { UserActions } from "../../../apps/core/tools/user-actions/service";
 import { ViberSessionStore } from "../../../apps/core/vibers/store";
+import { defined } from "../../helpers/defined";
 import { createTestProfiles, testProfileIds } from "../../helpers/viber-fixtures";
 
 it("recovers persisted sign-in tabs and keeps their records until closure succeeds", async () => {
@@ -105,7 +106,7 @@ it("backs off failed tab closes without probing on routine reconciliation", asyn
 
     await vi.advanceTimersByTimeAsync(0);
     expect(times).toHaveLength(1);
-    const first = times[0];
+    const first = defined(times[0], "first attempt time");
 
     actions.reconcile();
     actions.reconcile();
@@ -114,7 +115,8 @@ it("backs off failed tab closes without probing on routine reconciliation", asyn
 
     await vi.advanceTimersByTimeAsync(500);
     expect(times).toHaveLength(2);
-    expect(times[1] - first).toBeGreaterThanOrEqual(1000);
+    const second = defined(times[1], "second attempt time");
+    expect(second - first).toBeGreaterThanOrEqual(1000);
 
     actions.reconcile();
     await vi.advanceTimersByTimeAsync(1500);
@@ -122,7 +124,8 @@ it("backs off failed tab closes without probing on routine reconciliation", asyn
 
     await vi.advanceTimersByTimeAsync(500);
     expect(times).toHaveLength(3);
-    expect(times[2] - times[1]).toBeGreaterThanOrEqual(2000);
+    const third = defined(times[2], "third attempt time");
+    expect(third - second).toBeGreaterThanOrEqual(2000);
   } finally {
     await actions.close();
     vi.useRealTimers();

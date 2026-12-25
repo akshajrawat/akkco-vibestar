@@ -3,7 +3,8 @@
 Vibestar processes untrusted repository files, issue text, review comments and model
 output. Those inputs provide context; they do not grant host or publication authority.
 The primary boundaries are the Electron bridge, owned filesystem/Git assignments,
-execution sandbox and persistence contracts.
+permission checks and persistence contracts. AI tools run directly on the host: there is
+no operating-system sandbox around them.
 
 ## Renderer and transport
 
@@ -21,41 +22,29 @@ process-group cancellation. Restart checks PID plus process-start identity befor
 terminating a saved process. Provider and terminal output is redacted across stream
 chunks before events, snapshots and logs; redaction remains best effort.
 
-Bubblewrap starts from an empty root and an explicit mount manifest. Only the assigned
-worktree, permitted system/toolchain/runtime paths, managed artifacts and selected
-provider state are exposed. Read-only operations keep source and Git mounts read-only.
-Codex implementation commands can use the network for test servers inside this
-filesystem boundary. Dependency installation and auto-download are prohibited by agent
-instructions; npm defaults to offline/no-confirm operation and pip uses no index.
-Existing ignored dependency directories, including nested packages, are mounted read-only
-only at canonical, untracked, empty worktree destinations.
-Implementation and PTYs have their assigned worktree access. Missing isolation fails
-closed. Dependency reuse is read-only and requires safe ignored/untracked ownership.
+Provider CLIs and shell commands run as your user in the assigned workspace. Vibestar
+checks workspace ownership and attachment paths before a run, but the operating system
+does not confine the process. A provider can reach any file your account can, including
+its own credentials and other saved conversations.
 
-Official provider authentication/session directories remain accessible because those
-CLIs must authenticate and keep conversations. The provider process is trusted within
-that boundary. Vibestar does not read, deserialize or copy OAuth credentials, and does
-not claim complete credential isolation from a malicious provider executable. Provider
-sandboxes and official account restrictions remain separate requirements.
+The permission broker decides which tool calls run without asking. The mode (Supervised,
+Auto-accept edits, Auto or Full access) is fixed when a turn starts. A safety floor asks
+for one-time approval in every mode for actions such as privilege elevation, destructive
+deletes, protected credential paths and edits outside the workspace. It inspects command
+text and is best effort, not containment. In non-full modes Codex also applies its own
+sandbox. Read-only background runs never prompt; anything beyond workspace reads is
+denied. Runs triggered from outside are limited to Supervised.
 
-OpenCode V2 stores credentials and conversation transcripts in the same native
-database. Foreground sandboxes write directly to the CLI's live data directory,
-including its SQLite journal. A sandbox can read and modify credentials and other
-OpenCode sessions in that directory. OpenCode keeps the transcript across turns
-and cancellations. Config, cache and state writes remain temporary. Discovery uses
-temporary mounts for all four directories and sends no prompts or MCP servers.
-Provider directories must resolve outside Vibestar’s managed data root. Viber
-sessions use their private workspace as the session directory and attach Shared
-Computer files only when granted. `/clear` drops the Vibestar session reference.
-Old exports are left on disk and are no longer read. If the native session is
-missing, Vibestar uses its existing recovery path to start a fresh session with
-saved chat history.
+`request_secret` collects a value in a chat card. It stays in core memory for that turn,
+is passed to Vibestar's shell tools as an environment variable and is masked in output.
 
-OpenCode supports plain reminders. Detached instruction schedules are blocked
-because the foreground store contains credentials and chat history. ACP allows a
-one-time permission only for an attached, registered Vibestar tool during the active
-prompt for the confirmed session. Bubblewrap enforces filesystem and process
-isolation.
+Vibestar uses each provider's own sign-in and does not claim credential isolation from a
+malicious provider executable.
+
+OpenCode keeps credentials and conversations in one store, so detached instruction
+schedules are blocked for it. Plain reminders work. Model discovery uses temporary
+config, cache and state directories. `/clear` drops the Vibestar session reference. If a
+native session is missing, Vibestar starts a fresh one with saved chat history.
 
 ## Filesystem and saved authority
 
@@ -68,14 +57,12 @@ Integrity fingerprints use exact content, modes, index and Git identifiers rathe
 redacted or truncated display output. Oversized integrity evidence fails explicitly.
 Content changes invalidate an earlier discard confirmation.
 
-SQLite upgrades normally take a private backup and validate foreign keys transactionally.
-The Viber snapshot upgrade encrypts existing snapshots in place and compacts the
-database to avoid creating a new plaintext backup. Older backups may still contain
-plaintext snapshots. Exact recovery from a database backup requires its matching
-owner-only snapshot key, which database-only backups omit.
+During development the database has a single schema 0 baseline and no migrations. A
+database with another version or without the current tables is rejected unchanged; use a
+fresh data root. Viber snapshots are encrypted with an owner-only key that database-only
+backups omit.
 Invalid collection records are isolated with payload-free diagnostics while original
 bytes remain. Exact unsafe reads fail. Display fallbacks cannot authorize execution.
-Root migration preserves staged journals, imported-worktree boundaries and recovery.
 
 Ordinary cleanup refuses dirty, untracked, ignored, hidden-index and unpublished work.
 Explicit discard binds the exact preview and acknowledgment and still requires owner,
@@ -85,18 +72,20 @@ No broad recursive data-root reset is permitted.
 ## Git operations
 
 Core-managed Git operations inspect local/worktree configuration, suppress global/system
-executable configuration and use argv arrays. Agent and verification processes remain
-sandboxed. The application no longer stages, commits or publishes through dedicated RPCs.
+executable configuration and use argv arrays. Conversation source-control actions operate on the assigned checkout while its
+Viber is idle. The user initiates staging, commits, pushes and GitHub actions from the
+interface. Pushes use an explicit branch refspec, and pull request actions verify the
+selected head SHA.
 
-Historical Git journals remain protected by persistence/recovery and storage checks.
-No old journal or saved preset can authorize a new commit or push. Contributor hooks
-remain optional user quality checks and their installer preserves private hook policies.
+Contributor hooks remain optional user quality checks and their installer preserves private hook policies.
 
 ## Browser access and scheduled work
 
 The Shared Computer runs in an isolated Docker container. The viewer connects through a
 loopback stream. Foreground access follows the Viber Workspace permission for the turn.
-Scheduled instructions use a read-only run with scoped tools. A schedule can access the
+Scheduled instructions are read-only by default and use scoped tools. A schedule with
+workspace write access follows the Viber's permission mode and waits in chat for any
+approval. A schedule can access the
 origins it lists when **Allow Vibers to talk with each other** is enabled. A site that
 requires sign-in can pause the run and open a sign-in request in chat. Page content is
 treated as untrusted data.

@@ -113,7 +113,7 @@ export class ComputerDocker {
       throw error;
     });
 
-    const [id, type, ...security] = output.split(" ");
+    const [id = "", type = "", ...security] = output.split(" ");
 
     const info = {
       ID: JSON.parse(id) as string,

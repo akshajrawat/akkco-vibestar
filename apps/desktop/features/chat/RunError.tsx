@@ -29,8 +29,9 @@ const conversationError = (error: string) => {
 
   if (effort) {
     const level = effort[1] || error.match(/--effort\\?['"]?\s+\\?['"]?(\w+)/)?.[1];
-    return level
-      ? `This model doesn't support ${level[0].toUpperCase()}${level.slice(1)} reasoning.`
+    const first = level?.[0];
+    return level && first
+      ? `This model doesn't support ${first.toUpperCase()}${level.slice(1)} reasoning.`
       : "This model doesn't support that reasoning level.";
   }
 

@@ -26,13 +26,13 @@ export class EngineScheduling {
   ) {}
 
   repositoryOperation = <T>(
-    operation: () => Promise<T>,
+    operation: (otherBlockers: () => ActivityBlocker[]) => Promise<T>,
     label = "Repository preparation is running",
   ) => {
     this.assertAvailable();
 
-    const result = Promise.resolve()
-      .then(operation)
+    const result: Promise<T> = Promise.resolve()
+      .then(() => operation(() => this.cleanupBlockers(undefined, undefined, result)))
       .finally(() => {
         this.state.repositoryOperations.delete(result);
         this.host.changed();
@@ -59,7 +59,11 @@ export class EngineScheduling {
     }
   };
 
-  cleanupBlockers = (idFilter?: string, drainingSignal?: AbortSignal): ActivityBlocker[] => {
+  cleanupBlockers = (
+    idFilter?: string,
+    drainingSignal?: AbortSignal,
+    currentOperation?: Promise<unknown>,
+  ): ActivityBlocker[] => {
     const blockers: ActivityBlocker[] = [];
 
     for (const [id, activity] of this.state.active) {
@@ -98,7 +102,13 @@ export class EngineScheduling {
     }
 
     if (!idFilter) {
-      for (const [index, description] of [...this.state.repositoryOperations.values()].entries()) {
+      for (const [index, [operation, description]] of [
+        ...this.state.repositoryOperations,
+      ].entries()) {
+        if (operation === currentOperation) {
+          continue;
+        }
+
         blockers.push({
           id: `repository-operation:${index}`,
           kind: "repository",

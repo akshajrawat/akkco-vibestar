@@ -3,6 +3,11 @@ import { z } from "zod";
 import type { DisabledModels, NormalizedEvent, ProviderId, StageConfig } from "../../domain";
 import type { ProcessInputProtocol } from "../runtime/process";
 import type { WorkspaceAccess } from "../contracts";
+import type {
+  PermissionDecision,
+  PermissionMode,
+  PermissionToolKind,
+} from "../permissions/contracts";
 
 export const claudeConsoleBillingUrl = "https://platform.claude.com/settings/billing";
 
@@ -22,8 +27,6 @@ export const usageLimitHeadline = " usage limit reached";
 /** Names the provider and model that ran out so the user knows which one to switch away from. */
 export const usageLimitMessage = (provider: string, model: string) =>
   `${provider}${usageLimitHeadline}${model ? ` for ${model}` : ""}. Choose another provider or model, or wait until ${provider} usage resets.`;
-
-export const nativeToolSocketMount = "/mnt/vibestar-tool/tool.sock";
 
 export const providerCapability = {
   officialCli: "official-cli",
@@ -209,23 +212,42 @@ export const configurationError = (d: ProviderDetection, config: StageConfig) =>
   return null;
 };
 
+export interface PermissionPromptInput {
+  tool: string;
+  kind: PermissionToolKind;
+  command?: string;
+  paths?: string[];
+  summary?: string;
+  /** The directory the provider will run the action in, when it differs from the run's cwd. */
+  cwd?: string;
+  /** Aborted when the provider withdraws the request before Vibestar answers it. */
+  signal?: AbortSignal;
+}
+
 export interface AgentRunRequest {
   sharedComputer?: boolean;
+  sharedComputerPaths?: { files: string; socket?: string };
   runId: string;
   cwd: string;
   stage: number;
   access: WorkspaceAccess;
+  permissionMode?: PermissionMode;
+  vibestarRoot?: string;
   config: StageConfig;
   prompt: string;
   schemaPath: string;
   nativeTools?: NativeToolAttachment["server"];
   nativeToolNames?: readonly string[];
+  nativeToolSocket?: string;
+  /** File holding the turn's tool socket token, for callers outside the MCP server. */
+  nativeToolTokenFile?: string;
   systemInstructions?: string;
   background?: boolean;
   schema: Record<string, unknown>;
   workspaceType?: "task" | "utility";
   conversation?: { threadId?: string; confirmResume?: true; protocol?: "acp" };
   signal?: AbortSignal;
+  onPermissionRequest?: (request: PermissionPromptInput) => Promise<PermissionDecision>;
   onPromptDispatch?: (supportsSessionResume: boolean) => void;
   onStoppedSession?: (threadId: string, usable: boolean) => void;
   onTranscriptLost?: (threadId: string) => void;
@@ -287,6 +309,7 @@ interface ProviderInvocation {
   args: string[];
   input?: string;
   inputProtocol?: ProcessInputProtocol;
+  env?: Record<string, string>;
   isolateProviderConfig?: boolean;
   claudeCli?: true;
   claudeSubscription?: true;

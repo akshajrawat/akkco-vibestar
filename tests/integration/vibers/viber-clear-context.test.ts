@@ -9,6 +9,7 @@ import type { AgentRunRequest } from "../../../apps/core/execution/providers/con
 import { Rpc } from "../../../apps/core/rpc";
 import type { ViberSession, ViberSessionDetail } from "../../../apps/core/vibers/contracts";
 import { createFixtureEngine, detectFixtureProvider } from "../../helpers/fixtures";
+import { defined } from "../../helpers/defined";
 import { testProfileIds } from "../../helpers/viber-fixtures";
 
 const firstProvider = "antigravity";
@@ -107,7 +108,7 @@ it("/clear clears both native contexts only when the target Viber is idle", asyn
       });
 
       expect(requests).toHaveLength(count + 1);
-      return requests[count];
+      return defined(requests[count], "recorded request");
     };
 
     const startHeldTurn = async (session: ViberSession) => {
@@ -128,7 +129,11 @@ it("/clear clears both native contexts only when the target Viber is idle", asyn
 
     const session = await create(testProfileIds.implementer);
     const unrelated = await create(testProfileIds.reviewer);
-    const markers = ["pre-clear first provider marker", "pre-clear second provider marker"];
+
+    const markers = [
+      "pre-clear first provider marker",
+      "pre-clear second provider marker",
+    ] as const;
 
     await turn(session, markers[0]);
     await turn(session, markers[1], lastProvider);

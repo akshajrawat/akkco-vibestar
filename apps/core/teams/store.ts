@@ -231,10 +231,11 @@ export class TeamStore {
       return { run: null, events: [] };
     }
 
-    const run = this.db.all<NonNullable<TeamDiagnostics["run"]>>(
-      "SELECT * FROM utility_runs WHERE id=?",
-      run_id,
-    )[0];
+    const run =
+      this.db.all<NonNullable<TeamDiagnostics["run"]>>(
+        "SELECT * FROM utility_runs WHERE id=?",
+        run_id,
+      )[0] ?? null;
 
     return { run, events: this.runEvents(run_id) };
   };
@@ -306,6 +307,7 @@ export class TeamStore {
       profileId,
     )[0]?.selection;
 
+    // A team member follows its chat's model, but not that chat's permission mode.
     const { provider, model, effort } = chat
       ? ConversationSelectionSchema.parse(JSON.parse(chat))
       : this.profiles.profile(profileId).execution;
@@ -315,6 +317,21 @@ export class TeamStore {
 
   chooseModel = (teamId: string, profileId: string, selection: TeamMemberSelection) => {
     this.profile(profileId);
+
+    // Providers fix their permission flags when a turn starts, so the mode cannot change mid-turn.
+    if (
+      selection.permission_mode !== this.memberModel(teamId, profileId).selection.permission_mode &&
+      this.db.all(
+        "SELECT 1 FROM viber_team_messages WHERE team_id=? AND profile_id=? AND status='running'",
+        teamId,
+        profileId,
+      ).length
+    ) {
+      throw new AdeError(
+        "busy",
+        "Wait for this Viber's reply to finish before changing its permission mode.",
+      );
+    }
 
     const changed = this.db.run(
       "UPDATE viber_team_participants SET selection=? WHERE team_id=? AND profile_id=?",
@@ -361,7 +378,7 @@ export class TeamStore {
   private nextPublication = () =>
     this.db.all<{ next: number }>(
       "SELECT COALESCE(MAX(published_order),0)+1 AS next FROM viber_team_messages",
-    )[0].next;
+    )[0]?.next ?? 1;
 
   postSchedule = (teamId: string, profileId: string, content: string) => {
     this.db.run(

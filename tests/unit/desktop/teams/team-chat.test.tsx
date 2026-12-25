@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { composerValue, dispatchComposerEdit, setComposerValue } from "../../../helpers/composer";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -13,6 +14,7 @@ import { splitTeamAttachments } from "../../../../apps/desktop/features/teams/te
 import { CreateTeamForm } from "../../../../apps/desktop/features/teams/CreateTeamForm";
 import { TeamMembersPanel } from "../../../../apps/desktop/features/teams/TeamMembersPanel";
 import { mockDialog } from "../../../helpers/dialog";
+import { defined } from "../../../helpers/defined";
 import { testProfileIds, viberProfile } from "../../../helpers/viber-fixtures";
 
 const teamId = "6f2a4c8e-1b3d-4e5f-8a7b-9c0d1e2f3a4b";
@@ -252,13 +254,13 @@ it("sends the selected reply target and stable mention IDs", async () => {
 
   const field = screen.getByRole("textbox", {
     name: "Message Product Team",
-  }) as HTMLTextAreaElement;
+  });
 
-  fireEvent.change(field, { target: { value: "  @rev" } });
+  setComposerValue(field, "  @rev");
   fireEvent.click(screen.getByRole("option", { name: /Reviewer/ }));
-  expect(field.value).toBe("  @Reviewer ");
+  expect(composerValue(field)).toBe("  @Reviewer ");
 
-  fireEvent.change(field, { target: { value: "  @Reviewer please explain" } });
+  dispatchComposerEdit(field, { from: 12, to: 12, insert: "please explain" });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
   await waitFor(() => {
@@ -274,18 +276,18 @@ it("sends the selected reply target and stable mention IDs", async () => {
     mentions: [{ profile_id: reviewer.id, start: 0, end: 9 }],
   });
 
-  await waitFor(() => expect(field.value).toBe(""));
+  await waitFor(() => expect(composerValue(field)).toBe(""));
   expect(screen.queryByText("Replying to You")).toBeNull();
 });
 
 it("only suggests active team members in the mention picker", async () => {
   render(<TeamChat team={summary} profiles={[implementer, reviewer, planner]} revision={0} />);
 
-  const field = (await screen.findByRole("textbox", {
+  const field = await screen.findByRole("textbox", {
     name: "Message Product Team",
-  })) as HTMLTextAreaElement;
+  });
 
-  fireEvent.change(field, { target: { value: "@" } });
+  setComposerValue(field, "@");
 
   const options = screen.getAllByRole("option");
   expect(options).toHaveLength(2);
@@ -311,9 +313,11 @@ it("groups consecutive messages from a sender while giving replies their own sen
   renderChat();
 
   const messages = await screen.findAllByLabelText("You message");
-  expect(messages[1].classList.contains("team-message-continuation")).toBe(true);
-  expect(messages[2].classList.contains("team-message-continuation")).toBe(false);
-  expect(within(messages[2]).getByRole("button", { name: "Reply to You" })).toBeTruthy();
+  const secondMessage = defined(messages[1], "second user message");
+  const thirdMessage = defined(messages[2], "third user message");
+  expect(secondMessage.classList.contains("team-message-continuation")).toBe(true);
+  expect(thirdMessage.classList.contains("team-message-continuation")).toBe(false);
+  expect(within(thirdMessage).getByRole("button", { name: "Reply to You" })).toBeTruthy();
 });
 
 it("preserves newer draft text and a changed reply selection while a send is pending", async () => {
@@ -337,19 +341,19 @@ it("preserves newer draft text and a changed reply selection while a send is pen
 
   const field = screen.getByRole("textbox", {
     name: "Message Product Team",
-  }) as HTMLTextAreaElement;
+  });
 
-  fireEvent.change(field, { target: { value: "Original request" } });
+  setComposerValue(field, "Original request");
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
-  fireEvent.change(field, { target: { value: "Newer request" } });
+  setComposerValue(field, "Newer request");
   fireEvent.click(within(agent).getByRole("button", { name: "Reply to message" }));
 
   await act(async () => {
     resolveSend(detail);
   });
 
-  await waitFor(() => expect(field.value).toBe("Newer request"));
+  await waitFor(() => expect(composerValue(field)).toBe("Newer request"));
   expect(screen.getByText("Replying to Implementer")).not.toBeNull();
 });
 
@@ -525,6 +529,36 @@ it("hides schedules from a previous roster until the new roster loads", async ()
   expect(screen.queryByText("Previous schedule")).toBeNull();
 });
 
+it("shows a schedule run waiting for approval instead of running", async () => {
+  rpc.mockResolvedValue([
+    {
+      id: "build",
+      name: "Nightly build",
+      instructions: "Run the build.",
+      task: { kind: "instruction", access: "workspace-write" },
+      cadence: { kind: "interval", minutes: 30 },
+      timezone: "UTC",
+      error: null,
+      last_run_at: null,
+      next_run_at: Date.now(),
+      status: "active",
+      running: true,
+      awaiting_approval: true,
+    },
+  ]);
+
+  render(<ViberSchedules profileIds={[reviewer.id]} revision={0} />);
+  const schedule = (await screen.findByText("Nightly build")).closest("li")!;
+  expect(schedule.textContent).toContain("Needs approval");
+  expect(schedule.textContent).toContain("Every 30 min · Can edit");
+
+  expect(schedule.textContent).toContain(
+    "Waiting for your answer to a permission request in chat.",
+  );
+
+  expect(schedule.textContent).not.toContain("Running");
+});
+
 it("confirms before discarding team edits and closes an unchanged form immediately", () => {
   const close = vi.fn();
 
@@ -563,7 +597,8 @@ it("assigns a Chief of Staff and clears the choice when that member is removed",
     rpc.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Save Team" }));
     await waitFor(() => expect(rpc).toHaveBeenCalledOnce());
-    return (rpc.mock.calls[0][1] as { chief_id: string | null }).chief_id;
+    return (defined(rpc.mock.calls[0], "team save call")[1] as { chief_id: string | null })
+      .chief_id;
   };
 
   expect(await save()).toBe(reviewer.id);
@@ -627,4 +662,108 @@ it("marks the Chief of Staff and saves a member's model from the panel", async (
   );
 
   expect(rpc.mock.calls.some(([method]) => method === "profile.save")).toBe(false);
+});
+
+it("renders team permission requests, responds, refreshes on permissions.changed, and sends selected permission_mode", async () => {
+  let listener: ((event: { event: string; session_id?: string }) => void) | undefined;
+  let requests = [
+    {
+      id: "team-perm-1",
+      session_id: "team-session-1",
+      team_id: teamId,
+      run_id: "team-run-1",
+      tool: "bash",
+      kind: "command",
+      command: "git status",
+      cwd: "/workspace/team",
+      paths: [],
+      summary: "Check git status",
+      created_at: "2026-01-02T10:02:00.000Z",
+    },
+  ];
+
+  rpc.mockImplementation(async (method: string) => {
+    if (method === "viber.team.get" || method === "viber.team.send") {
+      return detail;
+    }
+
+    if (method === "viber.team.permission.list") {
+      return requests;
+    }
+
+    if (method === "viber.team.permission.respond") {
+      requests = [];
+      return { ok: true };
+    }
+
+    return null;
+  });
+
+  Object.defineProperty(window, "vibestar", {
+    configurable: true,
+    value: {
+      rpc,
+      subscribe: async (cb: typeof listener) => {
+        listener = cb;
+        return () => {};
+      },
+    },
+  });
+
+  renderChat();
+
+  await screen.findByRole("region", { name: "Permission request: bash" });
+  fireEvent.click(screen.getByRole("button", { name: "Allow for this session" }));
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith("viber.team.permission.respond", {
+      team_id: teamId,
+      request_id: "team-perm-1",
+      decision: "allow_session",
+    }),
+  );
+
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Permission request: bash" })).toBeNull(),
+  );
+
+  requests = [
+    {
+      id: "team-perm-2",
+      session_id: "team-session-1",
+      team_id: teamId,
+      run_id: "team-run-2",
+      tool: "bash",
+      kind: "command",
+      command: "ls",
+      cwd: "/workspace/team",
+      paths: [],
+      summary: "List files",
+      created_at: "2026-01-02T10:03:00.000Z",
+    },
+  ];
+
+  act(() => {
+    listener?.({ event: "permissions.changed", session_id: teamId });
+  });
+
+  await screen.findByRole("region", { name: "Permission request: bash" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /Full access/ }));
+
+  const field = screen.getByRole("textbox", { name: "Message Product Team" });
+  setComposerValue(field, "Ship it");
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+  await waitFor(() =>
+    expect(rpc).toHaveBeenCalledWith(
+      "viber.team.send",
+      expect.objectContaining({
+        team_id: teamId,
+        content: "Ship it",
+        permission_mode: "full",
+      }),
+    ),
+  );
 });
